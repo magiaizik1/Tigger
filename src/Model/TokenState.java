@@ -1,7 +1,8 @@
 package Model;
 
 public enum TokenState {
-    IN_CASTLE,
-    ON_BOARD,
+    CASTLE,
+    COMMON_PATH,
+    HOME_PATH,
     FINISHED
 }
