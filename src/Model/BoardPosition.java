@@ -1,8 +1,6 @@
 package Model;
 
-/**
- * Represents a logical position on a board path.
- */
+// Represents a logical board position; Board validates path existence and bounds.
 public record BoardPosition(String pathId, int squareIndex) {
 
     public BoardPosition {
