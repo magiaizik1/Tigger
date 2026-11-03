@@ -27,7 +27,6 @@ public class GameSetupView extends JPanel {
     private JComboBox<Difficulty> difficultyComboBox;
     private JButton startButton;
     private JLabel errorLabel;
-
     private JPanel playersPanel;
 
     private final List<String> savedNames = new ArrayList<>();
@@ -36,7 +35,6 @@ public class GameSetupView extends JPanel {
     public GameSetupView() {
         nameFields = new ArrayList<>();
         colorSelectors = new ArrayList<>();
-
         initializeComponents();
     }
 
@@ -76,7 +74,6 @@ public class GameSetupView extends JPanel {
         mainPanel.add(settingsPanel, BorderLayout.NORTH);
 
         playersPanel = new JPanel();
-
         mainPanel.add(playersPanel, BorderLayout.CENTER);
 
         add(mainPanel, BorderLayout.CENTER);
@@ -99,17 +96,21 @@ public class GameSetupView extends JPanel {
 
         add(bottomPanel, BorderLayout.SOUTH);
 
-        playerCountComboBox.addActionListener(e ->
-                rebuildPlayerFields(getSelectedPlayerCount()));
+        // Rebuild fields when the player count changes.
+        playerCountComboBox.addActionListener(e -> {
+            rebuildPlayerFields(getSelectedPlayerCount());
+            clearValidationError();
+        });
 
         rebuildPlayerFields(2);
     }
 
     private void rebuildPlayerFields(int count) {
 
-        // Save the current values before rebuilding the fields.
+        // Save current values before rebuilding the fields.
         for (int i = 0; i < nameFields.size(); i++) {
             savedNames.set(i, nameFields.get(i).getText());
+
             savedColors.set(i,
                     (PlayerColor) colorSelectors.get(i)
                             .getSelectedItem());
@@ -117,6 +118,7 @@ public class GameSetupView extends JPanel {
 
         nameFields.clear();
         colorSelectors.clear();
+
         playersPanel.removeAll();
 
         playersPanel.setLayout(
@@ -125,7 +127,7 @@ public class GameSetupView extends JPanel {
         PlayerColor[] availableColors =
                 PlayerColor.values();
 
-        // Keep the values of temporarily hidden players.
+        // Keep values of temporarily hidden players.
         while (savedNames.size() < count) {
             int index = savedNames.size();
 
@@ -187,17 +189,26 @@ public class GameSetupView extends JPanel {
     }
 
     public void showValidationError(String message) {
+
+        if (message == null || message.isBlank()) {
+            message = "Please check the game settings.";
+        }
+
         errorLabel.setText(message);
+        errorLabel.setToolTipText(message);
     }
 
     public void clearValidationError() {
         errorLabel.setText(" ");
+        errorLabel.setToolTipText(null);
     }
 
     public void setStartAction(Runnable action) {
 
+        // Remove previous listeners to avoid duplicate actions.
         for (java.awt.event.ActionListener listener :
                 startButton.getActionListeners()) {
+
             startButton.removeActionListener(listener);
         }
 

@@ -1,13 +1,13 @@
 
 package Controller;
 
-import Model.GameSettings;
-import Model.PlayerConfig;
-import View.GameSetupView;
-
 import java.util.List;
 
 import javax.swing.SwingUtilities;
+
+import Model.GameSettings;
+import Model.PlayerConfig;
+import View.GameSetupView;
 
 public class GameSetupController {
 
@@ -36,6 +36,12 @@ public class GameSetupController {
     }
 
     public void showSetup() {
+
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(this::showSetup);
+            return;
+        }
+
         setupView.clearValidationError();
         setupView.setVisible(true);
     }
@@ -49,27 +55,31 @@ public class GameSetupController {
 
         setupView.clearValidationError();
 
-        try {
-            GameSettings settings = buildSettings();
+        GameSettings settings;
 
+        // Validate the user input before starting the game.
+        try {
+            settings = buildSettings();
             settings.validate();
 
-            gameController.startGame(settings);
+        } catch (IllegalArgumentException exception) {
+            showError(exception, "Invalid game settings.");
+            return;
+        }
 
-            if (onGameStarted != null) {
-                onGameStarted.run();
-            }
+        // Initialize the game using the shared controller.
+        try {
+            gameController.startGame(settings);
 
         } catch (IllegalArgumentException |
                  IllegalStateException exception) {
+            showError(exception, "Unable to start the game.");
+            return;
+        }
 
-            String message = exception.getMessage();
-
-            if (message == null || message.isBlank()) {
-                message = "Unable to start the game.";
-            }
-
-            setupView.showValidationError(message);
+        // Navigate only after successful initialization.
+        if (onGameStarted != null) {
+            onGameStarted.run();
         }
     }
 
@@ -85,5 +95,18 @@ public class GameSetupController {
 
     public void setOnGameStarted(Runnable action) {
         this.onGameStarted = action;
+    }
+
+    private void showError(
+            RuntimeException exception,
+            String defaultMessage) {
+
+        String message = exception.getMessage();
+
+        if (message == null || message.isBlank()) {
+            message = defaultMessage;
+        }
+
+        setupView.showValidationError(message);
     }
 }
