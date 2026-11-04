@@ -2,11 +2,13 @@ package Model;
 
 public class Square {
 
-    String pathId;
-    int index;
-    SquareType type;
-    PlayerColor ownerColor;
-    Difficulty questionDifficulty;
+    private final String pathId;
+    private final int index;
+    private SquareType type;
+    private PlayerColor ownerColor;
+    private Difficulty questionDifficulty;
+
+    private boolean frozen;
 
     public Square(String pathId, int index, SquareType type) {
 
@@ -15,9 +17,7 @@ public class Square {
         }
 
         if (index < 0) {
-            throw new IllegalArgumentException(
-                "index must be non-negative"
-            );
+            throw new IllegalArgumentException("index must be non-negative");
         }
 
         if (type == null) {
@@ -29,6 +29,7 @@ public class Square {
         this.type = type;
         this.ownerColor = null;
         this.questionDifficulty = null;
+        this.frozen = false;
     }
 
     public String getPathId() {
@@ -53,6 +54,12 @@ public class Square {
 
     public void setType(SquareType type) {
 
+        if (frozen) {
+            throw new IllegalStateException(
+                "Cannot change square type after board generation"
+            );
+        }
+
         if (type == null) {
             throw new IllegalArgumentException("type is required");
         }
@@ -72,13 +79,43 @@ public class Square {
         if (type != SquareType.QUESTION) {
             this.questionDifficulty = null;
         }
+
+        if (type != SquareType.START
+                && type != SquareType.ARROW
+                && type != SquareType.HOME) {
+
+            this.ownerColor = null;
+        }
     }
 
     public void setOwnerColor(PlayerColor color) {
+
+        if (frozen) {
+            throw new IllegalStateException(
+                "Cannot change owner color after board generation"
+            );
+        }
+
+        if (color != null
+                && type != SquareType.START
+                && type != SquareType.ARROW
+                && type != SquareType.HOME) {
+
+            throw new IllegalStateException(
+                "Owner color is not allowed for this square type"
+            );
+        }
+
         this.ownerColor = color;
     }
 
     public void setQuestionDifficulty(Difficulty difficulty) {
+
+        if (frozen) {
+            throw new IllegalStateException(
+                "Cannot change question difficulty after board generation"
+            );
+        }
 
         if (difficulty != null && type != SquareType.QUESTION) {
             throw new IllegalStateException(
@@ -90,10 +127,18 @@ public class Square {
     }
 
     public boolean isSpecial() {
-        return type != SquareType.NORMAL;
+        return type == SquareType.START
+                || type == SquareType.SAFE
+                || type == SquareType.ARROW
+                || type == SquareType.QUESTION
+                || type == SquareType.SURPRISE;
     }
 
     public BoardPosition getPosition() {
         return new BoardPosition(pathId, index);
+    }
+
+    void freeze() {
+        this.frozen = true;
     }
 }
