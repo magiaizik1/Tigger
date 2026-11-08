@@ -417,4 +417,53 @@ class GameSetupControllerTest {
             assertTrue(view.isVisible());
         });
     }
+
+    @Test
+    void handleStartGameCalledOutsideEdtStartsGameOnEdt()
+            throws Exception {
+
+        java.util.concurrent.atomic.AtomicReference<FakeSetupView>
+            viewRef = new java.util.concurrent.atomic.AtomicReference<>();
+
+        java.util.concurrent.atomic.AtomicReference<GameSetupController>
+            controllerRef = new java.util.concurrent.atomic.AtomicReference<>();
+
+        java.util.concurrent.atomic.AtomicReference<GameController>
+            gameControllerRef = new java.util.concurrent.atomic.AtomicReference<>();
+
+        AtomicInteger callbackCount = new AtomicInteger();
+
+        java.util.concurrent.atomic.AtomicBoolean callbackOnEdt =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
+        SwingUtilities.invokeAndWait(() -> {
+            FakeSetupView view = new FakeSetupView();
+            GameController gameController = createGameController();
+
+            GameSetupController controller =
+                new GameSetupController(view, gameController);
+
+            controller.setOnGameStarted(() -> {
+                callbackCount.incrementAndGet();
+                callbackOnEdt.set(
+                    SwingUtilities.isEventDispatchThread()
+                );
+            });
+
+            viewRef.set(view);
+            controllerRef.set(controller);
+            gameControllerRef.set(gameController);
+        });
+
+        assertFalse(SwingUtilities.isEventDispatchThread());
+
+        controllerRef.get().handleStartGame();
+
+        SwingUtilities.invokeAndWait(() -> {
+            assertNotNull(gameControllerRef.get().getGame());
+            assertEquals(1, callbackCount.get());
+            assertTrue(callbackOnEdt.get());
+            assertNull(viewRef.get().getErrorMessage());
+        });
+    }
 }
