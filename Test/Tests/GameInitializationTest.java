@@ -333,4 +333,128 @@ class GameInitializationTest {
 
         assertTrue(player.isFinished());
     }
+
+    @Test
+    void gameAcceptsFourPlayers() {
+        List<Player> players = List.of(
+            new Player("Adi", PlayerColor.RED, 0),
+            new Player("Roni", PlayerColor.BLUE, 4),
+            new Player("Magi", PlayerColor.GREEN, 8),
+            new Player("Ofri", PlayerColor.YELLOW, 12)
+        );
+
+        Board board = new BoardGenerator(
+            new Random(42)
+        ).createBoard(Difficulty.EASY);
+
+        Game game = new Game(
+            players,
+            board,
+            Difficulty.EASY,
+            new MockMoveAvailability(true)
+        );
+
+        assertEquals(4, game.getPlayers().size());
+        assertSame(players.get(0), game.getCurrentPlayer());
+
+        for (Player player : players) {
+            for (Token token : player.getTokens()) {
+                assertSame(
+                    token,
+                    game.findTokenById(token.getId())
+                );
+            }
+        }
+    }
+
+    @Test
+    void gamePlayersListIsDefensivelyCopied() {
+        java.util.ArrayList<Player> original =
+            new java.util.ArrayList<>();
+
+        original.add(new Player("Adi", PlayerColor.RED, 0));
+        original.add(new Player("Roni", PlayerColor.BLUE, 4));
+
+        Board board = new BoardGenerator(
+            new Random(42)
+        ).createBoard(Difficulty.EASY);
+
+        Game game = new Game(
+            original,
+            board,
+            Difficulty.EASY,
+            new MockMoveAvailability(true)
+        );
+
+        original.clear();
+
+        assertEquals(2, game.getPlayers().size());
+
+        assertThrows(UnsupportedOperationException.class, () ->
+            game.getPlayers().clear()
+        );
+    }
+
+    @Test
+    void playerRejectsTokenIdOverflow() {
+        assertThrows(IllegalArgumentException.class, () ->
+            new Player(
+                "Adi",
+                PlayerColor.RED,
+                Integer.MAX_VALUE - 2
+            )
+        );
+
+        assertDoesNotThrow(() ->
+            new Player(
+                "Adi",
+                PlayerColor.RED,
+                Integer.MAX_VALUE - 3
+            )
+        );
+    }
+
+    @Test
+    void playerRejectsNullAndForeignTokens() {
+        Player first = new Player(
+            "Adi", PlayerColor.RED, 0
+        );
+
+        Player second = new Player(
+            "Roni", PlayerColor.BLUE, 0
+        );
+
+        assertFalse(first.ownsToken(null));
+
+        Token foreignToken = second.getTokens().get(0);
+
+        assertEquals(
+            first.getTokens().get(0).getId(),
+            foreignToken.getId()
+        );
+
+        assertFalse(first.ownsToken(foreignToken));
+        assertTrue(second.ownsToken(foreignToken));
+    }
+
+    @Test
+    void tokenIdsRespectBoundaries() {
+        Player player = new Player(
+            "Adi", PlayerColor.RED, 0
+        );
+
+        assertEquals(0, player.getTokens().get(0).getId());
+        assertEquals(3, player.getTokens().get(3).getId());
+
+        assertNull(player.getTokenById(-1));
+        assertNull(player.getTokenById(4));
+
+        assertThrows(IllegalArgumentException.class, () ->
+            new Token(-1, player)
+        );
+
+        assertThrows(NullPointerException.class, () ->
+            new Token(0, null)
+        );
+    }
 }
