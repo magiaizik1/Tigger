@@ -3,8 +3,16 @@ package Tests;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+
 import org.junit.jupiter.api.Test;
 
+import Model.Board;
+import Model.BoardGenerator;
+import Model.BoardPath;
 import Model.BoardPosition;
 import Model.Difficulty;
 import Model.PlayerColor;
@@ -12,12 +20,6 @@ import Model.Square;
 import Model.SquareType;
 
 class BoardGeneratorTest {
-
-    // TODO Iteration 1:
-    // Add BoardGenerator and BoardPath tests when implemented.
-    // Verify path lengths (52/64/72), home paths,
-    // start squares, fixed squares and special square counts.
-    // Add Board.validateBoard() tests after implementation.
 
     @Test
     void squareStoresInitialValues() {
@@ -173,5 +175,382 @@ class BoardGeneratorTest {
 
         assertEquals(SquareType.START, square.getType());
         assertEquals(PlayerColor.BLUE, square.getOwnerColor());
+    }
+
+    @Test
+    void generatedBoardsHaveRequiredPathsAndHomes() {
+        for (Difficulty difficulty : Difficulty.values()) {
+            Board board = new BoardGenerator(
+                new Random(42)
+            ).createBoard(difficulty);
+
+            assertEquals(difficulty, board.getDifficulty());
+
+            int expectedPaths =
+                difficulty == Difficulty.EASY ? 1 :
+                difficulty == Difficulty.MEDIUM ? 2 : 3;
+
+            assertEquals(
+                expectedPaths,
+                board.getCommonPaths().size()
+            );
+
+            assertEquals(
+                52,
+                board.getPath(BoardPath.COMMON_52).size()
+            );
+
+            assertEquals(
+                difficulty == Difficulty.EASY,
+                board.getPath(BoardPath.COMMON_64) == null
+            );
+
+            assertEquals(
+                difficulty != Difficulty.HARD,
+                board.getPath(BoardPath.COMMON_72) == null
+            );
+
+            if (difficulty != Difficulty.EASY) {
+                assertEquals(
+                    64,
+                    board.getPath(BoardPath.COMMON_64).size()
+                );
+            }
+
+            if (difficulty == Difficulty.HARD) {
+                assertEquals(
+                    72,
+                    board.getPath(BoardPath.COMMON_72).size()
+                );
+            }
+
+            for (PlayerColor color : PlayerColor.values()) {
+                BoardPath home = board.getHomePath(color);
+
+                assertNotNull(home);
+                assertEquals(6, home.size());
+                assertTrue(home.isHomePath());
+
+                for (Square square : home.getSquares()) {
+                    assertEquals(SquareType.HOME, square.getType());
+                    assertEquals(color, square.getOwnerColor());
+                }
+
+                BoardPosition start =
+                    board.getStartPosition(color);
+
+                assertTrue(board.containsPosition(start));
+
+                assertEquals(
+                    SquareType.START,
+                    board.getSquare(start).getType()
+                );
+
+                assertEquals(
+                    color,
+                    board.getSquare(start).getOwnerColor()
+                );
+            }
+
+            assertDoesNotThrow(board::validateBoard);
+        }
+    }
+
+    @Test
+    void generatedBoardsHaveRequiredSpecialSquareCounts() {
+        for (Difficulty difficulty : Difficulty.values()) {
+            Board board = new BoardGenerator(
+                new Random(77)
+            ).createBoard(difficulty);
+
+            Map<SquareType, Long> counts =
+                new EnumMap<>(SquareType.class);
+
+            Map<Difficulty, Long> questionLevels =
+                new EnumMap<>(Difficulty.class);
+
+            for (BoardPath path : board.getCommonPaths()) {
+                for (Square square : path.getSquares()) {
+                    counts.merge(
+                        square.getType(), 1L, Long::sum
+                    );
+
+                    if (square.getType() == SquareType.QUESTION) {
+                        questionLevels.merge(
+                            square.getQuestionDifficulty(),
+                            1L,
+                            Long::sum
+                        );
+                    }
+                }
+            }
+
+            assertEquals(
+                4L,
+                counts.getOrDefault(SquareType.START, 0L).longValue()
+            );
+
+            long expectedSafe =
+                difficulty == Difficulty.EASY ? 4L :
+                difficulty == Difficulty.MEDIUM ? 8L : 12L;
+
+            assertEquals(
+                expectedSafe,
+                counts.getOrDefault(SquareType.SAFE, 0L).longValue()
+            );
+
+            long each =
+                difficulty == Difficulty.EASY ? 0L :
+                difficulty == Difficulty.MEDIUM ? 2L : 3L;
+
+            assertEquals(
+                each * 3,
+                counts.getOrDefault(
+                    SquareType.QUESTION, 0L
+                ).longValue()
+            );
+
+            long expectedSurprise =
+                difficulty == Difficulty.EASY ? 0L :
+                difficulty == Difficulty.MEDIUM ? 2L : 3L;
+
+            assertEquals(
+                expectedSurprise,
+                counts.getOrDefault(
+                    SquareType.SURPRISE, 0L
+                ).longValue()
+            );
+
+            for (Difficulty level : Difficulty.values()) {
+                assertEquals(
+                    each,
+                    questionLevels.getOrDefault(
+                        level, 0L
+                    ).longValue()
+                );
+            }
+        }
+    }
+
+    @Test
+    void generatedSquaresAreFrozen() {
+        Board board = new BoardGenerator(
+            new Random(5)
+        ).createBoard(Difficulty.HARD);
+
+        Square square = board.getPath(
+            BoardPath.COMMON_52
+        ).getSquare(0);
+
+        assertThrows(IllegalStateException.class, () ->
+            square.setType(SquareType.SURPRISE)
+        );
+
+        assertThrows(IllegalStateException.class, () ->
+            square.setOwnerColor(PlayerColor.RED)
+        );
+
+        assertThrows(IllegalStateException.class, () ->
+            square.setQuestionDifficulty(Difficulty.EASY)
+        );
+    }
+
+    @Test
+    void boardPositionLookupAndBounds() {
+        Board board = new BoardGenerator(
+            new Random(5)
+        ).createBoard(Difficulty.EASY);
+
+        BoardPosition position = new BoardPosition(
+            BoardPath.COMMON_52, 0
+        );
+
+        assertTrue(board.containsPosition(position));
+
+        assertSame(
+            board.getPath(BoardPath.COMMON_52).getSquare(0),
+            board.getSquare(position)
+        );
+
+        assertFalse(board.containsPosition(null));
+
+        assertFalse(board.containsPosition(
+            new BoardPosition("UNKNOWN", 0)
+        ));
+
+        assertFalse(board.containsPosition(
+            new BoardPosition(BoardPath.COMMON_52, 52)
+        ));
+
+        assertThrows(IllegalArgumentException.class, () ->
+            board.getSquare(
+                new BoardPosition("UNKNOWN", 0)
+            )
+        );
+    }
+
+    @Test
+    void generatorRejectsNullInputs() {
+        assertThrows(NullPointerException.class, () ->
+            new BoardGenerator(null)
+        );
+
+        assertThrows(NullPointerException.class, () ->
+            new BoardGenerator().createBoard(null)
+        );
+    }
+
+    @Test
+    void boardPathRejectsMalformedSquares() {
+        assertThrows(IllegalArgumentException.class, () ->
+            new BoardPath(
+                BoardPath.COMMON_52,
+                List.of(),
+                null
+            )
+        );
+
+        assertThrows(IllegalArgumentException.class, () ->
+            new BoardPath(
+                "INVALID",
+                List.of(
+                    new Square(
+                        "INVALID", 0, SquareType.NORMAL
+                    )
+                ),
+                null
+            )
+        );
+
+        assertThrows(IllegalArgumentException.class, () ->
+            new BoardPath(
+                BoardPath.COMMON_52,
+                List.of(
+                    new Square(
+                        BoardPath.COMMON_52,
+                        1,
+                        SquareType.NORMAL
+                    )
+                ),
+                null
+            )
+        );
+
+        assertThrows(IllegalArgumentException.class, () ->
+            new BoardPath(
+                BoardPath.homeId(PlayerColor.RED),
+                List.of(
+                    new Square(
+                        BoardPath.homeId(PlayerColor.RED),
+                        0,
+                        SquareType.HOME
+                    )
+                ),
+                PlayerColor.BLUE
+            )
+        );
+    }
+
+    @Test
+    void generatedPathsAreReadOnly() {
+        Board board = new BoardGenerator(
+            new Random(5)
+        ).createBoard(Difficulty.EASY);
+
+        assertThrows(UnsupportedOperationException.class, () ->
+            board.getCommonPaths().clear()
+        );
+
+        assertThrows(UnsupportedOperationException.class, () ->
+            board.getPath(
+                BoardPath.COMMON_52
+            ).getSquares().clear()
+        );
+    }
+
+    @Test
+    void easyStartPositionsMatchBoardLayout() {
+        Board board = new BoardGenerator(
+            new Random(7)
+        ).createBoard(Difficulty.EASY);
+
+        assertEquals(
+            new BoardPosition(BoardPath.COMMON_52, 1),
+            board.getStartPosition(PlayerColor.GREEN)
+        );
+
+        assertEquals(
+            new BoardPosition(BoardPath.COMMON_52, 14),
+            board.getStartPosition(PlayerColor.YELLOW)
+        );
+
+        assertEquals(
+            new BoardPosition(BoardPath.COMMON_52, 27),
+            board.getStartPosition(PlayerColor.BLUE)
+        );
+
+        assertEquals(
+            new BoardPosition(BoardPath.COMMON_52, 40),
+            board.getStartPosition(PlayerColor.RED)
+        );
+    }
+
+    @Test
+    void mediumAndHardStartsUseOuterPaths() {
+        for (Difficulty difficulty : new Difficulty[] {
+            Difficulty.MEDIUM,
+            Difficulty.HARD
+        }) {
+            Board board = new BoardGenerator(
+                new Random(7)
+            ).createBoard(difficulty);
+
+            String id =
+                difficulty == Difficulty.MEDIUM
+                    ? BoardPath.COMMON_64
+                    : BoardPath.COMMON_72;
+
+            int quarter =
+                difficulty == Difficulty.MEDIUM ? 16 : 18;
+
+            assertEquals(
+                new BoardPosition(id, 0),
+                board.getStartPosition(PlayerColor.RED)
+            );
+
+            assertEquals(
+                new BoardPosition(id, quarter),
+                board.getStartPosition(PlayerColor.GREEN)
+            );
+
+            assertEquals(
+                new BoardPosition(id, 2 * quarter),
+                board.getStartPosition(PlayerColor.YELLOW)
+            );
+
+            assertEquals(
+                new BoardPosition(id, 3 * quarter),
+                board.getStartPosition(PlayerColor.BLUE)
+            );
+        }
+    }
+
+    @Test
+    void boardRejectsMissingHomePaths() {
+        Board valid = new BoardGenerator(
+            new Random(4)
+        ).createBoard(Difficulty.EASY);
+
+        assertThrows(IllegalArgumentException.class, () ->
+            new Board(
+                Difficulty.EASY,
+                valid.getCommonPaths(),
+                Map.of(),
+                Map.of(
+                    PlayerColor.RED,
+                    valid.getStartPosition(PlayerColor.RED)
+                )
+            )
+        );
     }
 }
