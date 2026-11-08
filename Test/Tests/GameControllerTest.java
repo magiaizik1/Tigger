@@ -195,28 +195,37 @@ class GameControllerTest {
         );
     }
 
-    @Test
-    void initializesThreeAndFourPlayersWithUniqueTokens() {
 
-        for (int playerCount = 3; playerCount <= 4; playerCount++) {
+@Test
+void initializesAllPlayerCountsAndDifficultiesWithUniqueTokens() {
 
-            List<PlayerConfig> configs = List.of(
-                new PlayerConfig("Adi", PlayerColor.RED),
-                new PlayerConfig("Roni", PlayerColor.BLUE),
-                new PlayerConfig("Magi", PlayerColor.GREEN),
-                new PlayerConfig("Ofri", PlayerColor.YELLOW)
-            ).subList(0, playerCount);
+    List<PlayerConfig> allConfigs = List.of(
+        new PlayerConfig("Adi", PlayerColor.RED),
+        new PlayerConfig("Roni", PlayerColor.BLUE),
+        new PlayerConfig("Magi", PlayerColor.GREEN),
+        new PlayerConfig("Ofri", PlayerColor.YELLOW)
+    );
+
+    for (int playerCount = 2; playerCount <= 4; playerCount++) {
+        for (Difficulty difficulty : Difficulty.values()) {
+
+            List<PlayerConfig> configs =
+                allConfigs.subList(0, playerCount);
 
             GameController controller =
                 controllerWithRoll(3, true);
 
             controller.startGame(
-                new GameSettings(configs, Difficulty.EASY)
+                new GameSettings(configs, difficulty)
             );
 
-            List<Player> players =
-                controller.getGame().getPlayers();
+            Game game = controller.getGame();
+            assertNotNull(game);
 
+            assertEquals(difficulty, game.getDifficulty());
+            assertEquals(difficulty, game.getBoard().getDifficulty());
+
+            List<Player> players = game.getPlayers();
             assertEquals(playerCount, players.size());
 
             for (int i = 0; i < playerCount; i++) {
@@ -238,10 +247,20 @@ class GameControllerTest {
             assertEquals(
                 tokenIds.size(),
                 tokenIds.stream().distinct().count(),
-                "Token IDs must be unique for " + playerCount + " players"
+                "Token IDs must be unique for "
+                    + playerCount + " players at " + difficulty
             );
+
+            assertEquals(
+                TurnPhase.WAITING_FOR_ROLL,
+                game.getTurnManager().getPhase()
+            );
+
+            assertSame(players.get(0), game.getCurrentPlayer());
+            assertNull(game.getCurrentRoll());
         }
     }
+}
 
     @Test
     void supportsEveryDifficulty() {

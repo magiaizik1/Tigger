@@ -35,6 +35,8 @@ class GameSetupControllerTest {
         private String errorMessage;
         private boolean setupShown;
         private Runnable startAction;
+        private boolean clearErrorCalledOnEdt;
+        private boolean showViewCalledOnEdt;
 
         @Override
         public List<PlayerConfig> getPlayerConfigs() {
@@ -54,6 +56,7 @@ class GameSetupControllerTest {
         @Override
         public void clearValidationError() {
             errorMessage = null;
+            clearErrorCalledOnEdt = SwingUtilities.isEventDispatchThread();
         }
 
         @Override
@@ -61,12 +64,13 @@ class GameSetupControllerTest {
             startAction = action;
         }
 
-
         @Override
         public void setVisible(boolean visible) {
             super.setVisible(visible);
+
             if (visible) {
                 setupShown = true;
+                showViewCalledOnEdt = SwingUtilities.isEventDispatchThread();
             }
         }
 
@@ -419,43 +423,50 @@ void invalidSettingsPreservePreviouslyEnteredSelections()
 
 
 
-    @Test
-    void showSetupCalledOutsideEdtUpdatesViewOnEdt()
-            throws Exception {
 
-        java.util.concurrent.atomic.AtomicReference<FakeSetupView>
-            viewRef = new java.util.concurrent.atomic.AtomicReference<>();
+@Test
+void showSetupCalledOutsideEdtUpdatesViewOnEdt()
+        throws Exception {
 
-        java.util.concurrent.atomic.AtomicReference<GameSetupController>
-            controllerRef = new java.util.concurrent.atomic.AtomicReference<>();
+    java.util.concurrent.atomic.AtomicReference<FakeSetupView>
+        viewRef = new java.util.concurrent.atomic.AtomicReference<>();
 
-        SwingUtilities.invokeAndWait(() -> {
-            FakeSetupView view = new FakeSetupView();
-            view.showValidationError("Previous error");
+    java.util.concurrent.atomic.AtomicReference<GameSetupController>
+        controllerRef = new java.util.concurrent.atomic.AtomicReference<>();
 
-            GameSetupController controller =
-                new GameSetupController(
-                    view,
-                    createGameController()
-                );
+    SwingUtilities.invokeAndWait(() -> {
+        FakeSetupView view = new FakeSetupView();
+        view.showValidationError("Previous error");
 
-            viewRef.set(view);
-            controllerRef.set(controller);
-        });
+        GameSetupController controller =
+            new GameSetupController(
+                view,
+                createGameController()
+            );
 
-        FakeSetupView view = viewRef.get();
-        GameSetupController controller = controllerRef.get();
+        viewRef.set(view);
+        controllerRef.set(controller);
+    });
 
-        assertFalse(SwingUtilities.isEventDispatchThread());
+    FakeSetupView view = viewRef.get();
+    GameSetupController controller = controllerRef.get();
 
-        controller.showSetup();
+    assertFalse(SwingUtilities.isEventDispatchThread());
 
-        SwingUtilities.invokeAndWait(() -> {
-            assertNull(view.getErrorMessage());
-            assertTrue(view.setupShown);
-            assertTrue(view.isVisible());
-        });
-    }
+    controller.showSetup();
+
+    SwingUtilities.invokeAndWait(() -> {
+        assertNull(view.getErrorMessage());
+        assertTrue(view.setupShown);
+        assertTrue(view.isVisible());
+
+        assertTrue(view.clearErrorCalledOnEdt,
+                "Validation error must be cleared on the Swing EDT");
+
+        assertTrue(view.showViewCalledOnEdt,
+                "Setup view must be displayed on the Swing EDT");
+    });
+}
 
     @Test
     void handleStartGameCalledOutsideEdtStartsGameOnEdt()
@@ -505,4 +516,96 @@ void invalidSettingsPreservePreviouslyEnteredSelections()
             assertNull(viewRef.get().getErrorMessage());
         });
     }
+    
+
+@Test
+void realSetupViewPreservesSelectionsAfterValidationError()
+        throws Exception {
+
+    SwingUtilities.invokeAndWait(() -> {
+
+        GameSetupView view = new GameSetupView();
+
+        // Locate the actual Swing input components.
+        java.util.List<javax.swing.JTextField> nameFields =
+                new java.util.ArrayList<>();
+
+        java.util.List<javax.swing.JComboBox<?>> combos =
+                new java.util.ArrayList<>();
+
+        java.util.function.Consumer<java.awt.Container> collect =
+                new java.util.function.Consumer<>() {
+                    @Override
+                    public void accept(java.awt.Container container) {
+                        for (java.awt.Component component :
+                                container.getComponents()) {
+                            if (component instanceof javax.swing.JTextField field) {
+                                nameFields.add(field);
+                            }
+                            if (component instanceof javax.swing.JComboBox<?> combo) {
+                                combos.add(combo);
+                            }
+                            if (component instanceof java.awt.Container child) {
+                                accept(child);
+                            }
+                        }
+                    }
+                };
+
+        collect.accept(view);
+
+        assertEquals(2, nameFields.size());
+
+        // Set names in the real text fields.
+        nameFields.get(0).setText("Adi");
+        nameFields.get(1).setText("Roni");
+
+        // Identify difficulty and color selectors.
+        javax.swing.JComboBox<?> difficultyCombo = null;
+        java.util.List<javax.swing.JComboBox<?>> colorCombos =
+                new java.util.ArrayList<>();
+
+        for (javax.swing.JComboBox<?> combo : combos) {
+            if (combo.getItemCount() > 0
+                    && combo.getItemAt(0) instanceof Difficulty) {
+                difficultyCombo = combo;
+            } else if (combo.getItemCount() > 0
+                    && combo.getItemAt(0) instanceof PlayerColor) {
+                colorCombos.add(combo);
+            }
+        }
+
+        assertNotNull(difficultyCombo);
+        assertEquals(2, colorCombos.size());
+
+        difficultyCombo.setSelectedItem(Difficulty.HARD);
+
+        // Duplicate colors deliberately cause validation to fail.
+        colorCombos.get(0).setSelectedItem(PlayerColor.RED);
+        colorCombos.get(1).setSelectedItem(PlayerColor.RED);
+
+        GameController gameController = createGameController();
+        GameSetupController setupController =
+                new GameSetupController(view, gameController);
+
+        setupController.handleStartGame();
+
+        // No game should start with duplicate player colors.
+        assertNull(gameController.getGame());
+
+        // Previously entered values must remain unchanged.
+        assertEquals("Adi", nameFields.get(0).getText());
+        assertEquals("Roni", nameFields.get(1).getText());
+
+        assertEquals(PlayerColor.RED,
+                colorCombos.get(0).getSelectedItem());
+        assertEquals(PlayerColor.RED,
+                colorCombos.get(1).getSelectedItem());
+
+        assertEquals(Difficulty.HARD,
+                view.getSelectedDifficulty());
+        assertEquals(2, view.getSelectedPlayerCount());
+    });
+}
+
 }

@@ -664,25 +664,105 @@ class BoardGeneratorTest {
         }
     }
 
-    @Test
-    void generatedBoardsRemainValidAcrossRandomSeeds() {
-        for (Difficulty difficulty : Difficulty.values()) {
-            for (int seed = 0; seed < 20; seed++) {
-                Board board = new BoardGenerator(
-                    new Random(seed)
-                ).createBoard(difficulty);
 
-                assertNotNull(board);
-                assertEquals(difficulty, board.getDifficulty());
+@Test
+void generatedBoardsRemainValidAcrossRandomSeeds() {
+    for (Difficulty difficulty : Difficulty.values()) {
+        for (int seed = 0; seed < 20; seed++) {
+            Board board = new BoardGenerator(
+                new Random(seed)
+            ).createBoard(difficulty);
 
-                assertDoesNotThrow(
-                    board::validateBoard,
-                    "Invalid board for difficulty "
-                        + difficulty + " and seed " + seed
+            assertNotNull(board);
+            assertEquals(difficulty, board.getDifficulty());
+
+            assertDoesNotThrow(
+                board::validateBoard,
+                "Invalid board for difficulty "
+                    + difficulty + " and seed " + seed
+            );
+
+            // Independently verify all fixed START positions.
+            for (PlayerColor color : PlayerColor.values()) {
+                BoardPosition start = board.getStartPosition(color);
+                Square square = board.getSquare(start);
+
+                assertEquals(
+                    SquareType.START,
+                    square.getType(),
+                    "START was overwritten at " + start
+                        + " for seed " + seed
                 );
+
+                assertEquals(color, square.getOwnerColor());
+            }
+
+            // Independently verify all fixed ARROW positions.
+            for (BoardPath path : board.getCommonPaths()) {
+                String pathId = path.getId();
+
+                int[] arrowIndices;
+
+                if (pathId.equals(BoardPath.COMMON_52)) {
+                    arrowIndices = new int[] {12, 25, 38, 51};
+                } else if (pathId.equals(BoardPath.COMMON_64)) {
+                    arrowIndices = difficulty == Difficulty.MEDIUM
+                        ? new int[] {9, 25, 41, 57}
+                        : new int[] {8, 24, 40, 56};
+                } else if (pathId.equals(BoardPath.COMMON_72)) {
+                    arrowIndices = new int[] {9, 27, 45, 63};
+                } else {
+                    fail("Unexpected common path: " + pathId);
+                    continue;
+                }
+
+                for (int index : arrowIndices) {
+                    assertEquals(
+                        SquareType.ARROW,
+                        path.getSquare(index).getType(),
+                        "ARROW was overwritten at "
+                            + pathId + ":" + index
+                            + " for seed " + seed
+                    );
+                }
+
+                // Random special squares must occupy eligible positions.
+                for (Square square : path.getSquares()) {
+                    SquareType type = square.getType();
+
+                    if (type == SquareType.SAFE
+                            || type == SquareType.QUESTION
+                            || type == SquareType.SURPRISE) {
+
+                        BoardPosition position = square.getPosition();
+
+                        assertFalse(
+                            position.equals(
+                                board.getStartPosition(PlayerColor.RED))
+                            || position.equals(
+                                board.getStartPosition(PlayerColor.GREEN))
+                            || position.equals(
+                                board.getStartPosition(PlayerColor.YELLOW))
+                            || position.equals(
+                                board.getStartPosition(PlayerColor.BLUE)),
+                            "Random special square overlaps START at "
+                                + position
+                        );
+
+                        for (int arrowIndex : arrowIndices) {
+                            assertNotEquals(
+                                arrowIndex,
+                                square.getIndex(),
+                                "Random special square overlaps ARROW at "
+                                    + pathId + ":" + arrowIndex
+                            );
+                        }
+                    }
+                }
             }
         }
     }
+}
 
     @Test
     void homePathSquaresAreFrozenAfterGeneration() {
