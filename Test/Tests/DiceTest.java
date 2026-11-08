@@ -346,4 +346,26 @@ class DiceTest {
             requestedBounds
         );
     }
+
+    @Test
+    void eachDiceRollReturnsNewResultInstance() {
+
+        Dice dice = new Dice(new Random(123));
+
+        for (Difficulty difficulty : Difficulty.values()) {
+
+            DiceRollResult first = dice.roll(difficulty);
+            DiceRollResult second = dice.roll(difficulty);
+
+            assertNotNull(first);
+            assertNotNull(second);
+
+            assertNotSame(
+                first,
+                second,
+                "Each roll must return a new DiceRollResult instance for "
+                    + difficulty
+            );
+        }
+    }
 }

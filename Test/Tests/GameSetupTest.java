@@ -44,8 +44,10 @@ class GameSetupTest {
         assertEquals(Difficulty.EASY, settings.getDifficulty());
     }
 
+
     @Test
     void acceptsThreePlayers() {
+
         GameSettings settings = new GameSettings(
             List.of(
                 player("Adi", PlayerColor.RED),
@@ -56,10 +58,22 @@ class GameSetupTest {
         );
 
         assertEquals(3, settings.getPlayers().size());
+        assertEquals(Difficulty.MEDIUM, settings.getDifficulty());
+
+        assertEquals("Adi", settings.getPlayers().get(0).getName());
+        assertEquals(PlayerColor.RED, settings.getPlayers().get(0).getColor());
+
+        assertEquals("Roni", settings.getPlayers().get(1).getName());
+        assertEquals(PlayerColor.BLUE, settings.getPlayers().get(1).getColor());
+
+        assertEquals("Magi", settings.getPlayers().get(2).getName());
+        assertEquals(PlayerColor.GREEN, settings.getPlayers().get(2).getColor());
     }
+
 
     @Test
     void acceptsFourPlayers() {
+
         GameSettings settings = new GameSettings(
             List.of(
                 player("Adi", PlayerColor.RED),
@@ -71,7 +85,21 @@ class GameSetupTest {
         );
 
         assertEquals(4, settings.getPlayers().size());
+        assertEquals(Difficulty.HARD, settings.getDifficulty());
+
+        assertEquals("Adi", settings.getPlayers().get(0).getName());
+        assertEquals(PlayerColor.RED, settings.getPlayers().get(0).getColor());
+
+        assertEquals("Roni", settings.getPlayers().get(1).getName());
+        assertEquals(PlayerColor.BLUE, settings.getPlayers().get(1).getColor());
+
+        assertEquals("Magi", settings.getPlayers().get(2).getName());
+        assertEquals(PlayerColor.GREEN, settings.getPlayers().get(2).getColor());
+
+        assertEquals("Ofri", settings.getPlayers().get(3).getName());
+        assertEquals(PlayerColor.YELLOW, settings.getPlayers().get(3).getColor());
     }
+
 
     @Test
     void rejectsEmptyName() {

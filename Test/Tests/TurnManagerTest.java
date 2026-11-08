@@ -24,21 +24,58 @@ import Model.TurnPhase;
 
 class TurnManagerTest {
 
+
     private Game game(boolean legal) {
+        return game(legal, Difficulty.EASY);
+    }
+
+    private Game game(boolean legal, Difficulty difficulty) {
         return new Game(
             List.of(
                 new Player("Adi", PlayerColor.RED, 0),
                 new Player("Roni", PlayerColor.BLUE, 4)
             ),
             new BoardGenerator(new Random(10))
-                .createBoard(Difficulty.EASY),
-            Difficulty.EASY,
+                .createBoard(difficulty),
+            difficulty,
             new MockMoveAvailability(legal)
         );
     }
 
     private DiceRollResult roll(int value) {
         return new DiceRollResult(Difficulty.EASY, value, null);
+    }
+
+
+    @Test
+    void sixWithMultiplierOnePreservesExtraRollInMediumAndHard() {
+
+        for (Difficulty difficulty :
+                List.of(Difficulty.MEDIUM, Difficulty.HARD)) {
+
+            Game game = game(false, difficulty);
+            TurnManager manager = game.getTurnManager();
+            Player firstPlayer = game.getCurrentPlayer();
+
+            DiceRollResult result =
+                new DiceRollResult(difficulty, 6, 1);
+
+            assertEquals(
+                0,
+                result.getCommonPathSteps()
+            );
+
+            assertEquals(
+                TurnOutcome.EXTRA_ROLL,
+                manager.registerRoll(game, result)
+            );
+
+            assertSame(firstPlayer, manager.getCurrentPlayer());
+            assertEquals(1, manager.getConsecutiveSixes());
+            assertEquals(TurnPhase.WAITING_FOR_ROLL, manager.getPhase());
+            assertTrue(manager.canRoll());
+            assertNull(game.getCurrentRoll());
+        }
     }
 
     @Test
@@ -273,6 +310,53 @@ class TurnManagerTest {
             )
         );
     }
+    
+
+    @Test
+    void completingSameMockMoveTwiceDoesNotAdvanceTurnTwice() {
+
+        Game game = game(true);
+        TurnManager manager = game.getTurnManager();
+
+        Token token = game.getCurrentPlayer().getTokens().get(0);
+
+        token.enterCommonPath(
+            new BoardPosition(BoardPath.COMMON_52, 0)
+        );
+
+        assertEquals(
+            TurnOutcome.WAIT_FOR_SELECTION,
+            manager.registerRoll(game, roll(3))
+        );
+
+        assertEquals(
+            TurnOutcome.MOCK_MOVE_COMPLETED,
+            manager.completeMockMove(game)
+        );
+
+        Player playerAfterCompletion = manager.getCurrentPlayer();
+        TurnPhase phaseAfterCompletion = manager.getPhase();
+        int sixesAfterCompletion = manager.getConsecutiveSixes();
+
+        assertSame(game.getPlayers().get(1), playerAfterCompletion);
+        assertNull(game.getCurrentRoll());
+
+        assertThrows(
+            IllegalStateException.class,
+            () -> manager.completeMockMove(game)
+        );
+
+        assertSame(playerAfterCompletion, manager.getCurrentPlayer());
+        assertEquals(phaseAfterCompletion, manager.getPhase());
+        assertEquals(sixesAfterCompletion, manager.getConsecutiveSixes());
+        assertNull(game.getCurrentRoll());
+
+        assertTrue(token.isOnCommonPath());
+        assertEquals(
+            new BoardPosition(BoardPath.COMMON_52, 0),
+            token.getPosition()
+        );
+    }
 
     @Test
     void rejectsNullGameAndRoll() {
@@ -329,22 +413,39 @@ class TurnManagerTest {
         );
     }
 
-    @Test
-    void resetRestoresTurnState() {
-        Game game = game(false);
-        TurnManager manager = game.getTurnManager();
 
-        manager.registerRoll(game, roll(6));
-        manager.resetTurnState();
+@Test
+void resetRestoresTurnState() {
+    Game game = game(true);
+    TurnManager manager = game.getTurnManager();
 
-        assertEquals(0, manager.getConsecutiveSixes());
-        assertFalse(manager.hasExtraRoll());
+    assertEquals(
+        TurnOutcome.WAIT_FOR_SELECTION,
+        manager.registerRoll(game, roll(6))
+    );
 
-        assertEquals(
-            TurnPhase.WAITING_FOR_ROLL,
-            manager.getPhase()
-        );
-    }
+    // Verify the state before reset.
+    assertEquals(
+        TurnPhase.WAITING_FOR_SELECTION,
+        manager.getPhase()
+    );
+    assertEquals(1, manager.getConsecutiveSixes());
+    assertTrue(manager.hasExtraRoll());
+    assertFalse(manager.canRoll());
+
+    // Reset the turn state.
+    manager.resetTurnState();
+
+    // Verify the state after reset.
+    assertEquals(
+        TurnPhase.WAITING_FOR_ROLL,
+        manager.getPhase()
+    );
+    assertEquals(0, manager.getConsecutiveSixes());
+    assertFalse(manager.hasExtraRoll());
+    assertTrue(manager.canRoll());
+}
+
 
     @Test
     void mockAvailabilityReturnsConfiguredValueAndValidatesArguments() {

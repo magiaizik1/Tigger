@@ -182,6 +182,31 @@ class GameInitializationTest {
         assertNull(game.getCurrentRoll());
         assertTrue(game.getElapsedSeconds() >= 0);
     }
+    
+
+@Test
+void gameElapsedTimeProgresses() throws Exception {
+    Game game = createGame();
+
+    long initialSeconds = game.getElapsedSeconds();
+
+    long deadline = System.nanoTime()
+            + java.util.concurrent.TimeUnit.SECONDS.toNanos(4);
+
+    long laterSeconds = initialSeconds;
+
+    while (laterSeconds <= initialSeconds
+            && System.nanoTime() < deadline) {
+        Thread.sleep(50);
+        laterSeconds = game.getElapsedSeconds();
+    }
+
+    assertTrue(
+        laterSeconds > initialSeconds,
+        "Elapsed game time should increase after the game starts"
+    );
+}
+
 
     @Test
     void gameRollCanBeSetAndCleared() {
@@ -370,6 +395,46 @@ class GameInitializationTest {
             }
         }
     }
+    
+
+@Test
+void gameAcceptsThreePlayers() {
+    List<Player> players = List.of(
+        new Player("Adi", PlayerColor.RED, 0),
+        new Player("Roni", PlayerColor.BLUE, 4),
+        new Player("Magi", PlayerColor.GREEN, 8)
+    );
+
+    Board board = new BoardGenerator(
+        new Random(42)
+    ).createBoard(Difficulty.EASY);
+
+    Game game = new Game(
+        players,
+        board,
+        Difficulty.EASY,
+        new MockMoveAvailability(true)
+    );
+
+    assertEquals(3, game.getPlayers().size());
+    assertSame(players.get(0), game.getCurrentPlayer());
+
+    Set<Integer> tokenIds = new HashSet<>();
+
+    for (int i = 0; i < players.size(); i++) {
+        Player player = game.getPlayers().get(i);
+
+        assertSame(players.get(i), player);
+        assertEquals(4, player.getTokens().size());
+
+        for (Token token : player.getTokens()) {
+            assertTrue(tokenIds.add(token.getId()));
+            assertSame(token, game.findTokenById(token.getId()));
+        }
+    }
+
+    assertEquals(12, tokenIds.size());
+}
 
     @Test
     void gamePlayersListIsDefensivelyCopied() {

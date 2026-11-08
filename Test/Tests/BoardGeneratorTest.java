@@ -554,34 +554,109 @@ class BoardGeneratorTest {
         );
     }
 
+
     @Test
     void generatedBoardsHaveCorrectArrowCountsAndOwners() {
+
+        Map<Difficulty, Map<String, Map<PlayerColor, Integer>>> expected =
+                Map.of(
+                    Difficulty.EASY, Map.of(
+                        BoardPath.COMMON_52, Map.of(
+                            PlayerColor.GREEN, 51,
+                            PlayerColor.YELLOW, 12,
+                            PlayerColor.BLUE, 25,
+                            PlayerColor.RED, 38
+                        )
+                    ),
+                    Difficulty.MEDIUM, Map.of(
+                        BoardPath.COMMON_52, Map.of(
+                            PlayerColor.GREEN, 12,
+                            PlayerColor.YELLOW, 25,
+                            PlayerColor.BLUE, 38,
+                            PlayerColor.RED, 51
+                        ),
+                        BoardPath.COMMON_64, Map.of(
+                            PlayerColor.GREEN, 9,
+                            PlayerColor.YELLOW, 25,
+                            PlayerColor.BLUE, 41,
+                            PlayerColor.RED, 57
+                        )
+                    ),
+                    Difficulty.HARD, Map.of(
+                        BoardPath.COMMON_52, Map.of(
+                            PlayerColor.GREEN, 12,
+                            PlayerColor.YELLOW, 25,
+                            PlayerColor.BLUE, 38,
+                            PlayerColor.RED, 51
+                        ),
+                        BoardPath.COMMON_64, Map.of(
+                            PlayerColor.GREEN, 8,
+                            PlayerColor.YELLOW, 24,
+                            PlayerColor.BLUE, 40,
+                            PlayerColor.RED, 56
+                        ),
+                        BoardPath.COMMON_72, Map.of(
+                            PlayerColor.GREEN, 9,
+                            PlayerColor.YELLOW, 27,
+                            PlayerColor.BLUE, 45,
+                            PlayerColor.RED, 63
+                        )
+                    )
+                );
+
         for (Difficulty difficulty : Difficulty.values()) {
+
             Board board = new BoardGenerator(
                 new Random(42)
             ).createBoard(difficulty);
 
-            int expectedPerColor = switch (difficulty) {
-                case EASY -> 1;
-                case MEDIUM -> 2;
-                case HARD -> 3;
-            };
+            Map<String, Map<PlayerColor, Integer>> expectedPaths =
+                    expected.get(difficulty);
+
+            for (Map.Entry<String, Map<PlayerColor, Integer>> pathEntry
+                    : expectedPaths.entrySet()) {
+
+                String pathId = pathEntry.getKey();
+
+                for (Map.Entry<PlayerColor, Integer> arrowEntry
+                        : pathEntry.getValue().entrySet()) {
+
+                    PlayerColor color = arrowEntry.getKey();
+                    int index = arrowEntry.getValue();
+
+                    Square square = board.getSquare(
+                        new BoardPosition(pathId, index)
+                    );
+
+                    assertEquals(
+                        SquareType.ARROW,
+                        square.getType(),
+                        "Wrong square type at " + difficulty
+                            + " / " + pathId + " / " + index
+                    );
+
+                    assertEquals(
+                        color,
+                        square.getOwnerColor(),
+                        "Wrong arrow owner at " + difficulty
+                            + " / " + pathId + " / " + index
+                    );
+                }
+            }
 
             for (PlayerColor color : PlayerColor.values()) {
-                int count = 0;
 
-                for (BoardPath path : board.getCommonPaths()) {
-                    for (Square square : path.getSquares()) {
-                        if (square.getType() == SquareType.ARROW
-                                && square.getOwnerColor() == color) {
-                            count++;
-                        }
-                    }
-                }
+                long actualCount = board.getCommonPaths().stream()
+                    .flatMap(path -> path.getSquares().stream())
+                    .filter(square ->
+                        square.getType() == SquareType.ARROW
+                            && square.getOwnerColor() == color
+                    )
+                    .count();
 
                 assertEquals(
-                    expectedPerColor,
-                    count,
+                    expectedPaths.size(),
+                    actualCount,
                     "Incorrect arrow count for " + color
                         + " in " + difficulty
                 );

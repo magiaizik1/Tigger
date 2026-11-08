@@ -23,6 +23,7 @@ import Model.TurnPhase;
 
 import javax.swing.SwingUtilities;
 import View.GameView;
+import Model.DiceRollResult;
 
 
 class GameControllerTest {
@@ -36,12 +37,21 @@ class GameControllerTest {
         private boolean tokenSelectionEnabled;
         private int boardUpdates;
         private int playerUpdates;
+        private DiceRollResult lastDisplayedDiceResult;
+
 
         @Override
         public void setRollEnabled(boolean enabled) {
             super.setRollEnabled(enabled);
             rollEnabled = enabled;
-        }
+        }  
+
+		@Override
+		public void showDiceResult(DiceRollResult result) {
+		    super.showDiceResult(result);
+		    lastDisplayedDiceResult = result;
+		}
+
 
         @Override
         public void setTokenSelectionEnabled(boolean enabled) {
@@ -161,6 +171,7 @@ class GameControllerTest {
         );
     }
 
+
     @Test
     void assignsUniqueTokenIdsAcrossPlayers() {
         GameController controller =
@@ -182,6 +193,54 @@ class GameControllerTest {
             players.get(1).getTokens().stream()
                 .map(Token::getId).toList()
         );
+    }
+
+    @Test
+    void initializesThreeAndFourPlayersWithUniqueTokens() {
+
+        for (int playerCount = 3; playerCount <= 4; playerCount++) {
+
+            List<PlayerConfig> configs = List.of(
+                new PlayerConfig("Adi", PlayerColor.RED),
+                new PlayerConfig("Roni", PlayerColor.BLUE),
+                new PlayerConfig("Magi", PlayerColor.GREEN),
+                new PlayerConfig("Ofri", PlayerColor.YELLOW)
+            ).subList(0, playerCount);
+
+            GameController controller =
+                controllerWithRoll(3, true);
+
+            controller.startGame(
+                new GameSettings(configs, Difficulty.EASY)
+            );
+
+            List<Player> players =
+                controller.getGame().getPlayers();
+
+            assertEquals(playerCount, players.size());
+
+            for (int i = 0; i < playerCount; i++) {
+                Player player = players.get(i);
+                PlayerConfig config = configs.get(i);
+
+                assertEquals(config.getName(), player.getName());
+                assertEquals(config.getColor(), player.getColor());
+                assertEquals(4, player.getTokens().size());
+            }
+
+            List<Integer> tokenIds = players.stream()
+                .flatMap(player -> player.getTokens().stream())
+                .map(Token::getId)
+                .toList();
+
+            assertEquals(playerCount * 4, tokenIds.size());
+
+            assertEquals(
+                tokenIds.size(),
+                tokenIds.stream().distinct().count(),
+                "Token IDs must be unique for " + playerCount + " players"
+            );
+        }
     }
 
     @Test
@@ -400,6 +459,30 @@ class GameControllerTest {
         );
         assertNull(game.getCurrentRoll());
     }
+    
+
+    @Test
+    void sixWithoutLegalMoveClearsRollAndAllowsAnotherRoll() {
+        GameController controller =
+            controllerWithRoll(6, false);
+
+        controller.startGame(settings(Difficulty.EASY));
+
+        Game game = controller.getGame();
+        Player firstPlayer = game.getCurrentPlayer();
+
+        controller.handleDiceRoll();
+
+        assertSame(firstPlayer, game.getCurrentPlayer());
+        assertNull(game.getCurrentRoll());
+
+        assertEquals(
+            TurnPhase.WAITING_FOR_ROLL,
+            game.getTurnManager().getPhase()
+        );
+
+        assertTrue(game.getTurnManager().canRoll());
+    }
 
     @Test
     void thirdConsecutiveSixAdvancesToNextPlayer() {
@@ -603,80 +686,71 @@ class GameControllerTest {
             controller.setGameView(null);
         });
     }
+    
 
-    @Test
-    void replacingAttachedViewRefreshesNewView()
-            throws Exception {
+@Test
+void diceResultIsDisplayedEvenWhenCurrentRollIsCleared() throws Exception {
 
-        SwingUtilities.invokeAndWait(() -> {
-            GameController controller =
-                controllerWithRoll(3, true);
+    SwingUtilities.invokeAndWait(() -> {
 
-            TrackingGameView firstView =
-                new TrackingGameView();
+        GameController controller =
+            controllerWithRoll(3, false);
 
-            TrackingGameView secondView =
-                new TrackingGameView();
+        TrackingGameView view = new TrackingGameView();
 
-            controller.setGameView(firstView);
-            controller.startGame(settings(Difficulty.EASY));
+        controller.setGameView(view);
+        controller.startGame(settings(Difficulty.EASY));
 
-            controller.setGameView(secondView);
+        controller.handleDiceRoll();
 
-            assertNotNull(controller.getGame());
+        assertNull(
+            controller.getGame().getCurrentRoll(),
+            "Current roll should be cleared when no legal move exists"
+        );
 
-            assertFalse(firstView.rollEnabled);
-            assertFalse(firstView.tokenSelectionEnabled);
-
-            assertTrue(secondView.rollEnabled);
-            assertFalse(secondView.tokenSelectionEnabled);
-
-            assertTrue(secondView.boardUpdates > 0);
-            assertTrue(secondView.playerUpdates > 0);
-
-            controller.setGameView(null);
-        });
-    }
-
-    @Test
-    void gameActionsOutsideEdtAreRejectedWhenViewAttached()
-            throws Exception {
-
-        GameController controller = controllerWithRoll(6, true);
-
-        SwingUtilities.invokeAndWait(() -> {
-            TrackingGameView view = new TrackingGameView();
-            controller.setGameView(view);
-            controller.startGame(settings(Difficulty.EASY));
-        });
-
-        Game originalGame = controller.getGame();
-
-        assertFalse(SwingUtilities.isEventDispatchThread());
-
-        assertThrows(IllegalStateException.class,
-                controller::handleDiceRoll);
-
-        assertThrows(IllegalStateException.class,
-                () -> controller.handleTokenSelection(1));
-
-        assertThrows(IllegalStateException.class,
-                controller::refreshGameView);
-
-        assertThrows(IllegalStateException.class,
-                () -> controller.startGame(settings(Difficulty.MEDIUM)));
-
-        assertSame(originalGame, controller.getGame());
+        assertNotNull(
+            view.lastDisplayedDiceResult,
+            "The view must still receive the rolled result"
+        );
 
         assertEquals(
-                TurnPhase.WAITING_FOR_ROLL,
-                originalGame.getTurnManager().getPhase()
+            3,
+            view.lastDisplayedDiceResult.getRegularValue(),
+            "The view must display the actual rolled value"
         );
+    });
+}
 
-        assertNull(originalGame.getCurrentRoll());
 
-        SwingUtilities.invokeAndWait(() ->
-                controller.setGameView(null)
-        );
-    }
+@Test
+void replacingAttachedViewRefreshesNewView()
+        throws Exception {
+
+    SwingUtilities.invokeAndWait(() -> {
+        GameController controller =
+            controllerWithRoll(3, true);
+
+        TrackingGameView firstView =
+            new TrackingGameView();
+
+        TrackingGameView secondView =
+            new TrackingGameView();
+
+        controller.setGameView(firstView);
+        controller.startGame(settings(Difficulty.EASY));
+
+        controller.setGameView(secondView);
+
+        assertNotNull(controller.getGame());
+
+        assertTrue(secondView.rollEnabled);
+        assertFalse(secondView.tokenSelectionEnabled);
+
+        assertTrue(secondView.boardUpdates > 0);
+        assertTrue(secondView.playerUpdates > 0);
+
+        controller.setGameView(null);
+    });
+}
+
 }

@@ -314,6 +314,45 @@ class GameSetupControllerTest {
             assertEquals(1, callbackCount.get());
         });
     }
+    
+
+@Test
+void invalidSettingsPreservePreviouslyEnteredSelections()
+        throws Exception {
+
+    SwingUtilities.invokeAndWait(() -> {
+        FakeSetupView view = new FakeSetupView();
+
+        List<PlayerConfig> originalPlayers = List.of(
+            new PlayerConfig("Adi", PlayerColor.RED),
+            new PlayerConfig("Roni", PlayerColor.BLUE),
+            new PlayerConfig("Magi", PlayerColor.GREEN)
+        );
+
+        view.setPlayers(originalPlayers);
+        view.setDifficulty(null);
+
+        GameController gameController =
+            createGameController();
+
+        new GameSetupController(view, gameController);
+
+        view.clickStart();
+
+        assertNull(gameController.getGame());
+        assertNotNull(view.getErrorMessage());
+
+        assertEquals(originalPlayers.size(),
+                view.getPlayerConfigs().size());
+
+        for (int i = 0; i < originalPlayers.size(); i++) {
+            assertSame(originalPlayers.get(i),
+                    view.getPlayerConfigs().get(i));
+        }
+
+        assertNull(view.getSelectedDifficulty());
+    });
+}
 
     @Test
     void invalidSetupPreservesExistingGame()
