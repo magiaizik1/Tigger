@@ -21,7 +21,46 @@ import Model.PlayerConfig;
 import Model.Token;
 import Model.TurnPhase;
 
+import javax.swing.SwingUtilities;
+import View.GameView;
+
+
 class GameControllerTest {
+	
+
+    private static class TrackingGameView extends GameView {
+
+        private static final long serialVersionUID = 1L;
+
+        private boolean rollEnabled;
+        private boolean tokenSelectionEnabled;
+        private int boardUpdates;
+        private int playerUpdates;
+
+        @Override
+        public void setRollEnabled(boolean enabled) {
+            super.setRollEnabled(enabled);
+            rollEnabled = enabled;
+        }
+
+        @Override
+        public void setTokenSelectionEnabled(boolean enabled) {
+            super.setTokenSelectionEnabled(enabled);
+            tokenSelectionEnabled = enabled;
+        }
+
+        @Override
+        public void setBoard(Model.Board board) {
+            super.setBoard(board);
+            boardUpdates++;
+        }
+
+        @Override
+        public void setCurrentPlayer(Player player) {
+            super.setCurrentPlayer(player);
+            playerUpdates++;
+        }
+    }
 
     private GameController controllerWithRoll(
             int regularValue, boolean moveAvailable) {
@@ -452,5 +491,150 @@ class GameControllerTest {
             newGame.getPlayers().get(0),
             newGame.getCurrentPlayer()
         );
+    }
+
+    @Test
+    void attachingViewBeforeGameDisablesControls()
+            throws Exception {
+
+        SwingUtilities.invokeAndWait(() -> {
+            GameController controller =
+                controllerWithRoll(3, true);
+
+            TrackingGameView view =
+                new TrackingGameView();
+
+            controller.setGameView(view);
+
+            assertNull(controller.getGame());
+            assertFalse(view.rollEnabled);
+            assertFalse(view.tokenSelectionEnabled);
+
+            controller.setGameView(null);
+        });
+    }
+
+    @Test
+    void startingGameWithAttachedViewRefreshesControls()
+            throws Exception {
+
+        SwingUtilities.invokeAndWait(() -> {
+            GameController controller =
+                controllerWithRoll(3, true);
+
+            TrackingGameView view =
+                new TrackingGameView();
+
+            controller.setGameView(view);
+            controller.startGame(settings(Difficulty.EASY));
+
+            assertNotNull(controller.getGame());
+
+            assertTrue(view.rollEnabled);
+            assertFalse(view.tokenSelectionEnabled);
+
+            assertTrue(view.boardUpdates > 0);
+            assertTrue(view.playerUpdates > 0);
+
+            controller.setGameView(null);
+        });
+    }
+
+    @Test
+    void detachedViewDoesNotPreventGameActions()
+            throws Exception {
+
+        SwingUtilities.invokeAndWait(() -> {
+            GameController controller =
+                controllerWithRoll(3, false);
+
+            TrackingGameView view =
+                new TrackingGameView();
+
+            controller.setGameView(view);
+            controller.startGame(settings(Difficulty.EASY));
+
+            controller.setGameView(null);
+
+            assertDoesNotThrow(controller::handleDiceRoll);
+
+            assertSame(
+                controller.getGame().getPlayers().get(1),
+                controller.getGame().getCurrentPlayer()
+            );
+        });
+    }
+
+    @Test
+    void diceRollRefreshesAttachedView()
+            throws Exception {
+
+        SwingUtilities.invokeAndWait(() -> {
+            GameController controller =
+                controllerWithRoll(6, true);
+
+            TrackingGameView view =
+                new TrackingGameView();
+
+            controller.setGameView(view);
+            controller.startGame(settings(Difficulty.EASY));
+
+            int previousBoardUpdates = view.boardUpdates;
+            int previousPlayerUpdates = view.playerUpdates;
+
+            controller.handleDiceRoll();
+
+            assertEquals(
+                TurnPhase.WAITING_FOR_SELECTION,
+                controller.getGame()
+                    .getTurnManager().getPhase()
+            );
+
+            assertFalse(view.rollEnabled);
+            assertTrue(view.tokenSelectionEnabled);
+
+            assertTrue(
+                view.boardUpdates > previousBoardUpdates
+            );
+            assertTrue(
+                view.playerUpdates > previousPlayerUpdates
+            );
+
+            controller.setGameView(null);
+        });
+    }
+
+    @Test
+    void replacingAttachedViewRefreshesNewView()
+            throws Exception {
+
+        SwingUtilities.invokeAndWait(() -> {
+            GameController controller =
+                controllerWithRoll(3, true);
+
+            TrackingGameView firstView =
+                new TrackingGameView();
+
+            TrackingGameView secondView =
+                new TrackingGameView();
+
+            controller.setGameView(firstView);
+            controller.startGame(settings(Difficulty.EASY));
+
+            controller.setGameView(secondView);
+
+            assertNotNull(controller.getGame());
+
+            assertFalse(firstView.rollEnabled);
+            assertFalse(firstView.tokenSelectionEnabled);
+
+            assertTrue(secondView.rollEnabled);
+            assertFalse(secondView.tokenSelectionEnabled);
+
+            assertTrue(secondView.boardUpdates > 0);
+            assertTrue(secondView.playerUpdates > 0);
+
+            controller.setGameView(null);
+        });
     }
 }
