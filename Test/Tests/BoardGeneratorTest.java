@@ -553,4 +553,112 @@ class BoardGeneratorTest {
             )
         );
     }
+
+    @Test
+    void generatedBoardsHaveCorrectArrowCountsAndOwners() {
+        for (Difficulty difficulty : Difficulty.values()) {
+            Board board = new BoardGenerator(
+                new Random(42)
+            ).createBoard(difficulty);
+
+            int expectedPerColor = switch (difficulty) {
+                case EASY -> 1;
+                case MEDIUM -> 2;
+                case HARD -> 3;
+            };
+
+            for (PlayerColor color : PlayerColor.values()) {
+                int count = 0;
+
+                for (BoardPath path : board.getCommonPaths()) {
+                    for (Square square : path.getSquares()) {
+                        if (square.getType() == SquareType.ARROW
+                                && square.getOwnerColor() == color) {
+                            count++;
+                        }
+                    }
+                }
+
+                assertEquals(
+                    expectedPerColor,
+                    count,
+                    "Incorrect arrow count for " + color
+                        + " in " + difficulty
+                );
+            }
+        }
+    }
+
+    @Test
+    void generatedBoardsRemainValidAcrossRandomSeeds() {
+        for (Difficulty difficulty : Difficulty.values()) {
+            for (int seed = 0; seed < 20; seed++) {
+                Board board = new BoardGenerator(
+                    new Random(seed)
+                ).createBoard(difficulty);
+
+                assertNotNull(board);
+                assertEquals(difficulty, board.getDifficulty());
+
+                assertDoesNotThrow(
+                    board::validateBoard,
+                    "Invalid board for difficulty "
+                        + difficulty + " and seed " + seed
+                );
+            }
+        }
+    }
+
+    @Test
+    void homePathSquaresAreFrozenAfterGeneration() {
+        Board board = new BoardGenerator(
+            new Random(17)
+        ).createBoard(Difficulty.HARD);
+
+        for (PlayerColor color : PlayerColor.values()) {
+            BoardPath home = board.getHomePath(color);
+
+            for (Square square : home.getSquares()) {
+                assertThrows(IllegalStateException.class, () ->
+                    square.setType(SquareType.NORMAL)
+                );
+
+                assertThrows(IllegalStateException.class, () ->
+                    square.setOwnerColor(null)
+                );
+
+                assertThrows(IllegalStateException.class, () ->
+                    square.setQuestionDifficulty(null)
+                );
+            }
+        }
+    }
+
+    @Test
+    void boardPathDefensivelyCopiesInputSquares() {
+        java.util.ArrayList<Square> original =
+            new java.util.ArrayList<>();
+
+        original.add(
+            new Square(
+                BoardPath.COMMON_52,
+                0,
+                SquareType.NORMAL
+            )
+        );
+
+        BoardPath path = new BoardPath(
+            BoardPath.COMMON_52,
+            original,
+            null
+        );
+
+        original.clear();
+
+        assertEquals(1, path.size());
+
+        assertThrows(UnsupportedOperationException.class, () ->
+            path.getSquares().clear()
+        );
+    }
 }
