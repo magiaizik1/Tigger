@@ -749,4 +749,66 @@ class BoardGeneratorTest {
             )
         );
     }
+
+    @Test
+    void boardPathRejectsNullAndBlankIds() {
+        List<Square> squares = List.of(
+            new Square(BoardPath.COMMON_52, 0, SquareType.NORMAL)
+        );
+
+        assertThrows(IllegalArgumentException.class, () ->
+            new BoardPath(null, squares, null)
+        );
+
+        assertThrows(IllegalArgumentException.class, () ->
+            new BoardPath("   ", squares, null)
+        );
+    }
+
+    @Test
+    void boardPathRejectsNullSquareListAndEntries() {
+        assertThrows(IllegalArgumentException.class, () ->
+            new BoardPath(BoardPath.COMMON_52, null, null)
+        );
+
+        List<Square> squares = new java.util.ArrayList<>();
+        squares.add(null);
+
+        assertThrows(IllegalArgumentException.class, () ->
+            new BoardPath(BoardPath.COMMON_52, squares, null)
+        );
+    }
+
+    @Test
+    void boardPathRejectsSquareFromDifferentPath() {
+        Square wrongSquare = new Square(
+            BoardPath.COMMON_64,
+            0,
+            SquareType.NORMAL
+        );
+
+        assertThrows(IllegalArgumentException.class, () ->
+            new BoardPath(
+                BoardPath.COMMON_52,
+                List.of(wrongSquare),
+                null
+            )
+        );
+    }
+
+    @Test
+    void boardPathRejectsNonSequentialSquareIndices() {
+        List<Square> squares = List.of(
+            new Square(BoardPath.COMMON_52, 0, SquareType.NORMAL),
+            new Square(BoardPath.COMMON_52, 2, SquareType.NORMAL)
+        );
+
+        assertThrows(IllegalArgumentException.class, () ->
+            new BoardPath(
+                BoardPath.COMMON_52,
+                squares,
+                null
+            )
+        );
+    }
 }
