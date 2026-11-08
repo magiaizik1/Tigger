@@ -294,6 +294,10 @@ class GameInitializationTest {
 
         assertTrue(token.isFinished());
         assertNull(token.getPosition());
+        assertEquals(TokenState.FINISHED, token.getState());
+        assertFalse(token.isInCastle());
+        assertFalse(token.isOnCommonPath());
+        assertFalse(token.isOnHomePath());
     }
 
     @Test
@@ -456,5 +460,110 @@ class GameInitializationTest {
         assertThrows(NullPointerException.class, () ->
             new Token(0, null)
         );
+    }
+
+    @Test
+    void gameRejectsMoreThanFourPlayers() {
+        Board board = new BoardGenerator(
+            new Random(42)
+        ).createBoard(Difficulty.EASY);
+
+        List<Player> players = List.of(
+            new Player("A", PlayerColor.RED, 0),
+            new Player("B", PlayerColor.BLUE, 4),
+            new Player("C", PlayerColor.GREEN, 8),
+            new Player("D", PlayerColor.YELLOW, 12),
+            new Player("E", PlayerColor.RED, 16)
+        );
+
+        IllegalArgumentException exception = assertThrows(
+            IllegalArgumentException.class,
+            () -> new Game(
+                players,
+                board,
+                Difficulty.EASY,
+                new MockMoveAvailability(true)
+            )
+        );
+
+        assertEquals(
+            "A game requires 2 to 4 players",
+            exception.getMessage()
+        );
+    }
+
+    @Test
+    void playerRejectsNullColor() {
+        assertThrows(NullPointerException.class, () ->
+            new Player("Adi", null, 0)
+        );
+    }
+
+    @Test
+    void playerTokenListCannotBeModified() {
+        Player player = new Player(
+            "Adi", PlayerColor.RED, 0
+        );
+
+        Token original = player.getTokens().get(0);
+
+        assertThrows(UnsupportedOperationException.class, () ->
+            player.getTokens().clear()
+        );
+
+        assertThrows(UnsupportedOperationException.class, () ->
+            player.getTokens().add(new Token(100, player))
+        );
+
+        assertEquals(4, player.getTokens().size());
+        assertSame(original, player.getTokens().get(0));
+    }
+
+    @Test
+    void tokenRejectsNullHomePosition() {
+        Player player = new Player(
+            "Adi", PlayerColor.RED, 0
+        );
+
+        Token token = player.getTokens().get(0);
+
+        assertThrows(NullPointerException.class, () ->
+            token.enterHomePath(null)
+        );
+
+        assertTrue(token.isInCastle());
+        assertNull(token.getPosition());
+    }
+
+    @Test
+    void invalidTokenMovementPreservesPreviousState() {
+        Player player = new Player(
+            "Adi", PlayerColor.RED, 0
+        );
+
+        Token token = player.getTokens().get(0);
+
+        BoardPosition originalPosition =
+            new BoardPosition(BoardPath.COMMON_52, 5);
+
+        token.enterCommonPath(originalPosition);
+
+        assertThrows(IllegalArgumentException.class, () ->
+            token.enterHomePath(
+                new BoardPosition(
+                    BoardPath.homeId(PlayerColor.BLUE), 2
+                )
+            )
+        );
+
+        assertTrue(token.isOnCommonPath());
+        assertEquals(originalPosition, token.getPosition());
+
+        assertThrows(NullPointerException.class, () ->
+            token.enterCommonPath(null)
+        );
+
+        assertTrue(token.isOnCommonPath());
+        assertEquals(originalPosition, token.getPosition());
     }
 }
