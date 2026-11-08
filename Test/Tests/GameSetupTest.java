@@ -178,10 +178,12 @@ class GameSetupTest {
         );
     }
 
+
     @Test
     void rejectsFivePlayers() {
-        assertThrows(IllegalArgumentException.class, () ->
-            new GameSettings(
+        IllegalArgumentException exception = assertThrows(
+            IllegalArgumentException.class,
+            () -> new GameSettings(
                 List.of(
                     player("A", PlayerColor.RED),
                     player("B", PlayerColor.BLUE),
@@ -191,6 +193,11 @@ class GameSetupTest {
                 ),
                 Difficulty.EASY
             )
+        );
+
+        assertEquals(
+            "The game must have between 2 and 4 players.",
+            exception.getMessage()
         );
     }
 
