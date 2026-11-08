@@ -661,4 +661,92 @@ class BoardGeneratorTest {
             path.getSquares().clear()
         );
     }
+
+    @Test
+    void boardRejectsDuplicateCommonPaths() {
+        Board valid = new BoardGenerator(
+            new Random(21)
+        ).createBoard(Difficulty.EASY);
+
+        BoardPath common = valid.getPath(BoardPath.COMMON_52);
+
+        java.util.Map<PlayerColor, BoardPath> homes =
+            new java.util.EnumMap<>(PlayerColor.class);
+
+        java.util.Map<PlayerColor, BoardPosition> starts =
+            new java.util.EnumMap<>(PlayerColor.class);
+
+        for (PlayerColor color : PlayerColor.values()) {
+            homes.put(color, valid.getHomePath(color));
+            starts.put(color, valid.getStartPosition(color));
+        }
+
+        assertThrows(IllegalArgumentException.class, () ->
+            new Board(
+                Difficulty.EASY,
+                List.of(common, common),
+                homes,
+                starts
+            )
+        );
+    }
+
+    @Test
+    void boardRejectsMissingRequiredCommonPath() {
+        Board valid = new BoardGenerator(
+            new Random(22)
+        ).createBoard(Difficulty.MEDIUM);
+
+        java.util.Map<PlayerColor, BoardPath> homes =
+            new java.util.EnumMap<>(PlayerColor.class);
+
+        java.util.Map<PlayerColor, BoardPosition> starts =
+            new java.util.EnumMap<>(PlayerColor.class);
+
+        for (PlayerColor color : PlayerColor.values()) {
+            homes.put(color, valid.getHomePath(color));
+            starts.put(color, valid.getStartPosition(color));
+        }
+
+        assertThrows(IllegalArgumentException.class, () ->
+            new Board(
+                Difficulty.MEDIUM,
+                List.of(valid.getPath(BoardPath.COMMON_52)),
+                homes,
+                starts
+            )
+        );
+    }
+
+    @Test
+    void boardRejectsDuplicateStartPositions() {
+        Board valid = new BoardGenerator(
+            new Random(23)
+        ).createBoard(Difficulty.EASY);
+
+        java.util.Map<PlayerColor, BoardPath> homes =
+            new java.util.EnumMap<>(PlayerColor.class);
+
+        java.util.Map<PlayerColor, BoardPosition> starts =
+            new java.util.EnumMap<>(PlayerColor.class);
+
+        for (PlayerColor color : PlayerColor.values()) {
+            homes.put(color, valid.getHomePath(color));
+            starts.put(color, valid.getStartPosition(color));
+        }
+
+        starts.put(
+            PlayerColor.BLUE,
+            valid.getStartPosition(PlayerColor.RED)
+        );
+
+        assertThrows(IllegalArgumentException.class, () ->
+            new Board(
+                Difficulty.EASY,
+                valid.getCommonPaths(),
+                homes,
+                starts
+            )
+        );
+    }
 }
