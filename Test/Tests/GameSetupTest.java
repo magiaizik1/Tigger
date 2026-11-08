@@ -229,4 +229,38 @@ class GameSetupTest {
             settings.getPlayers().clear()
         );
     }
+
+    @Test
+    void rejectsNullPlayerName() {
+        assertThrows(IllegalArgumentException.class, () ->
+            new PlayerConfig(null, PlayerColor.RED)
+        );
+    }
+
+    @Test
+    void rejectsEmptyPlayerList() {
+        assertThrows(IllegalArgumentException.class, () ->
+            new GameSettings(
+                List.of(),
+                Difficulty.EASY
+            )
+        );
+    }
+
+    @Test
+    void validSettingsPassExplicitValidation() {
+        for (Difficulty difficulty : Difficulty.values()) {
+            GameSettings settings = new GameSettings(
+                List.of(
+                    player("Adi", PlayerColor.RED),
+                    player("Roni", PlayerColor.BLUE)
+                ),
+                difficulty
+            );
+
+            assertDoesNotThrow(settings::validate);
+            assertEquals(2, settings.getPlayers().size());
+            assertEquals(difficulty, settings.getDifficulty());
+        }
+    }
 }
