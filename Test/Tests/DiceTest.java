@@ -277,4 +277,73 @@ class DiceTest {
         assertEquals(6, hard.getMultiplierValue());
         assertEquals(30, hard.getCommonPathSteps());
     }
+
+    @Test
+    void diceUsesMinimumRandomValues() {
+        Random minimumRandom = new Random() {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            public int nextInt(int bound) {
+                return 0;
+            }
+        };
+
+        Dice dice = new Dice(minimumRandom);
+
+        DiceRollResult easy = dice.roll(Difficulty.EASY);
+        assertEquals(1, easy.getRegularValue());
+        assertNull(easy.getMultiplierValue());
+        assertEquals(1, easy.getCommonPathSteps());
+
+        DiceRollResult medium = dice.roll(Difficulty.MEDIUM);
+        assertEquals(1, medium.getRegularValue());
+        assertEquals(1, medium.getMultiplierValue());
+        assertEquals(0, medium.getCommonPathSteps());
+
+        DiceRollResult hard = dice.roll(Difficulty.HARD);
+        assertEquals(1, hard.getRegularValue());
+        assertEquals(1, hard.getMultiplierValue());
+        assertEquals(0, hard.getCommonPathSteps());
+    }
+
+    @Test
+    void diceRequestsCorrectRandomBoundsForEachDifficulty() {
+        java.util.ArrayList<Integer> requestedBounds =
+            new java.util.ArrayList<>();
+
+        Random trackingRandom = new Random() {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            public int nextInt(int bound) {
+                requestedBounds.add(bound);
+                return 0;
+            }
+        };
+
+        Dice dice = new Dice(trackingRandom);
+
+        dice.roll(Difficulty.EASY);
+        assertEquals(
+            java.util.List.of(6),
+            requestedBounds
+        );
+
+        requestedBounds.clear();
+
+        dice.roll(Difficulty.MEDIUM);
+        assertEquals(
+            java.util.List.of(6, 3),
+            requestedBounds
+        );
+
+        requestedBounds.clear();
+
+        dice.roll(Difficulty.HARD);
+        assertEquals(
+            java.util.List.of(6, 6),
+            requestedBounds
+        );
+    }
 }
