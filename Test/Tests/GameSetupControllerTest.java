@@ -378,19 +378,34 @@ class GameSetupControllerTest {
         });
     }
 
+
+
     @Test
     void showSetupCalledOutsideEdtUpdatesViewOnEdt()
             throws Exception {
 
-        FakeSetupView view = new FakeSetupView();
+        java.util.concurrent.atomic.AtomicReference<FakeSetupView>
+            viewRef = new java.util.concurrent.atomic.AtomicReference<>();
 
-        GameSetupController controller =
-            new GameSetupController(
-                view,
-                createGameController()
-            );
+        java.util.concurrent.atomic.AtomicReference<GameSetupController>
+            controllerRef = new java.util.concurrent.atomic.AtomicReference<>();
 
-        view.showValidationError("Previous error");
+        SwingUtilities.invokeAndWait(() -> {
+            FakeSetupView view = new FakeSetupView();
+            view.showValidationError("Previous error");
+
+            GameSetupController controller =
+                new GameSetupController(
+                    view,
+                    createGameController()
+                );
+
+            viewRef.set(view);
+            controllerRef.set(controller);
+        });
+
+        FakeSetupView view = viewRef.get();
+        GameSetupController controller = controllerRef.get();
 
         assertFalse(SwingUtilities.isEventDispatchThread());
 
