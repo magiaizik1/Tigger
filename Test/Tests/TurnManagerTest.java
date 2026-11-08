@@ -370,4 +370,114 @@ class TurnManagerTest {
                 .hasLegalMove(game, null)
         );
     }
+
+    @Test
+    void nonSixResetsConsecutiveSixes() {
+        Game game = game(false);
+        TurnManager manager = game.getTurnManager();
+
+        assertEquals(
+            TurnOutcome.EXTRA_ROLL,
+            manager.registerRoll(game, roll(6))
+        );
+
+        assertEquals(1, manager.getConsecutiveSixes());
+
+        assertEquals(
+            TurnOutcome.NEXT_PLAYER,
+            manager.registerRoll(game, roll(3))
+        );
+
+        assertEquals(0, manager.getConsecutiveSixes());
+        assertFalse(manager.hasExtraRoll());
+        assertNull(game.getCurrentRoll());
+
+        assertSame(
+            game.getPlayers().get(1),
+            manager.getCurrentPlayer()
+        );
+    }
+
+    @Test
+    void mockMovePreservesSixesCountForExtraRoll() {
+        Game game = game(true);
+        TurnManager manager = game.getTurnManager();
+
+        assertEquals(
+            TurnOutcome.WAIT_FOR_SELECTION,
+            manager.registerRoll(game, roll(6))
+        );
+
+        assertEquals(1, manager.getConsecutiveSixes());
+        assertTrue(manager.hasExtraRoll());
+
+        assertEquals(
+            TurnOutcome.EXTRA_ROLL,
+            manager.completeMockMove(game)
+        );
+
+        assertEquals(1, manager.getConsecutiveSixes());
+        assertFalse(manager.hasExtraRoll());
+        assertEquals(
+            TurnPhase.WAITING_FOR_ROLL,
+            manager.getPhase()
+        );
+        assertNull(game.getCurrentRoll());
+
+        assertSame(
+            game.getPlayers().get(0),
+            manager.getCurrentPlayer()
+        );
+    }
+
+    @Test
+    void finishedTokenCannotBeSelected() {
+        Game game = game(true);
+        TurnManager manager = game.getTurnManager();
+
+        Token finishedToken =
+            game.getCurrentPlayer().getTokens().get(0);
+
+        finishedToken.finish();
+
+        assertEquals(
+            TurnOutcome.WAIT_FOR_SELECTION,
+            manager.registerRoll(game, roll(6))
+        );
+
+        assertFalse(
+            manager.canSelectToken(game, finishedToken)
+        );
+
+        assertTrue(
+            manager.canSelectToken(
+                game,
+                game.getCurrentPlayer().getTokens().get(1)
+            )
+        );
+    }
+
+    @Test
+    void tokenCannotBeSelectedWithoutActiveRoll() {
+        Game game = game(true);
+        TurnManager manager = game.getTurnManager();
+
+        Token token =
+            game.getCurrentPlayer().getTokens().get(0);
+
+        assertEquals(
+            TurnOutcome.WAIT_FOR_SELECTION,
+            manager.registerRoll(game, roll(6))
+        );
+
+        assertTrue(manager.canSelectToken(game, token));
+
+        game.clearCurrentRoll();
+
+        assertFalse(manager.canSelectToken(game, token));
+
+        assertThrows(IllegalStateException.class, () ->
+            manager.completeMockMove(game)
+        );
+    }
 }
