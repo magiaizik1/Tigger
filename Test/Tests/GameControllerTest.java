@@ -637,4 +637,46 @@ class GameControllerTest {
             controller.setGameView(null);
         });
     }
+
+    @Test
+    void gameActionsOutsideEdtAreRejectedWhenViewAttached()
+            throws Exception {
+
+        GameController controller = controllerWithRoll(6, true);
+
+        SwingUtilities.invokeAndWait(() -> {
+            TrackingGameView view = new TrackingGameView();
+            controller.setGameView(view);
+            controller.startGame(settings(Difficulty.EASY));
+        });
+
+        Game originalGame = controller.getGame();
+
+        assertFalse(SwingUtilities.isEventDispatchThread());
+
+        assertThrows(IllegalStateException.class,
+                controller::handleDiceRoll);
+
+        assertThrows(IllegalStateException.class,
+                () -> controller.handleTokenSelection(1));
+
+        assertThrows(IllegalStateException.class,
+                controller::refreshGameView);
+
+        assertThrows(IllegalStateException.class,
+                () -> controller.startGame(settings(Difficulty.MEDIUM)));
+
+        assertSame(originalGame, controller.getGame());
+
+        assertEquals(
+                TurnPhase.WAITING_FOR_ROLL,
+                originalGame.getTurnManager().getPhase()
+        );
+
+        assertNull(originalGame.getCurrentRoll());
+
+        SwingUtilities.invokeAndWait(() ->
+                controller.setGameView(null)
+        );
+    }
 }
