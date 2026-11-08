@@ -3,6 +3,8 @@ package Tests;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -108,6 +110,7 @@ class GameSetupTest {
         );
 
         assertEquals(2, settings.getPlayers().size());
+
         assertEquals(
             settings.getPlayers().get(0).getName(),
             settings.getPlayers().get(1).getName()
@@ -153,5 +156,77 @@ class GameSetupTest {
 
             assertEquals(difficulty, settings.getDifficulty());
         }
+    }
+
+    @Test
+    void rejectsNullPlayerList() {
+        assertThrows(IllegalArgumentException.class, () ->
+            new GameSettings(null, Difficulty.EASY)
+        );
+    }
+
+    @Test
+    void rejectsNullPlayerEntry() {
+        assertThrows(IllegalArgumentException.class, () ->
+            new GameSettings(
+                Arrays.asList(
+                    player("A", PlayerColor.RED),
+                    null
+                ),
+                Difficulty.EASY
+            )
+        );
+    }
+
+    @Test
+    void rejectsFivePlayers() {
+        assertThrows(IllegalArgumentException.class, () ->
+            new GameSettings(
+                List.of(
+                    player("A", PlayerColor.RED),
+                    player("B", PlayerColor.BLUE),
+                    player("C", PlayerColor.GREEN),
+                    player("D", PlayerColor.YELLOW),
+                    player("E", PlayerColor.RED)
+                ),
+                Difficulty.EASY
+            )
+        );
+    }
+
+    @Test
+    void trimsNamesAndPreservesColors() {
+        PlayerConfig config =
+            player("  Adi  ", PlayerColor.RED);
+
+        assertEquals("Adi", config.getName());
+        assertEquals(PlayerColor.RED, config.getColor());
+    }
+
+    @Test
+    void rejectsNullPlayerConfigColor() {
+        assertThrows(IllegalArgumentException.class, () ->
+            player("Adi", null)
+        );
+    }
+
+    @Test
+    void settingsDefensivelyCopyPlayers() {
+        ArrayList<PlayerConfig> input =
+            new ArrayList<>(List.of(
+                player("A", PlayerColor.RED),
+                player("B", PlayerColor.BLUE)
+            ));
+
+        GameSettings settings =
+            new GameSettings(input, Difficulty.EASY);
+
+        input.clear();
+
+        assertEquals(2, settings.getPlayers().size());
+
+        assertThrows(UnsupportedOperationException.class, () ->
+            settings.getPlayers().clear()
+        );
     }
 }
