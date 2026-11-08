@@ -183,4 +183,98 @@ class DiceTest {
             assertTrue(result.getMultiplierValue() <= 6);
         }
     }
+
+    @Test
+    void easyModeCoversAllRegularDieValues() {
+        for (int regular = 1; regular <= 6; regular++) {
+            DiceRollResult result = new DiceRollResult(
+                Difficulty.EASY, regular, null
+            );
+
+            assertEquals(regular, result.getRegularValue());
+            assertEquals(regular, result.getCommonPathSteps());
+            assertEquals(regular, result.getHomePathSteps());
+            assertEquals(regular == 6, result.isSix());
+            assertEquals(regular == 6, result.canExitCastle());
+        }
+    }
+
+    @Test
+    void mediumModeCoversAllValidCombinations() {
+        int combinations = 0;
+
+        for (int regular = 1; regular <= 6; regular++) {
+            for (int multiplier = 1; multiplier <= 3; multiplier++) {
+                DiceRollResult result = new DiceRollResult(
+                    Difficulty.MEDIUM, regular, multiplier
+                );
+
+                assertEquals(
+                    regular * (multiplier - 1),
+                    result.getCommonPathSteps()
+                );
+
+                assertEquals(regular, result.getHomePathSteps());
+                assertEquals(regular == 6, result.canExitCastle());
+
+                combinations++;
+            }
+        }
+
+        assertEquals(18, combinations);
+    }
+
+    @Test
+    void hardModeCoversAllValidCombinations() {
+        int combinations = 0;
+
+        for (int regular = 1; regular <= 6; regular++) {
+            for (int multiplier = 1; multiplier <= 6; multiplier++) {
+                DiceRollResult result = new DiceRollResult(
+                    Difficulty.HARD, regular, multiplier
+                );
+
+                assertEquals(
+                    regular * (multiplier - 1),
+                    result.getCommonPathSteps()
+                );
+
+                assertEquals(regular, result.getHomePathSteps());
+                assertEquals(regular == 6, result.isSix());
+                assertEquals(regular == 6, result.canExitCastle());
+
+                combinations++;
+            }
+        }
+
+        assertEquals(36, combinations);
+    }
+
+    @Test
+    void diceUsesInjectedRandomValues() {
+        Random fixedRandom = new Random() {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            public int nextInt(int bound) {
+                return bound - 1;
+            }
+        };
+
+        Dice dice = new Dice(fixedRandom);
+
+        DiceRollResult easy = dice.roll(Difficulty.EASY);
+        assertEquals(6, easy.getRegularValue());
+        assertNull(easy.getMultiplierValue());
+
+        DiceRollResult medium = dice.roll(Difficulty.MEDIUM);
+        assertEquals(6, medium.getRegularValue());
+        assertEquals(3, medium.getMultiplierValue());
+        assertEquals(12, medium.getCommonPathSteps());
+
+        DiceRollResult hard = dice.roll(Difficulty.HARD);
+        assertEquals(6, hard.getRegularValue());
+        assertEquals(6, hard.getMultiplierValue());
+        assertEquals(30, hard.getCommonPathSteps());
+    }
 }
