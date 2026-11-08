@@ -811,4 +811,125 @@ class BoardGeneratorTest {
             )
         );
     }
+
+    @Test
+    void boardRejectsIncorrectCommonPathLength() {
+        Board valid = new BoardGenerator(
+            new Random(42)
+        ).createBoard(Difficulty.EASY);
+
+        BoardPath original = valid.getPath(BoardPath.COMMON_52);
+
+        BoardPath shortened = new BoardPath(
+            BoardPath.COMMON_52,
+            original.getSquares().subList(0, 51),
+            null
+        );
+
+        Map<PlayerColor, BoardPath> homes =
+            new EnumMap<>(PlayerColor.class);
+
+        Map<PlayerColor, BoardPosition> starts =
+            new EnumMap<>(PlayerColor.class);
+
+        for (PlayerColor color : PlayerColor.values()) {
+            homes.put(color, valid.getHomePath(color));
+            starts.put(color, valid.getStartPosition(color));
+        }
+
+        IllegalArgumentException exception = assertThrows(
+            IllegalArgumentException.class,
+            () -> new Board(
+                Difficulty.EASY,
+                List.of(shortened),
+                homes,
+                starts
+            )
+        );
+
+        assertTrue(
+            exception.getMessage().contains("52 squares")
+        );
+    }
+
+    @Test
+    void boardRejectsIncorrectHomePathLength() {
+        Board valid = new BoardGenerator(
+            new Random(43)
+        ).createBoard(Difficulty.EASY);
+
+        Map<PlayerColor, BoardPath> homes =
+            new EnumMap<>(PlayerColor.class);
+
+        Map<PlayerColor, BoardPosition> starts =
+            new EnumMap<>(PlayerColor.class);
+
+        for (PlayerColor color : PlayerColor.values()) {
+            homes.put(color, valid.getHomePath(color));
+            starts.put(color, valid.getStartPosition(color));
+        }
+
+        BoardPath originalRedHome =
+            valid.getHomePath(PlayerColor.RED);
+
+        BoardPath shortenedRedHome = new BoardPath(
+            BoardPath.homeId(PlayerColor.RED),
+            originalRedHome.getSquares().subList(0, 5),
+            PlayerColor.RED
+        );
+
+        homes.put(PlayerColor.RED, shortenedRedHome);
+
+        assertThrows(IllegalArgumentException.class, () ->
+            new Board(
+                Difficulty.EASY,
+                valid.getCommonPaths(),
+                homes,
+                starts
+            )
+        );
+    }
+
+    @Test
+    void boardDefensivelyCopiesInputCollections() {
+        Board generated = new BoardGenerator(
+            new Random(44)
+        ).createBoard(Difficulty.EASY);
+
+        java.util.ArrayList<BoardPath> commonPaths =
+            new java.util.ArrayList<>(
+                generated.getCommonPaths()
+            );
+
+        Map<PlayerColor, BoardPath> homes =
+            new EnumMap<>(PlayerColor.class);
+
+        Map<PlayerColor, BoardPosition> starts =
+            new EnumMap<>(PlayerColor.class);
+
+        for (PlayerColor color : PlayerColor.values()) {
+            homes.put(color, generated.getHomePath(color));
+            starts.put(color, generated.getStartPosition(color));
+        }
+
+        Board board = new Board(
+            Difficulty.EASY,
+            commonPaths,
+            homes,
+            starts
+        );
+
+        commonPaths.clear();
+        homes.clear();
+        starts.clear();
+
+        assertEquals(1, board.getCommonPaths().size());
+
+        for (PlayerColor color : PlayerColor.values()) {
+            assertNotNull(board.getHomePath(color));
+            assertNotNull(board.getStartPosition(color));
+        }
+
+        assertDoesNotThrow(board::validateBoard);
+    }
 }
