@@ -480,4 +480,138 @@ class TurnManagerTest {
             manager.completeMockMove(game)
         );
     }
+
+    @Test
+    void thirdSixAfterTwoMockMovesCancelsTurn() {
+        Game game = game(true);
+        TurnManager manager = game.getTurnManager();
+
+        Player firstPlayer = game.getPlayers().get(0);
+
+        for (int expectedCount = 1; expectedCount <= 2;
+                expectedCount++) {
+
+            assertEquals(
+                TurnOutcome.WAIT_FOR_SELECTION,
+                manager.registerRoll(game, roll(6))
+            );
+
+            assertEquals(
+                expectedCount,
+                manager.getConsecutiveSixes()
+            );
+
+            assertEquals(
+                TurnOutcome.EXTRA_ROLL,
+                manager.completeMockMove(game)
+            );
+
+            assertSame(firstPlayer, manager.getCurrentPlayer());
+            assertEquals(
+                expectedCount,
+                manager.getConsecutiveSixes()
+            );
+            assertTrue(manager.canRoll());
+        }
+
+        assertEquals(
+            TurnOutcome.THIRD_SIX_CANCELLED,
+            manager.registerRoll(game, roll(6))
+        );
+
+        assertSame(
+            game.getPlayers().get(1),
+            manager.getCurrentPlayer()
+        );
+
+        assertEquals(0, manager.getConsecutiveSixes());
+        assertEquals(
+            TurnPhase.WAITING_FOR_ROLL,
+            manager.getPhase()
+        );
+        assertNull(game.getCurrentRoll());
+    }
+
+    @Test
+    void nonSixAfterTwoMockMovesResetsCounterAndAdvances() {
+        Game game = game(true);
+        TurnManager manager = game.getTurnManager();
+
+        Token token = game.getCurrentPlayer().getTokens().get(0);
+
+        token.enterCommonPath(
+            new BoardPosition(BoardPath.COMMON_52, 0)
+        );
+
+        for (int i = 0; i < 2; i++) {
+            assertEquals(
+                TurnOutcome.WAIT_FOR_SELECTION,
+                manager.registerRoll(game, roll(6))
+            );
+
+            assertEquals(
+                TurnOutcome.EXTRA_ROLL,
+                manager.completeMockMove(game)
+            );
+        }
+
+        assertEquals(2, manager.getConsecutiveSixes());
+
+        assertEquals(
+            TurnOutcome.WAIT_FOR_SELECTION,
+            manager.registerRoll(game, roll(4))
+        );
+
+        assertEquals(0, manager.getConsecutiveSixes());
+        assertFalse(manager.hasExtraRoll());
+        assertTrue(manager.canSelectToken(game, token));
+
+        assertEquals(
+            TurnOutcome.MOCK_MOVE_COMPLETED,
+            manager.completeMockMove(game)
+        );
+
+        assertSame(
+            game.getPlayers().get(1),
+            manager.getCurrentPlayer()
+        );
+
+        assertTrue(manager.canRoll());
+        assertNull(game.getCurrentRoll());
+    }
+
+    @Test
+    void skipsMultipleFinishedPlayersInFourPlayerGame() {
+        List<Player> players = List.of(
+            new Player("Adi", PlayerColor.RED, 0),
+            new Player("Roni", PlayerColor.BLUE, 4),
+            new Player("Magi", PlayerColor.GREEN, 8),
+            new Player("Ofri", PlayerColor.YELLOW, 12)
+        );
+
+        Game game = new Game(
+            players,
+            new BoardGenerator(new Random(10))
+                .createBoard(Difficulty.EASY),
+            Difficulty.EASY,
+            new MockMoveAvailability(false)
+        );
+
+        TurnManager manager = game.getTurnManager();
+
+        for (int index = 1; index <= 2; index++) {
+            for (Token token : players.get(index).getTokens()) {
+                token.finish();
+            }
+        }
+
+        manager.advanceToNextPlayer();
+
+        assertSame(players.get(3), manager.getCurrentPlayer());
+        assertTrue(manager.canRoll());
+
+        manager.advanceToNextPlayer();
+
+        assertSame(players.get(0), manager.getCurrentPlayer());
+    }
 }
