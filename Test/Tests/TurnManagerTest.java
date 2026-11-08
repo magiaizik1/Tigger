@@ -4,172 +4,370 @@ package Tests;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.List;
+import java.util.Random;
 
 import org.junit.jupiter.api.Test;
 
+import Model.BoardGenerator;
+import Model.BoardPath;
+import Model.BoardPosition;
+import Model.DiceRollResult;
+import Model.Difficulty;
+import Model.Game;
 import Model.MockMoveAvailability;
-import Model.MoveAvailability;
 import Model.Player;
 import Model.PlayerColor;
+import Model.Token;
 import Model.TurnManager;
+import Model.TurnOutcome;
 import Model.TurnPhase;
 
 class TurnManagerTest {
 
-    // TODO Iteration 1:
-    // Add tests for registerRoll(), canSelectToken(),
-    // completeMockMove(), and consecutive sixes.
-    // These tests depend on Game.java implementation,
-    // including getCurrentRoll(), setCurrentRoll(),
-    // and clearCurrentRoll().
-    // Do not modify production code as part of this task.
-
-    private TurnManager createManager(Player... players) {
-        return new TurnManager(
-            List.of(players),
-            new MockMoveAvailability(false)
+    private Game game(boolean legal) {
+        return new Game(
+            List.of(
+                new Player("Adi", PlayerColor.RED, 0),
+                new Player("Roni", PlayerColor.BLUE, 4)
+            ),
+            new BoardGenerator(new Random(10))
+                .createBoard(Difficulty.EASY),
+            Difficulty.EASY,
+            new MockMoveAvailability(legal)
         );
     }
 
-    @Test
-    void startsWithFirstPlayer() {
-        Player adi = new Player("Adi", PlayerColor.RED, 0);
-        Player roni = new Player("Roni", PlayerColor.BLUE, 4);
-
-        TurnManager manager = createManager(adi, roni);
-
-        assertSame(adi, manager.getCurrentPlayer());
+    private DiceRollResult roll(int value) {
+        return new DiceRollResult(Difficulty.EASY, value, null);
     }
 
     @Test
-    void startsWaitingForRoll() {
-        TurnManager manager = createManager(
-            new Player("Adi", PlayerColor.RED, 0),
-            new Player("Roni", PlayerColor.BLUE, 4)
-        );
+    void initialStateAndPlayerRotation() {
+        Game game = game(false);
+        TurnManager manager = game.getTurnManager();
 
-        assertEquals(
-            TurnPhase.WAITING_FOR_ROLL,
-            manager.getPhase()
-        );
-
+        assertSame(game.getPlayers().get(0), manager.getCurrentPlayer());
+        assertEquals(TurnPhase.WAITING_FOR_ROLL, manager.getPhase());
         assertTrue(manager.canRoll());
-    }
-
-    @Test
-    void startsWithZeroConsecutiveSixes() {
-        TurnManager manager = createManager(
-            new Player("Adi", PlayerColor.RED, 0),
-            new Player("Roni", PlayerColor.BLUE, 4)
-        );
-
         assertEquals(0, manager.getConsecutiveSixes());
         assertFalse(manager.hasExtraRoll());
-    }
-
-    @Test
-    void advancesToNextPlayer() {
-        Player adi = new Player("Adi", PlayerColor.RED, 0);
-        Player roni = new Player("Roni", PlayerColor.BLUE, 4);
-
-        TurnManager manager = createManager(adi, roni);
 
         manager.advanceToNextPlayer();
 
-        assertSame(roni, manager.getCurrentPlayer());
-    }
-
-    @Test
-    void wrapsAroundToFirstPlayer() {
-        Player adi = new Player("Adi", PlayerColor.RED, 0);
-        Player roni = new Player("Roni", PlayerColor.BLUE, 4);
-
-        TurnManager manager = createManager(adi, roni);
+        assertSame(game.getPlayers().get(1), manager.getCurrentPlayer());
 
         manager.advanceToNextPlayer();
-        manager.advanceToNextPlayer();
 
-        assertSame(adi, manager.getCurrentPlayer());
+        assertSame(game.getPlayers().get(0), manager.getCurrentPlayer());
     }
 
     @Test
-    void resetRestoresInitialTurnState() {
-        TurnManager manager = createManager(
-            new Player("Adi", PlayerColor.RED, 0),
-            new Player("Roni", PlayerColor.BLUE, 4)
-        );
+    void rejectsInvalidPlayerCountsAndNullArguments() {
+        Player a = new Player("A", PlayerColor.RED, 0);
+        Player b = new Player("B", PlayerColor.BLUE, 4);
 
-        manager.resetTurnState();
-
-        assertEquals(0, manager.getConsecutiveSixes());
-        assertFalse(manager.hasExtraRoll());
-        assertEquals(
-            TurnPhase.WAITING_FOR_ROLL,
-            manager.getPhase()
-        );
-    }
-
-    @Test
-    void rejectsSinglePlayer() {
-        assertThrows(IllegalArgumentException.class, () ->
-            createManager(
-                new Player("Adi", PlayerColor.RED, 0)
-            )
-        );
-    }
-
-    @Test
-    void rejectsFivePlayers() {
-        assertThrows(IllegalArgumentException.class, () ->
-            createManager(
-                new Player("A", PlayerColor.RED, 0),
-                new Player("B", PlayerColor.BLUE, 4),
-                new Player("C", PlayerColor.GREEN, 8),
-                new Player("D", PlayerColor.YELLOW, 12),
-                new Player("E", PlayerColor.RED, 16)
-            )
-        );
-    }
-
-    @Test
-    void rejectsNullPlayerList() {
-        MoveAvailability availability =
+        MockMoveAvailability availability =
             new MockMoveAvailability(false);
 
         assertThrows(NullPointerException.class, () ->
             new TurnManager(null, availability)
         );
-    }
-
-    @Test
-    void rejectsNullMoveAvailability() {
-        List<Player> players = List.of(
-            new Player("Adi", PlayerColor.RED, 0),
-            new Player("Roni", PlayerColor.BLUE, 4)
-        );
 
         assertThrows(NullPointerException.class, () ->
-            new TurnManager(players, null)
+            new TurnManager(List.of(a, b), null)
         );
-    }
 
-    @Test
-    void mockAvailabilityRejectsNullGame() {
-        MockMoveAvailability mock =
-            new MockMoveAvailability(true);
+        assertThrows(IllegalArgumentException.class, () ->
+            new TurnManager(List.of(a), availability)
+        );
 
-        assertThrows(NullPointerException.class, () ->
-            mock.hasLegalMove(null, null)
+        assertThrows(IllegalArgumentException.class, () ->
+            new TurnManager(
+                List.of(a, b, a, b, a),
+                availability
+            )
         );
     }
 
     @Test
-    void mockAvailabilityRejectsNullRoll() {
-        MockMoveAvailability mock =
-            new MockMoveAvailability(true);
+    void nonSixWithoutMoveAdvancesPlayerAndClearsRoll() {
+        Game game = game(false);
+
+        assertEquals(
+            TurnOutcome.NEXT_PLAYER,
+            game.getTurnManager().registerRoll(game, roll(2))
+        );
+
+        assertSame(
+            game.getPlayers().get(1),
+            game.getCurrentPlayer()
+        );
+
+        assertNull(game.getCurrentRoll());
+    }
+
+    @Test
+    void sixWithoutMoveAllowsExtraRoll() {
+        Game game = game(false);
+        TurnManager manager = game.getTurnManager();
+
+        assertEquals(
+            TurnOutcome.EXTRA_ROLL,
+            manager.registerRoll(game, roll(6))
+        );
+
+        assertSame(
+            game.getPlayers().get(0),
+            game.getCurrentPlayer()
+        );
+
+        assertEquals(1, manager.getConsecutiveSixes());
+        assertEquals(TurnPhase.WAITING_FOR_ROLL, manager.getPhase());
+        assertFalse(manager.hasExtraRoll());
+        assertNull(game.getCurrentRoll());
+    }
+
+    @Test
+    void thirdConsecutiveSixCancelsAndAdvancesOnce() {
+        Game game = game(false);
+        TurnManager manager = game.getTurnManager();
+
+        assertEquals(
+            TurnOutcome.EXTRA_ROLL,
+            manager.registerRoll(game, roll(6))
+        );
+
+        assertEquals(
+            TurnOutcome.EXTRA_ROLL,
+            manager.registerRoll(game, roll(6))
+        );
+
+        assertEquals(2, manager.getConsecutiveSixes());
+
+        assertEquals(
+            TurnOutcome.THIRD_SIX_CANCELLED,
+            manager.registerRoll(game, roll(6))
+        );
+
+        assertSame(
+            game.getPlayers().get(1),
+            game.getCurrentPlayer()
+        );
+
+        assertEquals(0, manager.getConsecutiveSixes());
+        assertNull(game.getCurrentRoll());
+    }
+
+    @Test
+    void sixWithLegalMoveWaitsForSelectionAndCompletesMock() {
+        Game game = game(true);
+        TurnManager manager = game.getTurnManager();
+
+        Token token = game.getCurrentPlayer().getTokens().get(0);
+
+        assertEquals(
+            TurnOutcome.WAIT_FOR_SELECTION,
+            manager.registerRoll(game, roll(6))
+        );
+
+        assertEquals(
+            TurnPhase.WAITING_FOR_SELECTION,
+            manager.getPhase()
+        );
+
+        assertFalse(manager.canRoll());
+        assertTrue(manager.canSelectToken(game, token));
+
+        assertFalse(
+            manager.canSelectToken(
+                game,
+                game.getPlayers().get(1).getTokens().get(0)
+            )
+        );
+
+        assertFalse(manager.canSelectToken(game, null));
+
+        assertThrows(IllegalStateException.class, () ->
+            manager.registerRoll(game, roll(2))
+        );
+
+        assertEquals(
+            TurnOutcome.EXTRA_ROLL,
+            manager.completeMockMove(game)
+        );
+
+        // A mock move must not change the token's position.
+        assertTrue(token.isInCastle());
+        assertNull(game.getCurrentRoll());
+        assertTrue(manager.canRoll());
+
+        assertSame(
+            game.getPlayers().get(0),
+            game.getCurrentPlayer()
+        );
+    }
+
+    @Test
+    void nonSixCanSelectOnlyTokenOutsideCastle() {
+        Game game = game(true);
+        TurnManager manager = game.getTurnManager();
+
+        Token outside =
+            game.getCurrentPlayer().getTokens().get(0);
+
+        outside.enterCommonPath(
+            new BoardPosition(BoardPath.COMMON_52, 0)
+        );
+
+        assertEquals(
+            TurnOutcome.WAIT_FOR_SELECTION,
+            manager.registerRoll(game, roll(3))
+        );
+
+        assertTrue(manager.canSelectToken(game, outside));
+
+        assertFalse(
+            manager.canSelectToken(
+                game,
+                game.getCurrentPlayer().getTokens().get(1)
+            )
+        );
+
+        assertEquals(
+            TurnOutcome.MOCK_MOVE_COMPLETED,
+            manager.completeMockMove(game)
+        );
+
+        assertTrue(outside.isOnCommonPath());
+
+        assertSame(
+            game.getPlayers().get(1),
+            game.getCurrentPlayer()
+        );
+
+        assertEquals(0, manager.getConsecutiveSixes());
+    }
+
+    @Test
+    void legalMoveMockWithoutSelectableTokenStillAdvances() {
+        Game game = game(true);
+
+        assertEquals(
+            TurnOutcome.NEXT_PLAYER,
+            game.getTurnManager().registerRoll(game, roll(2))
+        );
+    }
+
+    @Test
+    void rejectsCompletingMoveWithoutSelection() {
+        Game game = game(true);
+
+        assertThrows(IllegalStateException.class, () ->
+            game.getTurnManager().completeMockMove(game)
+        );
+
+        assertFalse(
+            game.getTurnManager().canSelectToken(
+                game,
+                game.getCurrentPlayer().getTokens().get(0)
+            )
+        );
+    }
+
+    @Test
+    void rejectsNullGameAndRoll() {
+        Game game = game(true);
+        TurnManager manager = game.getTurnManager();
 
         assertThrows(NullPointerException.class, () ->
-            mock.hasLegalMove(new Model.Game(), null)
+            manager.registerRoll(null, roll(6))
+        );
+
+        assertThrows(NullPointerException.class, () ->
+            manager.registerRoll(game, null)
+        );
+
+        assertThrows(NullPointerException.class, () ->
+            manager.canSelectToken(null, null)
+        );
+
+        assertThrows(NullPointerException.class, () ->
+            manager.completeMockMove(null)
+        );
+    }
+
+    @Test
+    void skipsFinishedPlayers() {
+        Game game = game(false);
+
+        for (Token token : game.getPlayers().get(1).getTokens()) {
+            token.finish();
+        }
+
+        game.getTurnManager().advanceToNextPlayer();
+
+        assertSame(
+            game.getPlayers().get(0),
+            game.getCurrentPlayer()
+        );
+    }
+
+    @Test
+    void noUnfinishedPlayersCausesException() {
+        Game game = game(false);
+
+        for (Player player : game.getPlayers()) {
+            for (Token token : player.getTokens()) {
+                token.finish();
+            }
+        }
+
+        assertFalse(game.getTurnManager().canRoll());
+
+        assertThrows(IllegalStateException.class, () ->
+            game.getTurnManager().advanceToNextPlayer()
+        );
+    }
+
+    @Test
+    void resetRestoresTurnState() {
+        Game game = game(false);
+        TurnManager manager = game.getTurnManager();
+
+        manager.registerRoll(game, roll(6));
+        manager.resetTurnState();
+
+        assertEquals(0, manager.getConsecutiveSixes());
+        assertFalse(manager.hasExtraRoll());
+
+        assertEquals(
+            TurnPhase.WAITING_FOR_ROLL,
+            manager.getPhase()
+        );
+    }
+
+    @Test
+    void mockAvailabilityReturnsConfiguredValueAndValidatesArguments() {
+        Game game = game(true);
+
+        assertTrue(
+            new MockMoveAvailability(true)
+                .hasLegalMove(game, roll(6))
+        );
+
+        assertFalse(
+            new MockMoveAvailability(false)
+                .hasLegalMove(game, roll(6))
+        );
+
+        assertThrows(NullPointerException.class, () ->
+            new MockMoveAvailability(true)
+                .hasLegalMove(null, roll(6))
+        );
+
+        assertThrows(NullPointerException.class, () ->
+            new MockMoveAvailability(true)
+                .hasLegalMove(game, null)
         );
     }
 }
