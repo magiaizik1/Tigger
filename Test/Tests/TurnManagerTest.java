@@ -715,4 +715,93 @@ void resetRestoresTurnState() {
 
         assertSame(players.get(0), manager.getCurrentPlayer());
     }
+
+    @Test
+    void sixWithMultiplierOneAllowsMockSelectionAndExtraRollInMediumAndHard() {
+        for (Difficulty difficulty : List.of(Difficulty.MEDIUM, Difficulty.HARD)) {
+            Game game = game(true, difficulty);
+            TurnManager manager = game.getTurnManager();
+            Player currentPlayer = game.getCurrentPlayer();
+            Token token = currentPlayer.getTokens().get(0);
+            DiceRollResult result = new DiceRollResult(difficulty, 6, 1);
+
+            assertEquals(0, result.getCommonPathSteps());
+            assertTrue(result.canExitCastle());
+            assertEquals(TurnOutcome.WAIT_FOR_SELECTION, manager.registerRoll(game, result));
+            assertEquals(TurnPhase.WAITING_FOR_SELECTION, manager.getPhase());
+            assertFalse(manager.canRoll());
+            assertTrue(manager.canSelectToken(game, token));
+            assertEquals(1, manager.getConsecutiveSixes());
+
+            assertEquals(TurnOutcome.EXTRA_ROLL, manager.completeMockMove(game));
+            assertSame(currentPlayer, manager.getCurrentPlayer());
+            assertTrue(token.isInCastle(), "Mock selection must not move the token");
+            assertNull(token.getPosition());
+            assertNull(game.getCurrentRoll());
+            assertEquals(TurnPhase.WAITING_FOR_ROLL, manager.getPhase());
+            assertTrue(manager.canRoll());
+            assertEquals(1, manager.getConsecutiveSixes());
+        }
+    }
+
+    @Test
+    void thirdSixWithMultiplierOneCancelsAfterTwoMockMovesInMediumAndHard() {
+        for (Difficulty difficulty : List.of(Difficulty.MEDIUM, Difficulty.HARD)) {
+            Game game = game(true, difficulty);
+            TurnManager manager = game.getTurnManager();
+            Player first = game.getPlayers().get(0);
+            Player second = game.getPlayers().get(1);
+            DiceRollResult sixWithMultiplierOne = new DiceRollResult(difficulty, 6, 1);
+
+            for (int sixCount = 1; sixCount <= 2; sixCount++) {
+                assertEquals(TurnOutcome.WAIT_FOR_SELECTION,
+                    manager.registerRoll(game, sixWithMultiplierOne));
+                assertEquals(sixCount, manager.getConsecutiveSixes());
+                assertTrue(manager.canSelectToken(game, first.getTokens().get(0)));
+                assertEquals(TurnOutcome.EXTRA_ROLL, manager.completeMockMove(game));
+                assertSame(first, manager.getCurrentPlayer());
+            }
+
+            assertEquals(TurnOutcome.THIRD_SIX_CANCELLED,
+                manager.registerRoll(game, sixWithMultiplierOne));
+            assertSame(second, manager.getCurrentPlayer());
+            assertEquals(0, manager.getConsecutiveSixes());
+            assertNull(game.getCurrentRoll());
+            assertEquals(TurnPhase.WAITING_FOR_ROLL, manager.getPhase());
+            assertTrue(manager.canRoll());
+        }
+    }
+
+    @Test
+    void rotatesThroughThreeAndFourPlayersInOrder() {
+        List<Player> allPlayers = List.of(
+            new Player("Adi", PlayerColor.RED, 0),
+            new Player("Roni", PlayerColor.BLUE, 4),
+            new Player("Magi", PlayerColor.GREEN, 8),
+            new Player("Ofri", PlayerColor.YELLOW, 12)
+        );
+
+        for (int count : List.of(3, 4)) {
+            List<Player> players = allPlayers.subList(0, count);
+            Game game = new Game(
+                players,
+                new BoardGenerator(new Random(107)).createBoard(Difficulty.EASY),
+                Difficulty.EASY,
+                new MockMoveAvailability(false)
+            );
+            TurnManager manager = game.getTurnManager();
+
+            assertSame(players.get(0), manager.getCurrentPlayer());
+            // No legal move: each non-six must pass to the next player.
+            for (int turn = 1; turn <= count * 2; turn++) {
+                assertEquals(TurnOutcome.NEXT_PLAYER,
+                    manager.registerRoll(game, roll(2)));
+                assertSame(players.get(turn % count), manager.getCurrentPlayer());
+                assertEquals(TurnPhase.WAITING_FOR_ROLL, manager.getPhase());
+                assertEquals(0, manager.getConsecutiveSixes());
+                assertNull(game.getCurrentRoll());
+            }
+            assertSame(players.get(0), manager.getCurrentPlayer());
+        }
+    }
 }

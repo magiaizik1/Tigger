@@ -235,6 +235,13 @@ void initializesAllPlayerCountsAndDifficultiesWithUniqueTokens() {
                 assertEquals(config.getName(), player.getName());
                 assertEquals(config.getColor(), player.getColor());
                 assertEquals(4, player.getTokens().size());
+
+                // Verify all four tokens start in the castle with no board position.
+                for (Token token : player.getTokens()) {
+                    assertSame(player, token.getOwner());
+                    assertTrue(token.isInCastle());
+                    assertNull(token.getPosition());
+                }
             }
 
             List<Integer> tokenIds = players.stream()
