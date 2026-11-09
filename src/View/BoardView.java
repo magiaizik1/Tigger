@@ -1,10 +1,10 @@
-
 package View;
 
 import Model.Board;
 import Model.BoardPath;
 import Model.BoardPosition;
 import Model.Difficulty;
+import Model.Player;
 import Model.PlayerColor;
 import Model.Square;
 import Model.SquareType;
@@ -12,6 +12,7 @@ import Model.Token;
 
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
+
 import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Dimension;
@@ -24,9 +25,11 @@ import java.awt.RenderingHints;
 import java.awt.Shape;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+
 import java.awt.geom.Ellipse2D;
 import java.awt.geom.Point2D;
 import java.awt.geom.Rectangle2D;
+
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashMap;
@@ -35,15 +38,26 @@ import java.util.Map;
 import java.util.function.IntConsumer;
 
 /**
- * Displays the cross-shaped Ludo board.
- * Does not change the game state.
+ * Renders the board, castles and tokens using model positions.
+ *
+ * This class translates logical board coordinates into screen coordinates.
+ * It never moves tokens, advances turns or executes special-square effects.
+ *
+ * Construct this component on the Swing EDT.
  */
 public class BoardView extends JPanel {
 
     private Board board;
     private List<Token> tokens = new ArrayList<>();
+
+    // Used only to emphasize the current player's castle.
+    private Player currentPlayer;
+
     private IntConsumer tokenSelectionHandler;
-    private final Map<Integer, Shape> tokenHitAreas = new HashMap<>();
+
+    // Hit areas are rebuilt from the geometry used to paint each token.
+    private final Map<Integer, Shape> tokenHitAreas =
+            new HashMap<>();
 
     public BoardView() {
         setPreferredSize(new Dimension(760, 760));
@@ -64,9 +78,16 @@ public class BoardView extends JPanel {
         }
 
         this.board = board;
+
+        // Previous hit areas must not be reused for a different board.
+        tokenHitAreas.clear();
         refreshBoard();
     }
 
+    /**
+     * Copies the supplied list while retaining read-only access
+     * to the model's token objects.
+     */
     public void setTokens(List<Token> tokens) {
         List<Token> copy = tokens == null
                 ? List.of()
@@ -78,7 +99,22 @@ public class BoardView extends JPanel {
         }
 
         this.tokens = copy;
+        tokenHitAreas.clear();
         refreshBoard();
+    }
+
+    /**
+     * Updates visual emphasis only.
+     * The controller supplies turn ownership from the model.
+     */
+    public void setCurrentPlayer(Player player) {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> setCurrentPlayer(player));
+            return;
+        }
+
+        currentPlayer = player;
+        repaint();
     }
 
     public void setTokenSelectionHandler(IntConsumer handler) {
@@ -88,7 +124,7 @@ public class BoardView extends JPanel {
             return;
         }
 
-        this.tokenSelectionHandler = handler;
+        tokenSelectionHandler = handler;
     }
 
     @Override
@@ -100,25 +136,25 @@ public class BoardView extends JPanel {
         try {
             g.setRenderingHint(
                     RenderingHints.KEY_ANTIALIASING,
-                    RenderingHints.VALUE_ANTIALIAS_ON
-            );
+                    RenderingHints.VALUE_ANTIALIAS_ON);
 
-            if (board != null) {
-                drawPaths(g);
-                drawSquares(g);
-                drawCastles(g);
-                drawTokens(g);
-            } else {
+            if (board == null) {
                 tokenHitAreas.clear();
                 g.setColor(Color.DARK_GRAY);
                 g.drawString(
                         "Board will appear after game setup",
                         20,
-                        30
-                );
+                        30);
+                return;
             }
 
+            drawPaths(g);
+            drawSquares(g);
+            drawCastles(g);
+            drawTokens(g);
+
         } finally {
+            // Dispose only the graphics copy created by this component.
             g.dispose();
         }
     }
@@ -126,53 +162,39 @@ public class BoardView extends JPanel {
     private void drawPaths(Graphics2D graphics) {
         drawCenter(graphics);
 
-        List<BoardPath> allPaths = getAllPaths();
-
         graphics.setStroke(new BasicStroke(2f));
         graphics.setColor(new Color(195, 202, 211));
 
-        for (BoardPath path : allPaths) {
-
-            for (int index = 0;
-                    index < path.size() - 1;
-                    index++) {
-
+        for (BoardPath path : getAllPaths()) {
+            for (int index = 0; index < path.size() - 1; index++) {
                 Point2D a = getSquareCenter(
-                        path.getSquare(index).getPosition()
-                );
+                        path.getSquare(index).getPosition());
 
                 Point2D b = getSquareCenter(
-                        path.getSquare(index + 1).getPosition()
-                );
+                        path.getSquare(index + 1).getPosition());
 
                 if (a != null && b != null) {
                     graphics.drawLine(
                             (int) a.getX(),
                             (int) a.getY(),
                             (int) b.getX(),
-                            (int) b.getY()
-                    );
+                            (int) b.getY());
                 }
             }
 
-            if (!path.isHomePath()) {
+            if (!path.isHomePath() && path.size() > 0) {
                 Point2D a = getSquareCenter(
-                        path.getSquare(
-                                path.size() - 1
-                        ).getPosition()
-                );
+                        path.getSquare(path.size() - 1).getPosition());
 
                 Point2D b = getSquareCenter(
-                        path.getSquare(0).getPosition()
-                );
+                        path.getSquare(0).getPosition());
 
                 if (a != null && b != null) {
                     graphics.drawLine(
                             (int) a.getX(),
                             (int) a.getY(),
                             (int) b.getX(),
-                            (int) b.getY()
-                    );
+                            (int) b.getY());
                 }
             }
         }
@@ -181,87 +203,69 @@ public class BoardView extends JPanel {
     private void drawCenter(Graphics2D graphics) {
         int cx = getWidth() / 2;
         int cy = getHeight() / 2;
-        int r = (int) Math.round(cellSize() * 0.47);
+        int radius = (int) Math.round(cellSize() * 0.47);
 
-        boolean easy =
-                board.getDifficulty() == Difficulty.EASY;
+        boolean easy = board.getDifficulty() == Difficulty.EASY;
 
-        // The EASY board has a different color orientation.
+        // Preserve the original color orientation for each board layout.
         PlayerColor top = easy
-                ? PlayerColor.YELLOW
-                : PlayerColor.GREEN;
+                ? PlayerColor.YELLOW : PlayerColor.GREEN;
 
         PlayerColor right = easy
-                ? PlayerColor.BLUE
-                : PlayerColor.YELLOW;
+                ? PlayerColor.BLUE : PlayerColor.YELLOW;
 
         PlayerColor bottom = easy
-                ? PlayerColor.RED
-                : PlayerColor.BLUE;
+                ? PlayerColor.RED : PlayerColor.BLUE;
 
         PlayerColor left = easy
-                ? PlayerColor.GREEN
-                : PlayerColor.RED;
+                ? PlayerColor.GREEN : PlayerColor.RED;
 
         graphics.setColor(darkColor(top));
         graphics.fillPolygon(
-                new int[]{cx - r, cx + r, cx},
-                new int[]{cy - r, cy - r, cy},
-                3
-        );
+                new int[]{cx - radius, cx + radius, cx},
+                new int[]{cy - radius, cy - radius, cy},
+                3);
 
         graphics.setColor(darkColor(right));
         graphics.fillPolygon(
-                new int[]{cx + r, cx + r, cx},
-                new int[]{cy - r, cy + r, cy},
-                3
-        );
+                new int[]{cx + radius, cx + radius, cx},
+                new int[]{cy - radius, cy + radius, cy},
+                3);
 
         graphics.setColor(darkColor(bottom));
         graphics.fillPolygon(
-                new int[]{cx - r, cx + r, cx},
-                new int[]{cy + r, cy + r, cy},
-                3
-        );
+                new int[]{cx - radius, cx + radius, cx},
+                new int[]{cy + radius, cy + radius, cy},
+                3);
 
         graphics.setColor(darkColor(left));
         graphics.fillPolygon(
-                new int[]{cx - r, cx - r, cx},
-                new int[]{cy - r, cy + r, cy},
-                3
-        );
+                new int[]{cx - radius, cx - radius, cx},
+                new int[]{cy - radius, cy + radius, cy},
+                3);
     }
 
     private void drawSquares(Graphics2D graphics) {
         int size = (int) Math.round(cellSize() * 0.90);
+        Font originalFont = graphics.getFont();
 
-        Font oldFont = graphics.getFont();
-
-        graphics.setFont(oldFont.deriveFont(
+        graphics.setFont(originalFont.deriveFont(
                 Font.BOLD,
-                (float) Math.max(10, cellSize() * 0.42)
-        ));
+                (float) Math.max(10, cellSize() * 0.42)));
 
         for (BoardPath path : getAllPaths()) {
             for (Square square : path.getSquares()) {
-
-                Point2D point = getSquareCenter(
-                        square.getPosition()
-                );
+                Point2D point = getSquareCenter(square.getPosition());
 
                 if (point == null) {
                     continue;
                 }
 
-                double left = point.getX() - size / 2.0;
-                double top = point.getY() - size / 2.0;
-
                 Shape cell = new Rectangle2D.Double(
-                        left,
-                        top,
+                        point.getX() - size / 2.0,
+                        point.getY() - size / 2.0,
                         size,
-                        size
-                );
+                        size);
 
                 graphics.setColor(squareColor(square));
                 graphics.fill(cell);
@@ -273,70 +277,52 @@ public class BoardView extends JPanel {
                 String symbol = switch (square.getType()) {
                     case START -> "#";
                     case SAFE -> "★";
-                    case ARROW -> arrowSymbol(
-                            square.getOwnerColor()
-                    );
+                    case ARROW -> arrowSymbol(square.getOwnerColor());
                     case QUESTION -> "?";
                     case SURPRISE -> "!";
                     default -> "";
                 };
 
                 if (!symbol.isEmpty()) {
-
                     graphics.setColor(
                             square.getType() == SquareType.QUESTION
                                     && square.getQuestionDifficulty()
                                     == Difficulty.HARD
                                     ? Color.WHITE
-                                    : new Color(35, 44, 58)
-                    );
+                                    : new Color(35, 44, 58));
 
-                    FontMetrics metrics =
-                            graphics.getFontMetrics();
-
-                    int textX = (int) Math.round(
-                            point.getX()
-                                    - metrics.stringWidth(symbol) / 2.0
-                    );
-
-                    int textY = (int) Math.round(
-                            point.getY()
-                                    + (metrics.getAscent()
-                                    - metrics.getDescent()) / 2.0
-                    );
-
-                    graphics.drawString(
-                            symbol,
-                            textX,
-                            textY
-                    );
+                    drawCenteredText(graphics, symbol, point);
                 }
             }
         }
 
-        graphics.setFont(oldFont);
+        graphics.setFont(originalFont);
     }
 
     private Color squareColor(Square square) {
         return switch (square.getType()) {
-
             case NORMAL -> Color.WHITE;
 
             case START, ARROW, HOME ->
                     lightColor(square.getOwnerColor());
 
             case SAFE -> new Color(183, 224, 188);
-
             case SURPRISE -> new Color(209, 178, 242);
 
-            case QUESTION -> switch (
-                    square.getQuestionDifficulty()) {
+            case QUESTION ->
+                    questionColor(square.getQuestionDifficulty());
+        };
+    }
 
-                case EASY -> new Color(117, 217, 142);
-                case MEDIUM -> new Color(255, 226, 113);
-                case HARD -> new Color(223, 86, 86);
-                case null -> new Color(225, 225, 225);
-            };
+    private Color questionColor(Difficulty difficulty) {
+        if (difficulty == null) {
+            return new Color(225, 225, 225);
+        }
+
+        return switch (difficulty) {
+            case EASY -> new Color(117, 217, 142);
+            case MEDIUM -> new Color(255, 226, 113);
+            case HARD -> new Color(223, 86, 86);
         };
     }
 
@@ -347,7 +333,6 @@ public class BoardView extends JPanel {
 
         if (board != null
                 && board.getDifficulty() == Difficulty.EASY) {
-
             return switch (color) {
                 case RED -> "↑";
                 case GREEN -> "→";
@@ -364,11 +349,15 @@ public class BoardView extends JPanel {
         };
     }
 
+    /**
+     * Adds player captions and an outline to the existing castle geometry.
+     * Unused colors remain visible but are identified as not participating.
+     */
     private void drawCastles(Graphics2D graphics) {
         double cell = cellSize();
+        Font originalFont = graphics.getFont();
 
         for (PlayerColor color : PlayerColor.values()) {
-
             Point2D center = castleCenter(color);
             double size = cell * 4.7;
 
@@ -376,20 +365,106 @@ public class BoardView extends JPanel {
                     center.getX() - size / 2,
                     center.getY() - size / 2,
                     size,
-                    size
-            );
+                    size);
 
             graphics.setColor(lightColor(color));
             graphics.fill(castle);
 
             graphics.setColor(darkColor(color));
-
             graphics.setStroke(new BasicStroke(
-                    Math.max(2f, (float) cell * 0.09f)
-            ));
-
+                    Math.max(2f, (float) cell * 0.07f)));
             graphics.draw(castle);
+
+            boolean active = currentPlayer != null
+                    && currentPlayer.getColor() == color;
+
+            if (active) {
+                double gap = cell * 0.12;
+
+                Shape outline = new Rectangle2D.Double(
+                        center.getX() - size / 2 - gap,
+                        center.getY() - size / 2 - gap,
+                        size + gap * 2,
+                        size + gap * 2);
+
+                graphics.setColor(new Color(30, 41, 59));
+                graphics.setStroke(new BasicStroke(
+                        Math.max(2f, (float) cell * 0.06f)));
+                graphics.draw(outline);
+            }
+
+            Player owner = findPlayerByColor(color);
+
+            String caption = owner == null
+                    ? color.name() + " - Not playing"
+                    : owner.getName() + " - " + color.name();
+
+            if (active) {
+                caption = "TURN: " + caption;
+            }
+
+            graphics.setFont(originalFont.deriveFont(
+                    Font.BOLD,
+                    (float) Math.max(10, cell * 0.27)));
+
+            FontMetrics metrics = graphics.getFontMetrics();
+
+            int availableWidth = Math.max(
+                    1,
+                    (int) (size - cell * 0.4));
+
+            caption = fitText(caption, metrics, availableWidth);
+
+            graphics.setColor(new Color(30, 41, 59));
+            graphics.drawString(
+                    caption,
+                    (float) (center.getX()
+                            - metrics.stringWidth(caption) / 2.0),
+                    (float) (center.getY()
+                            - size / 2 + cell * 0.48));
         }
+
+        graphics.setFont(originalFont);
+    }
+
+    private Player findPlayerByColor(PlayerColor color) {
+        for (Token token : tokens) {
+            if (token != null
+                    && token.getOwner() != null
+                    && token.getOwner().getColor() == color) {
+                return token.getOwner();
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Keeps captions inside their castle without changing player names.
+     */
+    private String fitText(
+            String text, FontMetrics metrics, int availableWidth) {
+
+        if (metrics.stringWidth(text) <= availableWidth) {
+            return text;
+        }
+
+        String suffix = "...";
+
+        if (metrics.stringWidth(suffix) > availableWidth) {
+            return "";
+        }
+
+        String shortened = text;
+
+        while (!shortened.isEmpty()
+                && metrics.stringWidth(shortened + suffix)
+                > availableWidth) {
+            shortened = shortened.substring(
+                    0, shortened.length() - 1);
+        }
+
+        return shortened + suffix;
     }
 
     private void drawTokens(Graphics2D graphics) {
@@ -401,25 +476,17 @@ public class BoardView extends JPanel {
         double diameter = cellSize() * 0.66;
 
         for (Token token : tokens) {
-
             if (token == null
                     || token.getOwner() == null
                     || token.isFinished()) {
                 continue;
             }
 
-            PlayerColor color =
-                    token.getOwner().getColor();
-
+            PlayerColor color = token.getOwner().getColor();
             Point2D point;
 
             if (token.isInCastle()) {
-
-                int slot = castleSlots.getOrDefault(
-                        color,
-                        0
-                );
-
+                int slot = castleSlots.getOrDefault(color, 0);
                 castleSlots.put(color, slot + 1);
 
                 Point2D castle = castleCenter(color);
@@ -427,18 +494,12 @@ public class BoardView extends JPanel {
 
                 point = new Point2D.Double(
                         castle.getX()
-                                + (slot % 2 == 0
-                                ? -offset : offset),
-
+                                + (slot % 2 == 0 ? -offset : offset),
                         castle.getY()
                                 + ((slot / 2) % 2 == 0
-                                ? -offset : offset)
-                );
-
+                                ? -offset : offset));
             } else {
-                point = getSquareCenter(
-                        token.getPosition()
-                );
+                point = getSquareCenter(token.getPosition());
             }
 
             if (point == null) {
@@ -449,8 +510,7 @@ public class BoardView extends JPanel {
                     point.getX() - diameter / 2,
                     point.getY() - diameter / 2,
                     diameter,
-                    diameter
-            );
+                    diameter);
 
             graphics.setColor(darkColor(color));
             graphics.fill(circle);
@@ -459,13 +519,63 @@ public class BoardView extends JPanel {
             graphics.setStroke(new BasicStroke(2f));
             graphics.draw(circle);
 
-            tokenHitAreas.put(
-                    token.getId(),
-                    circle
-            );
+            drawTokenNumber(graphics, token, point, color);
+
+            // Keep the real model ID for controller callbacks.
+            tokenHitAreas.put(token.getId(), circle);
         }
     }
 
+    /**
+     * Displays a stable number within the owner's token list.
+     * The visible number does not replace the globally unique token ID.
+     */
+    private void drawTokenNumber(
+            Graphics2D graphics,
+            Token token,
+            Point2D center,
+            PlayerColor color) {
+
+        int index = token.getOwner().getTokens().indexOf(token);
+
+        if (index < 0) {
+            return;
+        }
+
+        String number = Integer.toString(index + 1);
+        Font originalFont = graphics.getFont();
+
+        graphics.setFont(originalFont.deriveFont(
+                Font.BOLD,
+                (float) Math.max(10, cellSize() * 0.30)));
+
+        // White text has insufficient contrast on yellow tokens.
+        graphics.setColor(color == PlayerColor.YELLOW
+                ? new Color(30, 41, 59)
+                : Color.WHITE);
+
+        drawCenteredText(graphics, number, center);
+        graphics.setFont(originalFont);
+    }
+
+    private void drawCenteredText(
+            Graphics2D graphics, String text, Point2D center) {
+
+        FontMetrics metrics = graphics.getFontMetrics();
+
+        graphics.drawString(
+                text,
+                (float) (center.getX()
+                        - metrics.stringWidth(text) / 2.0),
+                (float) (center.getY()
+                        + (metrics.getAscent()
+                        - metrics.getDescent()) / 2.0));
+    }
+
+    /**
+     * Maps logical positions to the existing board layout.
+     * Route indices and color orientation are preserved.
+     */
     private Point2D getSquareCenter(BoardPosition position) {
         if (position == null || board == null) {
             return null;
@@ -479,7 +589,6 @@ public class BoardView extends JPanel {
         }
 
         if (id.equals(BoardPath.COMMON_52)) {
-
             List<Point> route = classicRoute();
 
             return index < route.size()
@@ -490,10 +599,7 @@ public class BoardView extends JPanel {
         if (id.equals(BoardPath.COMMON_64)
                 || id.equals(BoardPath.COMMON_72)) {
 
-            int min = id.equals(BoardPath.COMMON_64)
-                    ? -1
-                    : -2;
-
+            int min = id.equals(BoardPath.COMMON_64) ? -1 : -2;
             List<Point> route = outerRoute(min);
 
             return index < route.size()
@@ -506,41 +612,22 @@ public class BoardView extends JPanel {
         }
 
         for (PlayerColor color : PlayerColor.values()) {
-
             if (id.equals(BoardPath.homeId(color))) {
-
                 Point point;
 
                 if (board.getDifficulty() == Difficulty.EASY) {
-
                     point = switch (color) {
-                        case RED ->
-                                new Point(7, 13 - index);
-
-                        case GREEN ->
-                                new Point(1 + index, 7);
-
-                        case YELLOW ->
-                                new Point(7, 1 + index);
-
-                        case BLUE ->
-                                new Point(13 - index, 7);
+                        case RED -> new Point(7, 13 - index);
+                        case GREEN -> new Point(1 + index, 7);
+                        case YELLOW -> new Point(7, 1 + index);
+                        case BLUE -> new Point(13 - index, 7);
                     };
-
                 } else {
-
                     point = switch (color) {
-                        case RED ->
-                                new Point(1 + index, 7);
-
-                        case GREEN ->
-                                new Point(7, 1 + index);
-
-                        case YELLOW ->
-                                new Point(13 - index, 7);
-
-                        case BLUE ->
-                                new Point(7, 13 - index);
+                        case RED -> new Point(1 + index, 7);
+                        case GREEN -> new Point(7, 1 + index);
+                        case YELLOW -> new Point(13 - index, 7);
+                        case BLUE -> new Point(7, 13 - index);
                     };
                 }
 
@@ -551,6 +638,9 @@ public class BoardView extends JPanel {
         return null;
     }
 
+    /**
+     * Returns the original 52-square route in its original index order.
+     */
     private List<Point> classicRoute() {
         List<Point> route = new ArrayList<>(52);
 
@@ -602,9 +692,12 @@ public class BoardView extends JPanel {
         return route;
     }
 
+    /**
+     * Builds the original outer ring:
+     * min = -1 produces 64 positions; min = -2 produces 72.
+     */
     private List<Point> outerRoute(int min) {
         int max = 14 - min;
-
         List<Point> route = new ArrayList<>();
 
         for (int x = min; x <= max; x++) {
@@ -631,16 +724,13 @@ public class BoardView extends JPanel {
 
         if (board != null
                 && board.getDifficulty() == Difficulty.EASY) {
-
             point = switch (color) {
                 case RED -> new Point(2, 12);
                 case GREEN -> new Point(2, 2);
                 case YELLOW -> new Point(12, 2);
                 case BLUE -> new Point(12, 12);
             };
-
         } else {
-
             point = switch (color) {
                 case RED -> new Point(2, 2);
                 case GREEN -> new Point(12, 2);
@@ -656,31 +746,27 @@ public class BoardView extends JPanel {
         double cell = cellSize();
 
         return new Point2D.Double(
-                getWidth() / 2.0
-                        + (grid.x - 7) * cell,
-
-                getHeight() / 2.0
-                        + (grid.y - 7) * cell
-        );
+                getWidth() / 2.0 + (grid.x - 7) * cell,
+                getHeight() / 2.0 + (grid.y - 7) * cell);
     }
 
+    /**
+     * Uses the smaller component dimension to preserve square cells.
+     */
     private double cellSize() {
-        int gridWidth =
-                board != null
-                        && board.getDifficulty() == Difficulty.HARD
-                        ? 19
-                        : board != null
-                        && board.getDifficulty() == Difficulty.MEDIUM
-                        ? 17
-                        : 15;
+        int gridWidth = board != null
+                && board.getDifficulty() == Difficulty.HARD
+                ? 19
+                : board != null
+                && board.getDifficulty() == Difficulty.MEDIUM
+                ? 17
+                : 15;
 
         return Math.max(
                 1,
                 Math.min(
                         (getWidth() - 30.0) / gridWidth,
-                        (getHeight() - 30.0) / gridWidth
-                )
-        );
+                        (getHeight() - 30.0) / gridWidth));
     }
 
     private Color darkColor(PlayerColor color) {
@@ -702,8 +788,7 @@ public class BoardView extends JPanel {
         return new Color(
                 (strong.getRed() + 255 * 2) / 3,
                 (strong.getGreen() + 255 * 2) / 3,
-                (strong.getBlue() + 255 * 2) / 3
-        );
+                (strong.getBlue() + 255 * 2) / 3);
     }
 
     private List<BoardPath> getAllPaths() {
@@ -717,6 +802,10 @@ public class BoardView extends JPanel {
         return paths;
     }
 
+    /**
+     * Forwards the clicked token ID without deciding move legality.
+     * GameController and TurnManager validate the selection.
+     */
     private void handleBoardClick(Point point) {
         if (!isEnabled() || tokenSelectionHandler == null) {
             return;
@@ -726,9 +815,7 @@ public class BoardView extends JPanel {
                 : tokenHitAreas.entrySet()) {
 
             if (entry.getValue().contains(point)) {
-                tokenSelectionHandler.accept(
-                        entry.getKey()
-                );
+                tokenSelectionHandler.accept(entry.getKey());
                 return;
             }
         }
