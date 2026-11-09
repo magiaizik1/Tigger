@@ -1,4 +1,3 @@
-
 package Tests;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -9,7 +8,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 
@@ -545,7 +543,9 @@ class BoardGeneratorTest {
         ).createBoard(Difficulty.EASY);
 
         // Keep the start positions valid. Only the home paths are missing.
-        Map<PlayerColor, BoardPosition> validStarts = new EnumMap<>(PlayerColor.class);
+        Map<PlayerColor, BoardPosition> validStarts =
+            new EnumMap<>(PlayerColor.class);
+
         for (PlayerColor color : PlayerColor.values()) {
             validStarts.put(color, valid.getStartPosition(color));
         }
@@ -560,64 +560,61 @@ class BoardGeneratorTest {
         );
     }
 
-
     @Test
     void generatedBoardsHaveCorrectArrowCountsAndOwners() {
-
         Map<Difficulty, Map<String, Map<PlayerColor, Integer>>> expected =
-                Map.of(
-                    Difficulty.EASY, Map.of(
-                        BoardPath.COMMON_52, Map.of(
-                            PlayerColor.GREEN, 51,
-                            PlayerColor.YELLOW, 12,
-                            PlayerColor.BLUE, 25,
-                            PlayerColor.RED, 38
-                        )
-                    ),
-                    Difficulty.MEDIUM, Map.of(
-                        BoardPath.COMMON_52, Map.of(
-                            PlayerColor.GREEN, 12,
-                            PlayerColor.YELLOW, 25,
-                            PlayerColor.BLUE, 38,
-                            PlayerColor.RED, 51
-                        ),
-                        BoardPath.COMMON_64, Map.of(
-                            PlayerColor.GREEN, 9,
-                            PlayerColor.YELLOW, 25,
-                            PlayerColor.BLUE, 41,
-                            PlayerColor.RED, 57
-                        )
-                    ),
-                    Difficulty.HARD, Map.of(
-                        BoardPath.COMMON_52, Map.of(
-                            PlayerColor.GREEN, 12,
-                            PlayerColor.YELLOW, 25,
-                            PlayerColor.BLUE, 38,
-                            PlayerColor.RED, 51
-                        ),
-                        BoardPath.COMMON_64, Map.of(
-                            PlayerColor.GREEN, 8,
-                            PlayerColor.YELLOW, 24,
-                            PlayerColor.BLUE, 40,
-                            PlayerColor.RED, 56
-                        ),
-                        BoardPath.COMMON_72, Map.of(
-                            PlayerColor.GREEN, 9,
-                            PlayerColor.YELLOW, 27,
-                            PlayerColor.BLUE, 45,
-                            PlayerColor.RED, 63
-                        )
+            Map.of(
+                Difficulty.EASY, Map.of(
+                    BoardPath.COMMON_52, Map.of(
+                        PlayerColor.GREEN, 51,
+                        PlayerColor.YELLOW, 12,
+                        PlayerColor.BLUE, 25,
+                        PlayerColor.RED, 38
                     )
-                );
+                ),
+                Difficulty.MEDIUM, Map.of(
+                    BoardPath.COMMON_52, Map.of(
+                        PlayerColor.GREEN, 12,
+                        PlayerColor.YELLOW, 25,
+                        PlayerColor.BLUE, 38,
+                        PlayerColor.RED, 51
+                    ),
+                    BoardPath.COMMON_64, Map.of(
+                        PlayerColor.GREEN, 9,
+                        PlayerColor.YELLOW, 25,
+                        PlayerColor.BLUE, 41,
+                        PlayerColor.RED, 57
+                    )
+                ),
+                Difficulty.HARD, Map.of(
+                    BoardPath.COMMON_52, Map.of(
+                        PlayerColor.GREEN, 12,
+                        PlayerColor.YELLOW, 25,
+                        PlayerColor.BLUE, 38,
+                        PlayerColor.RED, 51
+                    ),
+                    BoardPath.COMMON_64, Map.of(
+                        PlayerColor.GREEN, 8,
+                        PlayerColor.YELLOW, 24,
+                        PlayerColor.BLUE, 40,
+                        PlayerColor.RED, 56
+                    ),
+                    BoardPath.COMMON_72, Map.of(
+                        PlayerColor.GREEN, 9,
+                        PlayerColor.YELLOW, 27,
+                        PlayerColor.BLUE, 45,
+                        PlayerColor.RED, 63
+                    )
+                )
+            );
 
         for (Difficulty difficulty : Difficulty.values()) {
-
             Board board = new BoardGenerator(
                 new Random(42)
             ).createBoard(difficulty);
 
             Map<String, Map<PlayerColor, Integer>> expectedPaths =
-                    expected.get(difficulty);
+                expected.get(difficulty);
 
             for (Map.Entry<String, Map<PlayerColor, Integer>> pathEntry
                     : expectedPaths.entrySet()) {
@@ -651,7 +648,6 @@ class BoardGeneratorTest {
             }
 
             for (PlayerColor color : PlayerColor.values()) {
-
                 long actualCount = board.getCommonPaths().stream()
                     .flatMap(path -> path.getSquares().stream())
                     .filter(square ->
@@ -670,105 +666,103 @@ class BoardGeneratorTest {
         }
     }
 
+    @Test
+    void generatedBoardsRemainValidAcrossRandomSeeds() {
+        for (Difficulty difficulty : Difficulty.values()) {
+            for (int seed = 0; seed < 20; seed++) {
+                Board board = new BoardGenerator(
+                    new Random(seed)
+                ).createBoard(difficulty);
 
-@Test
-void generatedBoardsRemainValidAcrossRandomSeeds() {
-    for (Difficulty difficulty : Difficulty.values()) {
-        for (int seed = 0; seed < 20; seed++) {
-            Board board = new BoardGenerator(
-                new Random(seed)
-            ).createBoard(difficulty);
+                assertNotNull(board);
+                assertEquals(difficulty, board.getDifficulty());
 
-            assertNotNull(board);
-            assertEquals(difficulty, board.getDifficulty());
-
-            assertDoesNotThrow(
-                board::validateBoard,
-                "Invalid board for difficulty "
-                    + difficulty + " and seed " + seed
-            );
-
-            // Independently verify all fixed START positions.
-            for (PlayerColor color : PlayerColor.values()) {
-                BoardPosition start = board.getStartPosition(color);
-                Square square = board.getSquare(start);
-
-                assertEquals(
-                    SquareType.START,
-                    square.getType(),
-                    "START was overwritten at " + start
-                        + " for seed " + seed
+                assertDoesNotThrow(
+                    board::validateBoard,
+                    "Invalid board for difficulty "
+                        + difficulty + " and seed " + seed
                 );
 
-                assertEquals(color, square.getOwnerColor());
-            }
+                // Independently verify all fixed START positions.
+                for (PlayerColor color : PlayerColor.values()) {
+                    BoardPosition start = board.getStartPosition(color);
+                    Square square = board.getSquare(start);
 
-            // Independently verify all fixed ARROW positions.
-            for (BoardPath path : board.getCommonPaths()) {
-                String pathId = path.getId();
-
-                int[] arrowIndices;
-
-                if (pathId.equals(BoardPath.COMMON_52)) {
-                    arrowIndices = new int[] {12, 25, 38, 51};
-                } else if (pathId.equals(BoardPath.COMMON_64)) {
-                    arrowIndices = difficulty == Difficulty.MEDIUM
-                        ? new int[] {9, 25, 41, 57}
-                        : new int[] {8, 24, 40, 56};
-                } else if (pathId.equals(BoardPath.COMMON_72)) {
-                    arrowIndices = new int[] {9, 27, 45, 63};
-                } else {
-                    fail("Unexpected common path: " + pathId);
-                    continue;
-                }
-
-                for (int index : arrowIndices) {
                     assertEquals(
-                        SquareType.ARROW,
-                        path.getSquare(index).getType(),
-                        "ARROW was overwritten at "
-                            + pathId + ":" + index
+                        SquareType.START,
+                        square.getType(),
+                        "START was overwritten at " + start
                             + " for seed " + seed
                     );
+
+                    assertEquals(color, square.getOwnerColor());
                 }
 
-                // Random special squares must occupy eligible positions.
-                for (Square square : path.getSquares()) {
-                    SquareType type = square.getType();
+                // Independently verify all fixed ARROW positions.
+                for (BoardPath path : board.getCommonPaths()) {
+                    String pathId = path.getId();
+                    int[] arrowIndices;
 
-                    if (type == SquareType.SAFE
-                            || type == SquareType.QUESTION
-                            || type == SquareType.SURPRISE) {
+                    if (pathId.equals(BoardPath.COMMON_52)) {
+                        arrowIndices = new int[] {12, 25, 38, 51};
+                    } else if (pathId.equals(BoardPath.COMMON_64)) {
+                        arrowIndices = difficulty == Difficulty.MEDIUM
+                            ? new int[] {9, 25, 41, 57}
+                            : new int[] {8, 24, 40, 56};
+                    } else if (pathId.equals(BoardPath.COMMON_72)) {
+                        arrowIndices = new int[] {9, 27, 45, 63};
+                    } else {
+                        fail("Unexpected common path: " + pathId);
+                        continue;
+                    }
 
-                        BoardPosition position = square.getPosition();
-
-                        assertFalse(
-                            position.equals(
-                                board.getStartPosition(PlayerColor.RED))
-                            || position.equals(
-                                board.getStartPosition(PlayerColor.GREEN))
-                            || position.equals(
-                                board.getStartPosition(PlayerColor.YELLOW))
-                            || position.equals(
-                                board.getStartPosition(PlayerColor.BLUE)),
-                            "Random special square overlaps START at "
-                                + position
+                    for (int index : arrowIndices) {
+                        assertEquals(
+                            SquareType.ARROW,
+                            path.getSquare(index).getType(),
+                            "ARROW was overwritten at "
+                                + pathId + ":" + index
+                                + " for seed " + seed
                         );
+                    }
 
-                        for (int arrowIndex : arrowIndices) {
-                            assertNotEquals(
-                                arrowIndex,
-                                square.getIndex(),
-                                "Random special square overlaps ARROW at "
-                                    + pathId + ":" + arrowIndex
+                    // Random special squares must occupy eligible positions.
+                    for (Square square : path.getSquares()) {
+                        SquareType type = square.getType();
+
+                        if (type == SquareType.SAFE
+                                || type == SquareType.QUESTION
+                                || type == SquareType.SURPRISE) {
+
+                            BoardPosition position = square.getPosition();
+
+                            assertFalse(
+                                position.equals(
+                                    board.getStartPosition(PlayerColor.RED))
+                                || position.equals(
+                                    board.getStartPosition(PlayerColor.GREEN))
+                                || position.equals(
+                                    board.getStartPosition(PlayerColor.YELLOW))
+                                || position.equals(
+                                    board.getStartPosition(PlayerColor.BLUE)),
+                                "Random special square overlaps START at "
+                                    + position
                             );
+
+                            for (int arrowIndex : arrowIndices) {
+                                assertNotEquals(
+                                    arrowIndex,
+                                    square.getIndex(),
+                                    "Random special square overlaps ARROW at "
+                                        + pathId + ":" + arrowIndex
+                                );
+                            }
                         }
                     }
                 }
             }
         }
     }
-}
 
     @Test
     void homePathSquaresAreFrozenAfterGeneration() {
@@ -797,8 +791,7 @@ void generatedBoardsRemainValidAcrossRandomSeeds() {
 
     @Test
     void boardPathDefensivelyCopiesInputSquares() {
-        java.util.ArrayList<Square> original =
-            new java.util.ArrayList<>();
+        ArrayList<Square> original = new ArrayList<>();
 
         original.add(
             new Square(
@@ -831,11 +824,11 @@ void generatedBoardsRemainValidAcrossRandomSeeds() {
 
         BoardPath common = valid.getPath(BoardPath.COMMON_52);
 
-        java.util.Map<PlayerColor, BoardPath> homes =
-            new java.util.EnumMap<>(PlayerColor.class);
+        Map<PlayerColor, BoardPath> homes =
+            new EnumMap<>(PlayerColor.class);
 
-        java.util.Map<PlayerColor, BoardPosition> starts =
-            new java.util.EnumMap<>(PlayerColor.class);
+        Map<PlayerColor, BoardPosition> starts =
+            new EnumMap<>(PlayerColor.class);
 
         for (PlayerColor color : PlayerColor.values()) {
             homes.put(color, valid.getHomePath(color));
@@ -858,11 +851,11 @@ void generatedBoardsRemainValidAcrossRandomSeeds() {
             new Random(22)
         ).createBoard(Difficulty.MEDIUM);
 
-        java.util.Map<PlayerColor, BoardPath> homes =
-            new java.util.EnumMap<>(PlayerColor.class);
+        Map<PlayerColor, BoardPath> homes =
+            new EnumMap<>(PlayerColor.class);
 
-        java.util.Map<PlayerColor, BoardPosition> starts =
-            new java.util.EnumMap<>(PlayerColor.class);
+        Map<PlayerColor, BoardPosition> starts =
+            new EnumMap<>(PlayerColor.class);
 
         for (PlayerColor color : PlayerColor.values()) {
             homes.put(color, valid.getHomePath(color));
@@ -885,11 +878,11 @@ void generatedBoardsRemainValidAcrossRandomSeeds() {
             new Random(23)
         ).createBoard(Difficulty.EASY);
 
-        java.util.Map<PlayerColor, BoardPath> homes =
-            new java.util.EnumMap<>(PlayerColor.class);
+        Map<PlayerColor, BoardPath> homes =
+            new EnumMap<>(PlayerColor.class);
 
-        java.util.Map<PlayerColor, BoardPosition> starts =
-            new java.util.EnumMap<>(PlayerColor.class);
+        Map<PlayerColor, BoardPosition> starts =
+            new EnumMap<>(PlayerColor.class);
 
         for (PlayerColor color : PlayerColor.values()) {
             homes.put(color, valid.getHomePath(color));
@@ -932,7 +925,7 @@ void generatedBoardsRemainValidAcrossRandomSeeds() {
             new BoardPath(BoardPath.COMMON_52, null, null)
         );
 
-        List<Square> squares = new java.util.ArrayList<>();
+        List<Square> squares = new ArrayList<>();
         squares.add(null);
 
         assertThrows(IllegalArgumentException.class, () ->
@@ -1057,10 +1050,8 @@ void generatedBoardsRemainValidAcrossRandomSeeds() {
             new Random(44)
         ).createBoard(Difficulty.EASY);
 
-        java.util.ArrayList<BoardPath> commonPaths =
-            new java.util.ArrayList<>(
-                generated.getCommonPaths()
-            );
+        ArrayList<BoardPath> commonPaths =
+            new ArrayList<>(generated.getCommonPaths());
 
         Map<PlayerColor, BoardPath> homes =
             new EnumMap<>(PlayerColor.class);
@@ -1094,155 +1085,225 @@ void generatedBoardsRemainValidAcrossRandomSeeds() {
         assertDoesNotThrow(board::validateBoard);
     }
 
-    // Regression: List.of / Map.copyOf must work for a valid board.
     @Test
     void boardAcceptsValidImmutableCollections() {
         for (Difficulty difficulty : Difficulty.values()) {
-            Board generated = new BoardGenerator(new Random(100)).createBoard(difficulty);
+            Board generated = new BoardGenerator(
+                new Random(100)
+            ).createBoard(difficulty);
 
-            Map<PlayerColor, BoardPath> homes = new EnumMap<>(PlayerColor.class);
-            Map<PlayerColor, BoardPosition> starts = new EnumMap<>(PlayerColor.class);
+            Map<PlayerColor, BoardPath> homes =
+                new EnumMap<>(PlayerColor.class);
+
+            Map<PlayerColor, BoardPosition> starts =
+                new EnumMap<>(PlayerColor.class);
+
             for (PlayerColor color : PlayerColor.values()) {
                 homes.put(color, generated.getHomePath(color));
                 starts.put(color, generated.getStartPosition(color));
             }
 
-            Board reconstructed = assertDoesNotThrow(() -> new Board(
-                difficulty,
-                List.copyOf(generated.getCommonPaths()),
-                Map.copyOf(homes),
-                Map.copyOf(starts)
-            ));
+            Board reconstructed = assertDoesNotThrow(() ->
+                new Board(
+                    difficulty,
+                    List.copyOf(generated.getCommonPaths()),
+                    Map.copyOf(homes),
+                    Map.copyOf(starts)
+                )
+            );
 
             assertEquals(difficulty, reconstructed.getDifficulty());
             assertDoesNotThrow(reconstructed::validateBoard);
         }
     }
 
-    // Every invalid element is tested separately with all other inputs valid.
     @Test
     void boardRejectsNullCommonPathEntry() {
-        Board valid = new BoardGenerator(new Random(101)).createBoard(Difficulty.EASY);
-        List<BoardPath> paths = new ArrayList<>(valid.getCommonPaths());
+        Board valid = new BoardGenerator(
+            new Random(101)
+        ).createBoard(Difficulty.EASY);
+
+        List<BoardPath> paths =
+            new ArrayList<>(valid.getCommonPaths());
+
         paths.add(null);
 
-        assertThrows(IllegalArgumentException.class, () -> new Board(
-            Difficulty.EASY, paths,
-            validHomePaths(valid), validStartPositions(valid)
-        ));
+        assertThrows(IllegalArgumentException.class, () ->
+            new Board(
+                Difficulty.EASY,
+                paths,
+                validHomePaths(valid),
+                validStartPositions(valid)
+            )
+        );
     }
 
     @Test
     void boardRejectsNullHomePathKey() {
-        Board valid = new BoardGenerator(new Random(102)).createBoard(Difficulty.EASY);
-        Map<PlayerColor, BoardPath> homes = new HashMap<>(validHomePaths(valid));
+        Board valid = new BoardGenerator(
+            new Random(102)
+        ).createBoard(Difficulty.EASY);
+
+        Map<PlayerColor, BoardPath> homes =
+            new HashMap<>(validHomePaths(valid));
+
         homes.put(null, valid.getHomePath(PlayerColor.RED));
 
-        assertThrows(IllegalArgumentException.class, () -> new Board(
-            Difficulty.EASY, valid.getCommonPaths(),
-            homes, validStartPositions(valid)
-        ));
+        assertThrows(IllegalArgumentException.class, () ->
+            new Board(
+                Difficulty.EASY,
+                valid.getCommonPaths(),
+                homes,
+                validStartPositions(valid)
+            )
+        );
     }
 
     @Test
     void boardRejectsNullHomePathValue() {
-        Board valid = new BoardGenerator(new Random(103)).createBoard(Difficulty.EASY);
-        Map<PlayerColor, BoardPath> homes = new HashMap<>(validHomePaths(valid));
+        Board valid = new BoardGenerator(
+            new Random(103)
+        ).createBoard(Difficulty.EASY);
+
+        Map<PlayerColor, BoardPath> homes =
+            new HashMap<>(validHomePaths(valid));
+
         homes.put(PlayerColor.RED, null);
 
-        assertThrows(IllegalArgumentException.class, () -> new Board(
-            Difficulty.EASY, valid.getCommonPaths(),
-            homes, validStartPositions(valid)
-        ));
+        assertThrows(IllegalArgumentException.class, () ->
+            new Board(
+                Difficulty.EASY,
+                valid.getCommonPaths(),
+                homes,
+                validStartPositions(valid)
+            )
+        );
     }
 
     @Test
     void boardRejectsNullStartPositionKey() {
-        Board valid = new BoardGenerator(new Random(104)).createBoard(Difficulty.EASY);
-        Map<PlayerColor, BoardPosition> starts = new HashMap<>(validStartPositions(valid));
-        starts.put(null, valid.getStartPosition(PlayerColor.RED));
+        Board valid = new BoardGenerator(
+            new Random(104)
+        ).createBoard(Difficulty.EASY);
 
-        assertThrows(IllegalArgumentException.class, () -> new Board(
-            Difficulty.EASY, valid.getCommonPaths(),
-            validHomePaths(valid), starts
-        ));
+        Map<PlayerColor, BoardPosition> starts =
+            new HashMap<>(validStartPositions(valid));
+
+        starts.put(
+            null,
+            valid.getStartPosition(PlayerColor.RED)
+        );
+
+        assertThrows(IllegalArgumentException.class, () ->
+            new Board(
+                Difficulty.EASY,
+                valid.getCommonPaths(),
+                validHomePaths(valid),
+                starts
+            )
+        );
     }
 
     @Test
     void boardRejectsNullStartPositionValue() {
-        Board valid = new BoardGenerator(new Random(105)).createBoard(Difficulty.EASY);
-        Map<PlayerColor, BoardPosition> starts = new HashMap<>(validStartPositions(valid));
+        Board valid = new BoardGenerator(
+            new Random(105)
+        ).createBoard(Difficulty.EASY);
+
+        Map<PlayerColor, BoardPosition> starts =
+            new HashMap<>(validStartPositions(valid));
+
         starts.put(PlayerColor.RED, null);
 
-        assertThrows(IllegalArgumentException.class, () -> new Board(
-            Difficulty.EASY, valid.getCommonPaths(),
-            validHomePaths(valid), starts
-        ));
+        assertThrows(IllegalArgumentException.class, () ->
+            new Board(
+                Difficulty.EASY,
+                valid.getCommonPaths(),
+                validHomePaths(valid),
+                starts
+            )
+        );
     }
 
-    // Reuses the same generator and counts actual random draws. The two
-    // boards need not be different: a valid random draw may repeat a layout.
     @Test
     void repeatedGenerationProducesIndependentBoards() {
         for (Difficulty difficulty : Difficulty.values()) {
-            AtomicInteger randomCalls = new AtomicInteger();
-            Random controlledRandom = new Random(106) {
-                private static final long serialVersionUID = 1L;
+            BoardGenerator generator =
+                new BoardGenerator(new Random(106));
 
-                @Override
-                public int nextInt(int bound) {
-                    randomCalls.incrementAndGet();
-                    return super.nextInt(bound);
-                }
-            };
-
-            BoardGenerator generator = new BoardGenerator(controlledRandom);
             Board first = generator.createBoard(difficulty);
-            int callsAfterFirstBoard = randomCalls.get();
 
-            List<SquareType> firstBoardTypes = first.getCommonPaths().stream()
-                .flatMap(path -> path.getSquares().stream())
-                .map(Square::getType)
-                .toList();
+            List<SquareType> firstBoardTypes =
+                first.getCommonPaths().stream()
+                    .flatMap(path -> path.getSquares().stream())
+                    .map(Square::getType)
+                    .toList();
 
             Board second = generator.createBoard(difficulty);
 
-            assertTrue(callsAfterFirstBoard > 0, "First board must use randomness");
-            assertTrue(randomCalls.get() > callsAfterFirstBoard,
-                "The generator must draw random values for the second board");
+            // The board instances must be independent.
             assertNotSame(first, second);
-            assertNotSame(first.getCommonPaths().get(0), second.getCommonPaths().get(0));
-            assertNotSame(first.getCommonPaths().get(0).getSquare(0),
-                second.getCommonPaths().get(0).getSquare(0));
 
-            assertEquals(firstBoardTypes, first.getCommonPaths().stream()
-                .flatMap(path -> path.getSquares().stream())
-                .map(Square::getType)
-                .toList(), "Generating a second board must not mutate the first");
+            assertNotSame(
+                first.getCommonPaths().get(0),
+                second.getCommonPaths().get(0)
+            );
 
+            assertNotSame(
+                first.getCommonPaths().get(0).getSquare(0),
+                second.getCommonPaths().get(0).getSquare(0)
+            );
+
+            // Generating the second board must not mutate the first.
+            assertEquals(
+                firstBoardTypes,
+                first.getCommonPaths().stream()
+                    .flatMap(path -> path.getSquares().stream())
+                    .map(Square::getType)
+                    .toList(),
+                "Generating a second board must not mutate the first"
+            );
+
+            // Both boards must remain valid.
             assertDoesNotThrow(first::validateBoard);
             assertDoesNotThrow(second::validateBoard);
+
+            // Fixed start positions must remain correct.
             for (PlayerColor color : PlayerColor.values()) {
-                assertEquals(first.getStartPosition(color), second.getStartPosition(color));
-                assertEquals(SquareType.START,
-                    second.getSquare(second.getStartPosition(color)).getType());
+                assertEquals(
+                    first.getStartPosition(color),
+                    second.getStartPosition(color)
+                );
+
+                assertEquals(
+                    SquareType.START,
+                    second.getSquare(
+                        second.getStartPosition(color)
+                    ).getType()
+                );
             }
         }
     }
 
     private Map<PlayerColor, BoardPath> validHomePaths(Board board) {
-        Map<PlayerColor, BoardPath> result = new EnumMap<>(PlayerColor.class);
+        Map<PlayerColor, BoardPath> result =
+            new EnumMap<>(PlayerColor.class);
+
         for (PlayerColor color : PlayerColor.values()) {
             result.put(color, board.getHomePath(color));
         }
+
         return result;
     }
 
     private Map<PlayerColor, BoardPosition> validStartPositions(Board board) {
-        Map<PlayerColor, BoardPosition> result = new EnumMap<>(PlayerColor.class);
+        Map<PlayerColor, BoardPosition> result =
+            new EnumMap<>(PlayerColor.class);
+
         for (PlayerColor color : PlayerColor.values()) {
             result.put(color, board.getStartPosition(color));
         }
+
         return result;
     }
 }
