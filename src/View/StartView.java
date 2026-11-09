@@ -1,11 +1,11 @@
 package View;
 
 import javax.swing.BorderFactory;
+import javax.swing.Box;
+import javax.swing.BoxLayout;
 import javax.swing.JButton;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
-import javax.swing.Box;
-import javax.swing.BoxLayout;
 
 import java.awt.Color;
 import java.awt.Component;
@@ -18,8 +18,8 @@ import java.awt.event.ActionListener;
 /**
  * Displays the application entry screen.
  *
- * Only New Game is available in Iteration 1.
- * Future features remain disabled even when callbacks are registered.
+ * Styling follows the shared dark-and-gold theme.
+ * Existing actions and Iteration 1 availability remain unchanged.
  *
  * Construct and configure this component on the Swing EDT.
  */
@@ -34,10 +34,8 @@ public class StartView extends JPanel {
     }
 
     private void initializeComponents() {
-        // Center a compact menu instead of stretching buttons
-        // across the entire application window.
         setLayout(new GridBagLayout());
-        setBackground(new Color(241, 245, 249));
+        setBackground(new Color(22, 28, 46));
         setPreferredSize(new Dimension(760, 540));
         setBorder(BorderFactory.createEmptyBorder(
                 24, 24, 24, 24));
@@ -50,13 +48,13 @@ public class StartView extends JPanel {
         JLabel title = new JLabel("TIGGER");
         title.setFont(new Font(
                 Font.SANS_SERIF, Font.BOLD, 44));
-        title.setForeground(new Color(30, 41, 59));
+        title.setForeground(new Color(238, 185, 94));
         title.setAlignmentX(Component.CENTER_ALIGNMENT);
 
         JLabel subtitle = new JLabel("Ludo Game");
         subtitle.setFont(new Font(
                 Font.SANS_SERIF, Font.PLAIN, 20));
-        subtitle.setForeground(new Color(71, 85, 105));
+        subtitle.setForeground(new Color(250, 245, 232));
         subtitle.setAlignmentX(Component.CENTER_ALIGNMENT);
 
         JPanel colors = new JPanel(
@@ -64,6 +62,7 @@ public class StartView extends JPanel {
         colors.setOpaque(false);
         colors.setAlignmentX(Component.CENTER_ALIGNMENT);
 
+        // Preserve the four existing player-color decorations.
         Color[] palette = {
                 new Color(202, 55, 65),
                 new Color(35, 150, 83),
@@ -84,7 +83,6 @@ public class StartView extends JPanel {
 
         historyButton.setToolTipText(
                 "Not available in Iteration 1.");
-
         adminButton.setToolTipText(
                 "Not available in Iteration 1.");
 
@@ -93,7 +91,7 @@ public class StartView extends JPanel {
 
         note.setFont(new Font(
                 Font.SANS_SERIF, Font.PLAIN, 12));
-        note.setForeground(new Color(71, 85, 105));
+        note.setForeground(new Color(185, 195, 213));
         note.setAlignmentX(Component.CENTER_ALIGNMENT);
 
         content.add(title);
@@ -114,8 +112,8 @@ public class StartView extends JPanel {
     }
 
     /**
-     * Creates consistently sized menu actions.
-     * Disabled actions communicate the current iteration boundary.
+     * Creates consistently sized buttons without changing their actions.
+     * Unavailable features remain disabled.
      */
     private static JButton createButton(
             String text, boolean enabled) {
@@ -131,20 +129,33 @@ public class StartView extends JPanel {
         button.setFont(new Font(
                 Font.SANS_SERIF, Font.BOLD, 15));
         button.setFocusPainted(false);
+        button.setOpaque(true);
         button.setEnabled(enabled);
 
         if (enabled) {
-            button.setBackground(new Color(37, 99, 235));
-            button.setForeground(Color.WHITE);
-            button.setOpaque(true);
+            button.setBackground(new Color(238, 185, 94));
+            button.setForeground(new Color(55, 32, 17));
+
+            button.setBorder(BorderFactory.createCompoundBorder(
+                    BorderFactory.createLineBorder(
+                            new Color(255, 219, 153), 2),
+                    BorderFactory.createEmptyBorder(10, 18, 10, 18)));
+        } else {
+            button.setBackground(new Color(35, 44, 65));
+            button.setForeground(new Color(185, 195, 213));
+
+            button.setBorder(BorderFactory.createCompoundBorder(
+                    BorderFactory.createLineBorder(
+                            new Color(91, 100, 120)),
+                    BorderFactory.createEmptyBorder(10, 18, 10, 18)));
         }
 
         return button;
     }
 
     /**
-     * Replaces callbacks instead of accumulating listeners.
-     * Registering a callback does not enable a future feature.
+     * Replaces callbacks to prevent duplicate action execution.
+     * Registering a callback does not enable a disabled feature.
      */
     private static void replaceAction(
             JButton button, Runnable action) {
