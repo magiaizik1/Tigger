@@ -1,103 +1,107 @@
-
 package View;
-
-import java.awt.BorderLayout;
-import java.awt.Color;
-import java.awt.FlowLayout;
-import java.awt.GridLayout;
-import java.util.ArrayList;
-import java.util.List;
-
-import javax.swing.BorderFactory;
-import javax.swing.JButton;
-import javax.swing.JComboBox;
-import javax.swing.JLabel;
-import javax.swing.JPanel;
-import javax.swing.JTextField;
 
 import Model.Difficulty;
 import Model.PlayerColor;
 import Model.PlayerConfig;
 
+import javax.swing.BorderFactory;
+import javax.swing.Box;
+import javax.swing.BoxLayout;
+import javax.swing.DefaultListCellRenderer;
+import javax.swing.JButton;
+import javax.swing.JComboBox;
+import javax.swing.JLabel;
+import javax.swing.JList;
+import javax.swing.JPanel;
+import javax.swing.JScrollPane;
+import javax.swing.JTextField;
+import javax.swing.SwingConstants;
+
+import java.awt.BasicStroke;
+import java.awt.BorderLayout;
+import java.awt.Color;
+import java.awt.Component;
+import java.awt.Dimension;
+import java.awt.FlowLayout;
+import java.awt.Font;
+import java.awt.GradientPaint;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
+import java.awt.GridBagConstraints;
+import java.awt.GridBagLayout;
+import java.awt.GridLayout;
+import java.awt.Insets;
+import java.awt.RenderingHints;
+import java.awt.event.ActionListener;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Displays the Iteration 1 game configuration screen.
+ *
+ * This view collects input and forwards the start action to the controller.
+ * Player validation and game creation remain outside the view.
+ *
+ * Construct and access this Swing component on the EDT.
+ */
 public class GameSetupView extends JPanel {
 
+    private static final Color BACKGROUND = new Color(22, 28, 46);
+    private static final Color CARD = new Color(35, 44, 65);
+    private static final Color FIELD = new Color(247, 242, 229);
+    private static final Color GOLD = new Color(238, 185, 94);
+    private static final Color TEXT = new Color(250, 245, 232);
+    private static final Color MUTED = new Color(185, 195, 213);
+    private static final Color ERROR = new Color(255, 165, 165);
+
     private JComboBox<Integer> playerCountComboBox;
-    private List<JTextField> nameFields;
-    private List<JComboBox<PlayerColor>> colorSelectors;
     private JComboBox<Difficulty> difficultyComboBox;
-    private JButton startButton;
-    private JLabel errorLabel;
-    private JPanel playersPanel;
+
+    private final List<JTextField> nameFields = new ArrayList<>();
+    private final List<JComboBox<PlayerColor>> colorSelectors =
+            new ArrayList<>();
 
     private final List<String> savedNames = new ArrayList<>();
     private final List<PlayerColor> savedColors = new ArrayList<>();
 
+    private JButton startButton;
+    private JLabel errorLabel;
+    private JPanel playersPanel;
+
     public GameSetupView() {
-        nameFields = new ArrayList<>();
-        colorSelectors = new ArrayList<>();
         initializeComponents();
     }
 
     private void initializeComponents() {
+        setLayout(new BorderLayout());
+        setBackground(BACKGROUND);
+        setBorder(BorderFactory.createEmptyBorder(24, 24, 24, 24));
+        setPreferredSize(new Dimension(760, 680));
 
-        setLayout(new BorderLayout(10, 10));
-        setBorder(BorderFactory.createEmptyBorder(
-                20, 20, 20, 20));
+        JPanel content = new JPanel(new BorderLayout(0, 18));
+        content.setOpaque(false);
 
-        JLabel titleLabel = new JLabel(
-                "Game Setup", JLabel.CENTER);
+        content.add(createHeader(), BorderLayout.NORTH);
+        content.add(createForm(), BorderLayout.CENTER);
+        content.add(createFooter(), BorderLayout.SOUTH);
 
-        add(titleLabel, BorderLayout.NORTH);
+        // The outer layout centers the form and limits its width.
+        // Extra window space does not enlarge individual input fields.
+        JPanel centered = new JPanel(new GridBagLayout());
+        centered.setOpaque(false);
 
-        JPanel mainPanel = new JPanel(
-                new BorderLayout(10, 10));
+        GridBagConstraints constraints = new GridBagConstraints();
+        constraints.gridx = 0;
+        constraints.gridy = 0;
+        constraints.weightx = 1;
+        constraints.weighty = 1;
+        constraints.fill = GridBagConstraints.VERTICAL;
 
-        JPanel settingsPanel = new JPanel(
-                new GridLayout(2, 2, 10, 10));
+        centered.add(content, constraints);
+        add(centered, BorderLayout.CENTER);
 
-        settingsPanel.add(new JLabel(
-                "Number of Players:"));
-
-        playerCountComboBox = new JComboBox<>(
-                new Integer[]{2, 3, 4});
-
-        settingsPanel.add(playerCountComboBox);
-
-        settingsPanel.add(new JLabel(
-                "Difficulty:"));
-
-        difficultyComboBox = new JComboBox<>(
-                Difficulty.values());
-
-        settingsPanel.add(difficultyComboBox);
-
-        mainPanel.add(settingsPanel, BorderLayout.NORTH);
-
-        playersPanel = new JPanel();
-        mainPanel.add(playersPanel, BorderLayout.CENTER);
-
-        add(mainPanel, BorderLayout.CENTER);
-
-        JPanel bottomPanel = new JPanel(
-                new BorderLayout(5, 5));
-
-        errorLabel = new JLabel(" ", JLabel.CENTER);
-        errorLabel.setForeground(Color.RED);
-
-        bottomPanel.add(errorLabel, BorderLayout.NORTH);
-
-        JPanel buttonPanel = new JPanel(
-                new FlowLayout(FlowLayout.CENTER));
-
-        startButton = new JButton("Start Game");
-        buttonPanel.add(startButton);
-
-        bottomPanel.add(buttonPanel, BorderLayout.CENTER);
-
-        add(bottomPanel, BorderLayout.SOUTH);
-
-        // Rebuild fields when the player count changes.
-        playerCountComboBox.addActionListener(e -> {
+        playerCountComboBox.addActionListener(event -> {
             rebuildPlayerFields(getSelectedPlayerCount());
             clearValidationError();
         });
@@ -105,91 +109,305 @@ public class GameSetupView extends JPanel {
         rebuildPlayerFields(2);
     }
 
-    private void rebuildPlayerFields(int count) {
+    private JPanel createHeader() {
+        JPanel header = new JPanel();
+        header.setOpaque(false);
+        header.setLayout(new BoxLayout(header, BoxLayout.Y_AXIS));
 
-        // Save current values before rebuilding the fields.
+        JLabel title = createLabel("TIGGER", 38, Font.BOLD, GOLD);
+        title.setAlignmentX(Component.CENTER_ALIGNMENT);
+
+        JLabel subtitle = createLabel(
+                "SET UP YOUR GAME", 16, Font.BOLD, TEXT);
+        subtitle.setAlignmentX(Component.CENTER_ALIGNMENT);
+
+        JLabel description = createLabel(
+                "Choose your players, colors and difficulty.",
+                13,
+                Font.PLAIN,
+                MUTED);
+        description.setAlignmentX(Component.CENTER_ALIGNMENT);
+
+        header.add(title);
+        header.add(Box.createVerticalStrut(6));
+        header.add(subtitle);
+        header.add(Box.createVerticalStrut(8));
+        header.add(description);
+
+        return header;
+    }
+
+    private JPanel createForm() {
+        JPanel form = new JPanel(new BorderLayout(0, 14));
+        form.setOpaque(false);
+
+        RoundedPanel settingsCard = new RoundedPanel(CARD, GOLD);
+        settingsCard.setLayout(new GridLayout(1, 2, 18, 0));
+        settingsCard.setBorder(
+                BorderFactory.createEmptyBorder(16, 18, 16, 18));
+
+        playerCountComboBox = new JComboBox<>(new Integer[]{2, 3, 4});
+        difficultyComboBox = new JComboBox<>(Difficulty.values());
+
+        styleComboBox(playerCountComboBox);
+        styleComboBox(difficultyComboBox);
+
+        settingsCard.add(createLabeledField(
+                "PLAYERS", playerCountComboBox));
+        settingsCard.add(createLabeledField(
+                "DIFFICULTY", difficultyComboBox));
+
+        playersPanel = new JPanel();
+        playersPanel.setOpaque(false);
+        playersPanel.setLayout(
+                new BoxLayout(playersPanel, BoxLayout.Y_AXIS));
+
+        // Scrolling keeps all four player cards accessible when the
+        // application provides less vertical space than the form needs.
+        JPanel playersContainer = new JPanel(new BorderLayout());
+        playersContainer.setOpaque(false);
+        playersContainer.add(playersPanel, BorderLayout.NORTH);
+
+        JScrollPane scrollPane = new JScrollPane(playersContainer);
+        scrollPane.setBorder(BorderFactory.createEmptyBorder());
+        scrollPane.setOpaque(false);
+        scrollPane.getViewport().setOpaque(false);
+        scrollPane.setHorizontalScrollBarPolicy(
+                JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+        scrollPane.getVerticalScrollBar().setUnitIncrement(18);
+        scrollPane.setPreferredSize(new Dimension(580, 330));
+        scrollPane.setMinimumSize(new Dimension(360, 140));
+
+        form.add(settingsCard, BorderLayout.NORTH);
+        form.add(scrollPane, BorderLayout.CENTER);
+
+        return form;
+    }
+
+    private JPanel createFooter() {
+        JPanel footer = new JPanel(new BorderLayout(0, 10));
+        footer.setOpaque(false);
+
+        errorLabel = createLabel(" ", 13, Font.PLAIN, ERROR);
+        errorLabel.setHorizontalAlignment(SwingConstants.CENTER);
+
+        startButton = new JButton("START GAME");
+        startButton.setFont(
+                new Font(Font.SANS_SERIF, Font.BOLD, 17));
+        startButton.setForeground(new Color(55, 32, 17));
+        startButton.setBackground(GOLD);
+        startButton.setOpaque(true);
+        startButton.setFocusPainted(false);
+        startButton.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(
+                        new Color(255, 219, 153), 2),
+                BorderFactory.createEmptyBorder(12, 38, 12, 38)));
+        startButton.setToolTipText(
+                "Start a game with the selected settings.");
+
+        JPanel actionPanel = new JPanel(
+                new FlowLayout(FlowLayout.CENTER, 0, 0));
+        actionPanel.setOpaque(false);
+        actionPanel.add(startButton);
+
+        footer.add(errorLabel, BorderLayout.NORTH);
+        footer.add(actionPanel, BorderLayout.CENTER);
+
+        return footer;
+    }
+
+    private JPanel createLabeledField(
+            String caption, Component field) {
+
+        JPanel panel = new JPanel(new BorderLayout(0, 7));
+        panel.setOpaque(false);
+        panel.add(
+                createLabel(caption, 11, Font.BOLD, MUTED),
+                BorderLayout.NORTH);
+        panel.add(field, BorderLayout.CENTER);
+
+        return panel;
+    }
+
+    /**
+     * Rebuilds the visible player cards while retaining input for
+     * temporarily hidden players, for example when changing 4 -> 2 -> 4.
+     */
+    private void rebuildPlayerFields(int count) {
         for (int i = 0; i < nameFields.size(); i++) {
             savedNames.set(i, nameFields.get(i).getText());
-
-            savedColors.set(i,
-                    (PlayerColor) colorSelectors.get(i)
-                            .getSelectedItem());
+            savedColors.set(
+                    i,
+                    (PlayerColor) colorSelectors.get(i).getSelectedItem());
         }
 
-        nameFields.clear();
-        colorSelectors.clear();
+        PlayerColor[] availableColors = PlayerColor.values();
 
-        playersPanel.removeAll();
-
-        playersPanel.setLayout(
-                new GridLayout(count, 3, 10, 10));
-
-        PlayerColor[] availableColors =
-                PlayerColor.values();
-
-        // Keep values of temporarily hidden players.
         while (savedNames.size() < count) {
             int index = savedNames.size();
-
             savedNames.add("");
             savedColors.add(availableColors[index]);
         }
 
+        nameFields.clear();
+        colorSelectors.clear();
+        playersPanel.removeAll();
+
         for (int i = 0; i < count; i++) {
+            if (i > 0) {
+                playersPanel.add(Box.createVerticalStrut(10));
+            }
 
-            JLabel playerLabel = new JLabel(
-                    "Player " + (i + 1) + ":");
-
-            JTextField nameField = new JTextField(15);
-            nameField.setText(savedNames.get(i));
+            JTextField nameField = new JTextField(savedNames.get(i), 16);
+            nameField.setFont(
+                    new Font(Font.SANS_SERIF, Font.PLAIN, 15));
+            nameField.setBackground(FIELD);
+            nameField.setForeground(new Color(35, 44, 58));
+            nameField.setCaretColor(new Color(35, 44, 58));
+            nameField.setBorder(BorderFactory.createCompoundBorder(
+                    BorderFactory.createLineBorder(
+                            new Color(199, 179, 143)),
+                    BorderFactory.createEmptyBorder(7, 10, 7, 10)));
+            nameField.setPreferredSize(new Dimension(260, 38));
+            nameField.getAccessibleContext().setAccessibleName(
+                    "Player " + (i + 1) + " name");
 
             JComboBox<PlayerColor> colorSelector =
                     new JComboBox<>(availableColors);
 
+            styleComboBox(colorSelector);
             colorSelector.setSelectedItem(savedColors.get(i));
+            colorSelector.setRenderer(new PlayerColorRenderer());
+            colorSelector.getAccessibleContext().setAccessibleName(
+                    "Player " + (i + 1) + " color");
 
             nameFields.add(nameField);
             colorSelectors.add(colorSelector);
 
-            playersPanel.add(playerLabel);
-            playersPanel.add(nameField);
-            playersPanel.add(colorSelector);
+            playersPanel.add(createPlayerCard(
+                    i + 1, nameField, colorSelector));
         }
 
         playersPanel.revalidate();
         playersPanel.repaint();
     }
 
-    public int getSelectedPlayerCount() {
-        return (Integer)
-                playerCountComboBox.getSelectedItem();
+    private JPanel createPlayerCard(
+            int playerNumber,
+            JTextField nameField,
+            JComboBox<PlayerColor> colorSelector) {
+
+        RoundedPanel card = new RoundedPanel(
+                CARD,
+                colorFor((PlayerColor) colorSelector.getSelectedItem()));
+
+        card.setLayout(new BorderLayout(14, 0));
+        card.setBorder(
+                BorderFactory.createEmptyBorder(12, 14, 12, 14));
+
+        JLabel playerLabel = createLabel(
+                "P" + playerNumber, 19, Font.BOLD, GOLD);
+        playerLabel.setPreferredSize(new Dimension(40, 40));
+        playerLabel.setHorizontalAlignment(SwingConstants.CENTER);
+
+        JPanel fields = new JPanel(new GridBagLayout());
+        fields.setOpaque(false);
+
+        GridBagConstraints constraints = new GridBagConstraints();
+        constraints.gridy = 0;
+        constraints.fill = GridBagConstraints.HORIZONTAL;
+
+        constraints.gridx = 0;
+        constraints.weightx = 1;
+        constraints.insets = new Insets(0, 0, 0, 12);
+        fields.add(
+                createLabeledField("PLAYER NAME", nameField),
+                constraints);
+
+        constraints.gridx = 1;
+        constraints.weightx = 0;
+        constraints.insets = new Insets(0, 0, 0, 0);
+        fields.add(
+                createLabeledField("COLOR", colorSelector),
+                constraints);
+
+        card.add(playerLabel, BorderLayout.WEST);
+        card.add(fields, BorderLayout.CENTER);
+
+        // Color selection updates decoration only.
+        // Duplicate-color validation remains in GameSettings.
+        colorSelector.addActionListener(event -> {
+            card.setAccentColor(colorFor(
+                    (PlayerColor) colorSelector.getSelectedItem()));
+        });
+
+        return card;
     }
 
-    public List<PlayerConfig> getPlayerConfigs() {
+    private static JLabel createLabel(
+            String text, int size, int style, Color color) {
 
+        JLabel label = new JLabel(text);
+        label.setFont(new Font(Font.SANS_SERIF, style, size));
+        label.setForeground(color);
+        return label;
+    }
+
+    private static void styleComboBox(JComboBox<?> comboBox) {
+        comboBox.setFont(
+                new Font(Font.SANS_SERIF, Font.BOLD, 14));
+        comboBox.setBackground(FIELD);
+        comboBox.setForeground(new Color(35, 44, 58));
+        comboBox.setPreferredSize(new Dimension(150, 38));
+        comboBox.setMinimumSize(new Dimension(110, 38));
+        comboBox.setMaximumRowCount(4);
+    }
+
+    private static Color colorFor(PlayerColor color) {
+        if (color == null) {
+            return GOLD;
+        }
+
+        return switch (color) {
+            case RED -> new Color(239, 100, 108);
+            case GREEN -> new Color(83, 197, 132);
+            case BLUE -> new Color(105, 157, 245);
+            case YELLOW -> new Color(244, 202, 84);
+        };
+    }
+
+    /**
+     * Preserves the original controller-facing API.
+     */
+    public int getSelectedPlayerCount() {
+        return (Integer) playerCountComboBox.getSelectedItem();
+    }
+
+    /**
+     * Builds configurations for visible players only.
+     * Validation exceptions are handled by the existing controller.
+     */
+    public List<PlayerConfig> getPlayerConfigs() {
         List<PlayerConfig> players = new ArrayList<>();
 
         for (int i = 0; i < nameFields.size(); i++) {
-
-            String name = nameFields.get(i).getText();
-
-            PlayerColor color =
-                    (PlayerColor) colorSelectors
-                            .get(i).getSelectedItem();
-
-            players.add(new PlayerConfig(name, color));
+            players.add(new PlayerConfig(
+                    nameFields.get(i).getText(),
+                    (PlayerColor) colorSelectors.get(i).getSelectedItem()));
         }
 
         return players;
     }
 
     public Difficulty getSelectedDifficulty() {
-        return (Difficulty)
-                difficultyComboBox.getSelectedItem();
+        return (Difficulty) difficultyComboBox.getSelectedItem();
     }
 
+    /**
+     * Displays validation feedback without changing user input.
+     * The tooltip preserves the full message if space is limited.
+     */
     public void showValidationError(String message) {
-
         if (message == null || message.isBlank()) {
             message = "Please check the game settings.";
         }
@@ -203,18 +421,141 @@ public class GameSetupView extends JPanel {
         errorLabel.setToolTipText(null);
     }
 
+    /**
+     * Replaces the callback to prevent duplicate start actions
+     * when the controller binds the view more than once.
+     */
     public void setStartAction(Runnable action) {
-
-        // Remove previous listeners to avoid duplicate actions.
-        for (java.awt.event.ActionListener listener :
-                startButton.getActionListeners()) {
-
+        for (ActionListener listener : startButton.getActionListeners()) {
             startButton.removeActionListener(listener);
         }
 
         if (action != null) {
-            startButton.addActionListener(
-                    e -> action.run());
+            startButton.addActionListener(event -> action.run());
+        }
+    }
+
+    /**
+     * Renders a colored marker and a readable color name.
+     * Text keeps the choice understandable without relying on color alone.
+     */
+    private static final class PlayerColorRenderer
+            extends DefaultListCellRenderer {
+
+        @Override
+        public Component getListCellRendererComponent(
+                JList<?> list,
+                Object value,
+                int index,
+                boolean isSelected,
+                boolean cellHasFocus) {
+
+            JLabel label = (JLabel) super.getListCellRendererComponent(
+                    list, value, index, isSelected, cellHasFocus);
+
+            label.setBorder(
+                    BorderFactory.createEmptyBorder(6, 9, 6, 9));
+
+            if (value instanceof PlayerColor color) {
+                label.setText(color.name());
+                label.setIcon(new ColorMarker(colorFor(color)));
+                label.setIconTextGap(8);
+            } else {
+                label.setIcon(null);
+            }
+
+            return label;
+        }
+    }
+
+    private static final class ColorMarker implements javax.swing.Icon {
+
+        private final Color color;
+
+        private ColorMarker(Color color) {
+            this.color = color;
+        }
+
+        @Override
+        public int getIconWidth() {
+            return 16;
+        }
+
+        @Override
+        public int getIconHeight() {
+            return 16;
+        }
+
+        @Override
+        public void paintIcon(
+                Component component,
+                Graphics graphics,
+                int x,
+                int y) {
+
+            Graphics2D g = (Graphics2D) graphics.create();
+
+            try {
+                g.setRenderingHint(
+                        RenderingHints.KEY_ANTIALIASING,
+                        RenderingHints.VALUE_ANTIALIAS_ON);
+                g.setColor(color);
+                g.fillOval(x + 1, y + 1, 13, 13);
+                g.setColor(new Color(60, 60, 60));
+                g.drawOval(x + 1, y + 1, 13, 13);
+            } finally {
+                g.dispose();
+            }
+        }
+    }
+
+    /**
+     * Paints reusable rounded cards without external image assets.
+     * Custom painting is limited to presentation.
+     */
+    private static final class RoundedPanel extends JPanel {
+
+        private final Color fillColor;
+        private Color accentColor;
+
+        private RoundedPanel(Color fillColor, Color accentColor) {
+            this.fillColor = fillColor;
+            this.accentColor = accentColor;
+            setOpaque(false);
+        }
+
+        private void setAccentColor(Color accentColor) {
+            this.accentColor = accentColor;
+            repaint();
+        }
+
+        @Override
+        protected void paintComponent(Graphics graphics) {
+            super.paintComponent(graphics);
+
+            Graphics2D g = (Graphics2D) graphics.create();
+
+            try {
+                g.setRenderingHint(
+                        RenderingHints.KEY_ANTIALIASING,
+                        RenderingHints.VALUE_ANTIALIAS_ON);
+
+                g.setPaint(new GradientPaint(
+                        0, 0, fillColor.brighter(),
+                        0, getHeight(), fillColor));
+
+                g.fillRoundRect(
+                        1, 1, getWidth() - 3, getHeight() - 3,
+                        20, 20);
+
+                g.setColor(accentColor);
+                g.setStroke(new BasicStroke(1.5f));
+                g.drawRoundRect(
+                        1, 1, getWidth() - 3, getHeight() - 3,
+                        20, 20);
+            } finally {
+                g.dispose();
+            }
         }
     }
 }
