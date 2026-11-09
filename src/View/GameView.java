@@ -8,9 +8,11 @@ import Model.PlayerColor;
 import Model.Token;
 
 import javax.swing.BorderFactory;
+import javax.swing.Icon;
 import javax.swing.JButton;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
+import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
@@ -18,9 +20,14 @@ import javax.swing.Timer;
 
 import java.awt.BorderLayout;
 import java.awt.Color;
+import java.awt.Component;
+import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
 import java.awt.GridLayout;
+import java.awt.RenderingHints;
 import java.awt.event.ActionListener;
 import java.awt.event.HierarchyEvent;
 
@@ -30,27 +37,24 @@ import java.util.function.IntConsumer;
 import java.util.function.LongSupplier;
 
 /**
- * Displays the Iteration 1 game state and forwards user actions
- * to the controller.
+ * Presents the Iteration 1 game screen.
  *
- * Game rules, turn transitions and step calculations remain in
- * the model. This class only formats data and updates Swing controls.
+ * Responsibilities:
+ * - Display board, player identity, dice results and elapsed time.
+ * - Play presentation-only dice animation.
+ * - Forward user actions to the controller.
  *
- * Construct this component on the Swing event dispatch thread.
+ * Game rules and random roll generation remain in the model.
+ * Construct and access this component on the Swing EDT.
  */
 public class GameView extends JPanel {
 
-    private static final Color BACKGROUND =
-            new Color(241, 245, 249);
-
-    private static final Color TEXT =
-            new Color(30, 41, 59);
-
-    private static final Color MUTED =
-            new Color(71, 85, 105);
-
-    private static final Color ACCENT =
-            new Color(37, 99, 235);
+    private static final Color BACKGROUND = new Color(22, 28, 46);
+    private static final Color CARD = new Color(35, 44, 65);
+    private static final Color TEXT = new Color(250, 245, 232);
+    private static final Color MUTED = new Color(185, 195, 213);
+    private static final Color GOLD = new Color(238, 185, 94);
+    private static final Color BORDER = new Color(139, 111, 66);
 
     private final BoardView boardView;
     private final JPanel playerCard;
@@ -58,98 +62,94 @@ public class GameView extends JPanel {
     private final JLabel currentPlayerLabel;
     private final JLabel playerColorLabel;
     private final JLabel difficultyLabel;
+    private final JLabel timerLabel;
 
     private final JLabel regularDieLabel;
     private final JLabel specialDieLabel;
     private final JLabel stepsLabel;
-
-    private final JLabel timerLabel;
     private final JLabel instructionLabel;
 
     private final JTextArea messageArea;
     private final JButton rollButton;
 
-    // Presentation metadata supplied by the model through the controller.
     private Difficulty displayedDifficulty;
-
-    // Retains the last displayed roll independently of the active model roll.
-    // TurnManager may clear the active roll when advancing the turn.
     private DiceRollResult displayedRoll;
 
-    private boolean tokenSelectionEnabled;
+    // Availability is supplied by the controller, never inferred here.
+    private boolean rollAllowed;
+    private boolean selectionAllowed;
+
+    private Runnable rollAction;
     private Timer displayTimer;
+    private Timer diceAnimationTimer;
+    private boolean diceAnimating;
 
     public GameView() {
-        setLayout(new BorderLayout(12, 12));
+        setLayout(new BorderLayout(10, 10));
         setBackground(BACKGROUND);
-        setBorder(BorderFactory.createEmptyBorder(
-                16, 16, 16, 16));
+        setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
 
         boardView = new BoardView();
 
         currentPlayerLabel = createLabel(
-                "Current player: -", 20, Font.BOLD);
+                "Waiting for players", 27, Font.BOLD, TEXT);
 
         playerColorLabel = createLabel(
-                "Color: -", 13, Font.PLAIN);
-
-        difficultyLabel = createLabel(
-                "Difficulty: -", 13, Font.PLAIN);
+                "Color: -", 13, Font.BOLD, MUTED);
 
         timerLabel = createLabel(
-                "Time: 00:00", 15, Font.BOLD);
+                "Time: 00:00", 15, Font.BOLD, GOLD);
+
+        difficultyLabel = createLabel(
+                "Difficulty: -", 13, Font.PLAIN, MUTED);
 
         regularDieLabel = createLabel(
-                "Regular die: -", 18, Font.BOLD);
+                "Regular die: -", 16, Font.BOLD, TEXT);
 
         specialDieLabel = createLabel(
-                "Special die: -", 16, Font.BOLD);
+                "Special die: -", 15, Font.BOLD, TEXT);
 
         stepsLabel = createLabel(
-                "Common: -    Home: -", 14, Font.PLAIN);
+                "Common: -    Home: -", 13, Font.PLAIN, MUTED);
 
         instructionLabel = createLabel(
-                "Start a game to begin.", 15, Font.BOLD);
+                "Start a game to begin.", 14, Font.BOLD, GOLD);
 
         messageArea = new JTextArea("Welcome to TIGGER.");
         messageArea.setEditable(false);
         messageArea.setFocusable(false);
         messageArea.setLineWrap(true);
         messageArea.setWrapStyleWord(true);
-        messageArea.setRows(3);
-        messageArea.setFont(new Font(
-                Font.SANS_SERIF, Font.PLAIN, 13));
+        messageArea.setRows(2);
+        messageArea.setFont(
+                new Font(Font.SANS_SERIF, Font.PLAIN, 13));
         messageArea.setForeground(MUTED);
-        messageArea.setBackground(Color.WHITE);
+        messageArea.setBackground(CARD);
         messageArea.setBorder(
-                BorderFactory.createEmptyBorder(6, 0, 0, 0));
+                BorderFactory.createEmptyBorder(5, 0, 0, 0));
 
-        rollButton = new JButton("Roll dice");
-        rollButton.setFont(new Font(
-                Font.SANS_SERIF, Font.BOLD, 16));
-        rollButton.setBackground(ACCENT);
-        rollButton.setForeground(Color.WHITE);
+        rollButton = new JButton("ROLL DICE");
+        rollButton.setFont(
+                new Font(Font.SANS_SERIF, Font.BOLD, 16));
         rollButton.setOpaque(true);
         rollButton.setFocusPainted(false);
-        rollButton.setBorder(
-                BorderFactory.createEmptyBorder(12, 24, 12, 24));
+        rollButton.setPreferredSize(new Dimension(145, 48));
+        rollButton.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(BORDER),
+                BorderFactory.createEmptyBorder(10, 18, 10, 18)));
         rollButton.setToolTipText(
-                "Available when the current player may roll.");
+                "Roll when the current turn allows it.");
 
         playerCard = createCard();
         playerCard.setLayout(new BorderLayout(12, 0));
 
-        JPanel identity = new JPanel(new GridLayout(2, 1, 0, 4));
-        identity.setOpaque(false);
+        JPanel identity = transparentPanel(new GridLayout(2, 1, 0, 4));
         identity.add(currentPlayerLabel);
         identity.add(playerColorLabel);
 
-        JPanel metadata = new JPanel(new GridLayout(2, 1, 0, 4));
-        metadata.setOpaque(false);
-
+        JPanel metadata = transparentPanel(new GridLayout(2, 1, 0, 4));
         timerLabel.setHorizontalAlignment(SwingConstants.RIGHT);
         difficultyLabel.setHorizontalAlignment(SwingConstants.RIGHT);
-
         metadata.add(timerLabel);
         metadata.add(difficultyLabel);
 
@@ -161,52 +161,63 @@ public class GameView extends JPanel {
         boardCard.add(boardView, BorderLayout.CENTER);
 
         JPanel diceCard = createCard();
-        diceCard.setLayout(new BorderLayout(12, 8));
+        diceCard.setLayout(new BorderLayout(12, 0));
 
-        JPanel diceValues = new JPanel(
-                new FlowLayout(FlowLayout.LEADING, 12, 0));
-        diceValues.setOpaque(false);
+        JLabel lastRollLabel = createLabel(
+                "LAST ROLL", 11, Font.BOLD, GOLD);
+
+        // Equal columns avoid wrapping one die onto another row.
+        JPanel diceValues = transparentPanel(
+                new GridLayout(1, 2, 12, 0));
         diceValues.add(regularDieLabel);
         diceValues.add(specialDieLabel);
 
-        diceCard.add(diceValues, BorderLayout.NORTH);
-        diceCard.add(stepsLabel, BorderLayout.CENTER);
-        diceCard.add(rollButton, BorderLayout.EAST);
+        JPanel results = transparentPanel(new BorderLayout(0, 4));
+        results.add(lastRollLabel, BorderLayout.NORTH);
+        results.add(diceValues, BorderLayout.CENTER);
+        results.add(stepsLabel, BorderLayout.SOUTH);
+
+        JPanel buttonPanel = transparentPanel(
+                new FlowLayout(FlowLayout.CENTER, 0, 12));
+        buttonPanel.add(rollButton);
+
+        diceCard.add(results, BorderLayout.CENTER);
+        diceCard.add(buttonPanel, BorderLayout.EAST);
 
         JPanel statusCard = createCard();
         statusCard.setLayout(new BorderLayout(0, 4));
         statusCard.add(instructionLabel, BorderLayout.NORTH);
-        statusCard.add(messageArea, BorderLayout.CENTER);
+
+        // Long messages remain accessible without increasing window height.
+        JScrollPane messages = new JScrollPane(messageArea);
+        messages.setBorder(BorderFactory.createEmptyBorder());
+        messages.getViewport().setBackground(CARD);
+        messages.setHorizontalScrollBarPolicy(
+                JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+        statusCard.add(messages, BorderLayout.CENTER);
 
         JLabel simulationLabel = createLabel(
                 "Iteration 1: token selection is simulated; "
                         + "tokens do not move.",
-                12,
-                Font.PLAIN);
-        simulationLabel.setForeground(MUTED);
+                11, Font.PLAIN, MUTED);
 
-        // BorderLayout avoids stretching the action and message cards
-        // vertically when the application window is resized.
-        JPanel actionArea = new JPanel(new BorderLayout(0, 10));
-        actionArea.setOpaque(false);
-        actionArea.add(diceCard, BorderLayout.NORTH);
-        actionArea.add(statusCard, BorderLayout.CENTER);
+        JPanel actions = transparentPanel(new BorderLayout(0, 8));
+        actions.add(diceCard, BorderLayout.NORTH);
+        actions.add(statusCard, BorderLayout.CENTER);
 
-        JPanel bottom = new JPanel(new BorderLayout(0, 8));
-        bottom.setOpaque(false);
-        bottom.add(actionArea, BorderLayout.CENTER);
+        JPanel bottom = transparentPanel(new BorderLayout(0, 6));
+        bottom.add(actions, BorderLayout.CENTER);
         bottom.add(simulationLabel, BorderLayout.SOUTH);
 
         add(playerCard, BorderLayout.NORTH);
         add(boardCard, BorderLayout.CENTER);
         add(bottom, BorderLayout.SOUTH);
 
-        specialDieLabel.setVisible(false);
-        rollButton.setEnabled(false);
-        boardView.setEnabled(false);
+        updateDiceLabels();
+        applyControlAvailability();
 
-        // The controller restarts the display timer when the game
-        // becomes visible. Hiding or disposing the view stops it.
+        // Hiding or disposing the screen cancels pending visual work.
+        // A cancelled preview must never invoke a delayed roll callback.
         addHierarchyListener(event -> {
             long flags = event.getChangeFlags();
 
@@ -214,37 +225,43 @@ public class GameView extends JPanel {
                     | HierarchyEvent.DISPLAYABILITY_CHANGED)) != 0
                     && !isShowing()) {
                 stopDisplayTimer();
+                cancelDiceAnimation();
             }
         });
     }
 
+    private static JPanel transparentPanel(
+            java.awt.LayoutManager layout) {
+
+        JPanel panel = new JPanel(layout);
+        panel.setOpaque(false);
+        return panel;
+    }
+
     private static JLabel createLabel(
-            String text, int size, int style) {
+            String text, int size, int style, Color color) {
 
         JLabel label = new JLabel(text);
         label.setFont(new Font(Font.SANS_SERIF, style, size));
-        label.setForeground(TEXT);
+        label.setForeground(color);
         return label;
     }
 
     private static JPanel createCard() {
         JPanel panel = new JPanel();
-        panel.setBackground(Color.WHITE);
+        panel.setBackground(CARD);
         panel.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(
-                        new Color(218, 226, 236)),
-                BorderFactory.createEmptyBorder(12, 14, 12, 14)));
+                BorderFactory.createLineBorder(BORDER),
+                BorderFactory.createEmptyBorder(10, 12, 10, 12)));
         return panel;
     }
 
-    private static Color playerTextColor(PlayerColor color) {
+    private static Color playerAccent(PlayerColor color) {
         return switch (color) {
-            case RED -> new Color(202, 55, 65);
-            case GREEN -> new Color(27, 120, 66);
-            case BLUE -> new Color(49, 99, 202);
-
-            // Darker than the board's yellow to remain readable on white.
-            case YELLOW -> new Color(145, 105, 0);
+            case RED -> new Color(255, 125, 133);
+            case GREEN -> new Color(106, 224, 157);
+            case BLUE -> new Color(139, 181, 255);
+            case YELLOW -> new Color(255, 217, 108);
         };
     }
 
@@ -252,19 +269,15 @@ public class GameView extends JPanel {
         if (difficulty == Difficulty.MEDIUM) {
             return "Boost";
         }
-
         if (difficulty == Difficulty.HARD) {
             return "UltraBoost";
         }
-
         return "Special die";
     }
 
     /**
-     * Updates board metadata without clearing the last displayed roll.
-     *
-     * The controller calls this method during ordinary refreshes.
-     * Clearing dice values here would erase the result after a turn change.
+     * Updates board metadata while preserving the last displayed roll
+     * during ordinary refreshes.
      */
     public void setBoard(Board board) {
         if (!SwingUtilities.isEventDispatchThread()) {
@@ -273,29 +286,27 @@ public class GameView extends JPanel {
         }
 
         boardView.setBoard(board);
-
         displayedDifficulty = board == null
-                ? null
-                : board.getDifficulty();
+                ? null : board.getDifficulty();
 
         difficultyLabel.setText(
-                "Difficulty: "
-                        + (displayedDifficulty == null
-                        ? "-"
-                        : displayedDifficulty.name()));
+                "Difficulty: " + (displayedDifficulty == null
+                        ? "-" : displayedDifficulty.name()));
 
-        updateDiceLabels();
+        if (!diceAnimating) {
+            updateDiceLabels();
+        }
+
         refreshGame();
     }
 
     /**
-     * Copies the list before scheduling the UI update.
-     * Token objects are read from the model and are never modified here.
+     * Copies the collection before scheduling the UI update.
+     * The view never modifies the token objects.
      */
     public void setTokens(List<Token> tokens) {
         List<Token> copy = tokens == null
-                ? List.of()
-                : new ArrayList<>(tokens);
+                ? List.of() : new ArrayList<>(tokens);
 
         if (!SwingUtilities.isEventDispatchThread()) {
             SwingUtilities.invokeLater(() -> setTokens(copy));
@@ -306,43 +317,37 @@ public class GameView extends JPanel {
         refreshGame();
     }
 
-    /**
-     * Displays the active player's identity and updates the castle outline.
-     * Turn ownership is determined by TurnManager, not by this view.
-     */
     public void setCurrentPlayer(Player player) {
         if (!SwingUtilities.isEventDispatchThread()) {
             SwingUtilities.invokeLater(() -> setCurrentPlayer(player));
             return;
         }
 
-        currentPlayerLabel.setText(player == null
-                ? "Current player: -"
-                : "Current player: " + player.getName());
+        Color accent = player == null
+                ? GOLD : playerAccent(player.getColor());
 
+        currentPlayerLabel.setText(player == null
+                ? "Waiting for players"
+                : player.getName() + "'s turn");
+        currentPlayerLabel.setForeground(accent);
         currentPlayerLabel.setToolTipText(
                 player == null ? null : player.getName());
 
         playerColorLabel.setText(player == null
                 ? "Color: -"
                 : "Color: " + player.getColor().name());
-
-        Color accent = player == null
-                ? TEXT
-                : playerTextColor(player.getColor());
-
         playerColorLabel.setForeground(accent);
 
         playerCard.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createMatteBorder(0, 5, 0, 0, accent),
-                BorderFactory.createEmptyBorder(12, 14, 12, 14)));
+                BorderFactory.createEmptyBorder(10, 12, 10, 12)));
 
         boardView.setCurrentPlayer(player);
     }
 
     /**
-     * Stores the last result for presentation.
-     * Passing null clears it when starting a new game.
+     * Displays a controller-supplied result.
+     * Null resets presentation for a new game.
      */
     public void showDiceResult(DiceRollResult result) {
         if (!SwingUtilities.isEventDispatchThread()) {
@@ -350,42 +355,47 @@ public class GameView extends JPanel {
             return;
         }
 
+        cancelDiceAnimation();
         displayedRoll = result;
         updateDiceLabels();
     }
 
-    /**
-     * Renders dice values from model data.
-     * Step counts are supplied by DiceRollResult and are not recalculated.
-     */
     private void updateDiceLabels() {
         Difficulty difficulty = displayedRoll == null
-                ? displayedDifficulty
-                : displayedRoll.getDifficulty();
+                ? displayedDifficulty : displayedRoll.getDifficulty();
 
         specialDieLabel.setVisible(
                 difficulty != null && difficulty != Difficulty.EASY);
 
         if (displayedRoll == null) {
             regularDieLabel.setText("Regular die: -");
-            specialDieLabel.setText(
-                    specialDieName(difficulty) + ": -");
+            specialDieLabel.setText(specialDieName(difficulty) + ": -");
             stepsLabel.setText("Common: -    Home: -");
+            regularDieLabel.setIcon(new DieIcon(0, 0));
+            specialDieLabel.setIcon(new DieIcon(0, 0));
         } else {
             regularDieLabel.setText(
                     "Regular die: " + displayedRoll.getRegularValue());
 
+            Integer multiplier = displayedRoll.getMultiplierValue();
+
             specialDieLabel.setText(
-                    specialDieName(difficulty)
-                            + ": "
-                            + displayedRoll.getMultiplierValue());
+                    specialDieName(difficulty) + ": "
+                            + (multiplier == null ? "-" : multiplier));
 
             stepsLabel.setText(
                     "Common: " + displayedRoll.getCommonPathSteps()
                             + "    Home: "
                             + displayedRoll.getHomePathSteps());
+
+            regularDieLabel.setIcon(
+                    new DieIcon(displayedRoll.getRegularValue(), 0));
+            specialDieLabel.setIcon(
+                    new DieIcon(multiplier == null ? 0 : multiplier, 0));
         }
 
+        regularDieLabel.setIconTextGap(8);
+        specialDieLabel.setIconTextGap(8);
         revalidate();
         repaint();
     }
@@ -397,14 +407,10 @@ public class GameView extends JPanel {
         }
 
         long safe = Math.max(0, seconds);
-
         timerLabel.setText(String.format(
                 "Time: %02d:%02d", safe / 60, safe % 60));
     }
 
-    /**
-     * Displays plain text and wraps long controller messages.
-     */
     public void showMessage(String message) {
         if (!SwingUtilities.isEventDispatchThread()) {
             SwingUtilities.invokeLater(() -> showMessage(message));
@@ -412,11 +418,11 @@ public class GameView extends JPanel {
         }
 
         messageArea.setText(message == null ? "" : message);
+        messageArea.setCaretPosition(0);
     }
 
     /**
-     * Replaces the previous callback to avoid duplicate handling
-     * when the controller reconnects the view.
+     * Rebinding replaces the callback and cancels an unfinished preview.
      */
     public void setRollAction(Runnable action) {
         if (!SwingUtilities.isEventDispatchThread()) {
@@ -424,13 +430,18 @@ public class GameView extends JPanel {
             return;
         }
 
+        cancelDiceAnimation();
+        rollAction = action;
+
         for (ActionListener listener : rollButton.getActionListeners()) {
             rollButton.removeActionListener(listener);
         }
 
         if (action != null) {
-            rollButton.addActionListener(event -> action.run());
+            rollButton.addActionListener(event -> animateDiceRoll());
         }
+
+        applyControlAvailability();
     }
 
     public void setTokenSelectionAction(IntConsumer handler) {
@@ -449,14 +460,10 @@ public class GameView extends JPanel {
             return;
         }
 
-        rollButton.setEnabled(enabled);
-        updateInstruction();
+        rollAllowed = enabled;
+        applyControlAvailability();
     }
 
-    /**
-     * Controls board interaction for the selection phase.
-     * Individual token validation remains in the model.
-     */
     public void setTokenSelectionEnabled(boolean enabled) {
         if (!SwingUtilities.isEventDispatchThread()) {
             SwingUtilities.invokeLater(
@@ -464,22 +471,33 @@ public class GameView extends JPanel {
             return;
         }
 
-        tokenSelectionEnabled = enabled;
-        boardView.setEnabled(enabled);
-        updateInstruction();
+        selectionAllowed = enabled;
+        applyControlAvailability();
     }
 
     /**
-     * Uses controller-provided availability flags.
-     * No turn rules are implemented in this method.
+     * Temporary animation locks do not overwrite controller availability.
      */
-    private void updateInstruction() {
-        if (tokenSelectionEnabled) {
+    private void applyControlAvailability() {
+        boolean canRoll = rollAllowed
+                && !diceAnimating
+                && rollAction != null;
+
+        rollButton.setEnabled(canRoll);
+        boardView.setEnabled(selectionAllowed && !diceAnimating);
+
+        rollButton.setText(diceAnimating ? "ROLLING..." : "ROLL DICE");
+        rollButton.setBackground(canRoll ? GOLD : new Color(65, 74, 94));
+        rollButton.setForeground(canRoll
+                ? new Color(55, 32, 17) : MUTED);
+
+        if (diceAnimating) {
+            instructionLabel.setText("Rolling the dice...");
+        } else if (selectionAllowed) {
             instructionLabel.setText(
                     "Next action: select one of your tokens.");
-        } else if (rollButton.isEnabled()) {
-            instructionLabel.setText(
-                    "Next action: roll the dice.");
+        } else if (canRoll) {
+            instructionLabel.setText("Next action: roll the dice.");
         } else {
             instructionLabel.setText(
                     "No player action is currently available.");
@@ -487,8 +505,71 @@ public class GameView extends JPanel {
     }
 
     /**
-     * Starts a display refresh timer using the model's elapsed time.
-     * The Swing timer is not the source of game time.
+     * Plays a short preview, then invokes the controller exactly once.
+     * Preview values are decorative and are never written to the model.
+     */
+    private void animateDiceRoll() {
+        if (diceAnimating || !rollAllowed
+                || rollAction == null || !isShowing()) {
+            return;
+        }
+
+        diceAnimating = true;
+        applyControlAvailability();
+
+        regularDieLabel.setText("Rolling...");
+        specialDieLabel.setText("Rolling...");
+
+        final int[] frame = {0};
+
+        diceAnimationTimer = new Timer(70, event -> {
+            frame[0]++;
+
+            int offset = frame[0] % 2 == 0 ? 2 : -2;
+            int regularPreview = 1 + frame[0] % 6;
+            int specialRange =
+                    displayedDifficulty == Difficulty.MEDIUM ? 3 : 6;
+
+            regularDieLabel.setIcon(
+                    new DieIcon(regularPreview, offset));
+            specialDieLabel.setIcon(
+                    new DieIcon(1 + frame[0] % specialRange, -offset));
+
+            if (frame[0] >= 9) {
+                ((Timer) event.getSource()).stop();
+                diceAnimationTimer = null;
+                diceAnimating = false;
+
+                updateDiceLabels();
+                applyControlAvailability();
+
+                Runnable action = rollAction;
+
+                if (isShowing() && rollAllowed && action != null) {
+                    action.run();
+                }
+            }
+        });
+
+        diceAnimationTimer.start();
+    }
+
+    /**
+     * Cancels a pending preview without executing its roll callback.
+     */
+    private void cancelDiceAnimation() {
+        if (diceAnimationTimer != null) {
+            diceAnimationTimer.stop();
+            diceAnimationTimer = null;
+        }
+
+        diceAnimating = false;
+        updateDiceLabels();
+        applyControlAvailability();
+    }
+
+    /**
+     * Refreshes the model's elapsed time; it does not own game time.
      */
     public void startDisplayTimer(LongSupplier elapsedSeconds) {
         if (!SwingUtilities.isEventDispatchThread()) {
@@ -498,24 +579,17 @@ public class GameView extends JPanel {
         }
 
         if (elapsedSeconds == null) {
-            throw new IllegalArgumentException(
-                    "Time source is required");
+            throw new IllegalArgumentException("Time source is required");
         }
 
         stopDisplayTimer();
         updateElapsedTime(elapsedSeconds.getAsLong());
 
-        displayTimer = new Timer(
-                1000,
+        displayTimer = new Timer(1000,
                 event -> updateElapsedTime(elapsedSeconds.getAsLong()));
-
         displayTimer.start();
     }
 
-    /**
-     * Stops and releases the current display timer.
-     * Repeated calls are safe.
-     */
     public void stopDisplayTimer() {
         if (!SwingUtilities.isEventDispatchThread()) {
             SwingUtilities.invokeLater(this::stopDisplayTimer);
@@ -537,5 +611,87 @@ public class GameView extends JPanel {
         boardView.refreshBoard();
         revalidate();
         repaint();
+    }
+
+    /**
+     * Resource-free die illustration.
+     * Zero represents the empty face before the first roll.
+     */
+    private static final class DieIcon implements Icon {
+
+        private final int value;
+        private final int offset;
+
+        private DieIcon(int value, int offset) {
+            if (value < 0 || value > 6) {
+                throw new IllegalArgumentException(
+                        "Die display value must be between 0 and 6");
+            }
+
+            this.value = value;
+            this.offset = offset;
+        }
+
+        @Override
+        public int getIconWidth() {
+            return 62;
+        }
+
+        @Override
+        public int getIconHeight() {
+            return 62;
+        }
+
+        @Override
+        public void paintIcon(
+                Component component, Graphics graphics, int x, int y) {
+
+            Graphics2D g = (Graphics2D) graphics.create();
+
+            try {
+                g.translate(x + 5 + offset, y + 5 - offset);
+                g.setRenderingHint(
+                        RenderingHints.KEY_ANTIALIASING,
+                        RenderingHints.VALUE_ANTIALIAS_ON);
+
+                g.setColor(new Color(0, 0, 0, 90));
+                g.fillRoundRect(3, 5, 48, 48, 12, 12);
+
+                g.setColor(new Color(248, 243, 231));
+                g.fillRoundRect(0, 0, 48, 48, 12, 12);
+
+                g.setColor(GOLD);
+                g.drawRoundRect(0, 0, 48, 48, 12, 12);
+
+                g.setColor(CARD);
+
+                if (value == 0) {
+                    g.drawLine(19, 24, 29, 24);
+                    return;
+                }
+
+                if (value % 2 == 1) {
+                    pip(g, 24, 24);
+                }
+                if (value >= 2) {
+                    pip(g, 13, 13);
+                    pip(g, 35, 35);
+                }
+                if (value >= 4) {
+                    pip(g, 35, 13);
+                    pip(g, 13, 35);
+                }
+                if (value == 6) {
+                    pip(g, 13, 24);
+                    pip(g, 35, 24);
+                }
+            } finally {
+                g.dispose();
+            }
+        }
+
+        private static void pip(Graphics2D graphics, int x, int y) {
+            graphics.fillOval(x - 4, y - 4, 8, 8);
+        }
     }
 }
