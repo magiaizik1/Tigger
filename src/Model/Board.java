@@ -79,16 +79,33 @@ public class Board {
 
         Objects.requireNonNull(
                 commonPaths, "Common paths are required");
+
         Objects.requireNonNull(
                 homePaths, "Home paths are required");
+
         Objects.requireNonNull(
                 startSquares, "Start positions are required");
 
-        if (commonPaths.contains(null)
-                || homePaths.containsKey(null)
-                || homePaths.containsValue(null)
-                || startSquares.containsKey(null)
-                || startSquares.containsValue(null)) {
+        // Fixed a NullPointerException caused by using contains(null)
+        // on immutable collections that do not support null lookups.
+        // Replaced it with stream checks to safely detect null paths,
+        // map keys, and values, and throw an IllegalArgumentException.
+        boolean hasNullCommonPath = commonPaths.stream()
+                .anyMatch(path -> path == null);
+
+        boolean hasNullHomeEntry = homePaths.entrySet().stream()
+                .anyMatch(entry ->
+                        entry.getKey() == null
+                        || entry.getValue() == null);
+
+        boolean hasNullStartEntry = startSquares.entrySet().stream()
+                .anyMatch(entry ->
+                        entry.getKey() == null
+                        || entry.getValue() == null);
+
+        if (hasNullCommonPath
+                || hasNullHomeEntry
+                || hasNullStartEntry) {
             throw new IllegalArgumentException(
                     "Board collections cannot contain null entries");
         }

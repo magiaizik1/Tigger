@@ -20,7 +20,11 @@ public class GameSettings {
             );
         }
 
-        if (players.contains(null)) {
+        // Fixed a NullPointerException caused by using contains(null)
+        // on immutable lists created with List.of().
+        // Replaced it with a stream check to safely detect null players
+        // and throw an IllegalArgumentException as expected.
+        if (players.stream().anyMatch(player -> player == null)) {
             throw new IllegalArgumentException(
                 "Player cannot be null."
             );
