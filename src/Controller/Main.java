@@ -1,4 +1,4 @@
-package app;
+package Controller;
 
 import java.awt.CardLayout;
 import java.awt.event.WindowAdapter;
@@ -11,9 +11,6 @@ import java.awt.GraphicsEnvironment;
 import java.awt.Rectangle;
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
-
-import Controller.GameController;
-import Controller.GameSetupController;
 import Model.BoardGenerator;
 import Model.Dice;
 import Model.MockMoveAvailability;
