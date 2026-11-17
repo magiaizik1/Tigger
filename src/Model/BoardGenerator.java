@@ -52,25 +52,23 @@ public class BoardGenerator {
         return board;
     }
 
+    private BoardLayout createLayout(Difficulty difficulty) {
+        BoardLayoutCreator creator = switch (difficulty) {
+            case EASY -> new EasyBoardLayoutCreator();
+            case MEDIUM -> new MediumBoardLayoutCreator();
+            case HARD -> new HardBoardLayoutCreator();
+        };
+
+        return creator.createLayout();
+    }
+
     private List<BoardPath> createCommonPaths(
             Difficulty difficulty) {
 
         List<BoardPath> result = new ArrayList<>();
 
-        result.add(createPath(BoardPath.COMMON_52, 52));
-
-        if (difficulty == Difficulty.MEDIUM
-                || difficulty == Difficulty.HARD) {
-
-            result.add(
-                    createPath(BoardPath.COMMON_64, 64)
-            );
-        }
-
-        if (difficulty == Difficulty.HARD) {
-            result.add(
-                    createPath(BoardPath.COMMON_72, 72)
-            );
+        for (int length : createLayout(difficulty).getCommonPathLengths()) {
+            result.add(createPath("COMMON_" + length, length));
         }
 
         return result;
@@ -130,71 +128,7 @@ public class BoardGenerator {
     private Map<PlayerColor, BoardPosition> createStartPositions(
             Difficulty difficulty) {
 
-        Map<PlayerColor, BoardPosition> starts =
-                new EnumMap<>(PlayerColor.class);
-
-        if (difficulty == Difficulty.EASY) {
-
-            // Corrected EASY start positions.
-
-            starts.put(
-                    PlayerColor.GREEN,
-                    new BoardPosition(
-                            BoardPath.COMMON_52, 1)
-            );
-
-            starts.put(
-                    PlayerColor.YELLOW,
-                    new BoardPosition(
-                            BoardPath.COMMON_52, 14)
-            );
-
-            starts.put(
-                    PlayerColor.BLUE,
-                    new BoardPosition(
-                            BoardPath.COMMON_52, 27)
-            );
-
-            starts.put(
-                    PlayerColor.RED,
-                    new BoardPosition(
-                            BoardPath.COMMON_52, 40)
-            );
-
-        } else {
-
-            String id =
-                    difficulty == Difficulty.MEDIUM
-                            ? BoardPath.COMMON_64
-                            : BoardPath.COMMON_72;
-
-            int quarter =
-                    difficulty == Difficulty.MEDIUM
-                            ? 16
-                            : 18;
-
-            starts.put(
-                    PlayerColor.RED,
-                    new BoardPosition(id, 0)
-            );
-
-            starts.put(
-                    PlayerColor.GREEN,
-                    new BoardPosition(id, quarter)
-            );
-
-            starts.put(
-                    PlayerColor.YELLOW,
-                    new BoardPosition(id, quarter * 2)
-            );
-
-            starts.put(
-                    PlayerColor.BLUE,
-                    new BoardPosition(id, quarter * 3)
-            );
-        }
-
-        return starts;
+        return new EnumMap<>(createLayout(difficulty).getStartPositions());
     }
 
     private void placeFixedSquares(
@@ -224,144 +158,19 @@ public class BoardGenerator {
             );
         }
 
-        // Fixed arrows on COMMON_52.
+        for (Map.Entry<BoardPosition, PlayerColor> entry
+                : createLayout(difficulty).getArrowPositions().entrySet()) {
 
-        if (difficulty == Difficulty.EASY) {
-
-            markFixed(
-                    paths,
-                    BoardPath.COMMON_52,
-                    51,
-                    SquareType.ARROW,
-                    PlayerColor.GREEN
-            );
+            BoardPosition position = entry.getKey();
 
             markFixed(
                     paths,
-                    BoardPath.COMMON_52,
-                    12,
+                    position.pathId(),
+                    position.squareIndex(),
                     SquareType.ARROW,
-                    PlayerColor.YELLOW
-            );
-
-            markFixed(
-                    paths,
-                    BoardPath.COMMON_52,
-                    25,
-                    SquareType.ARROW,
-                    PlayerColor.BLUE
-            );
-
-            markFixed(
-                    paths,
-                    BoardPath.COMMON_52,
-                    38,
-                    SquareType.ARROW,
-                    PlayerColor.RED
-            );
-
-        } else {
-
-            markFixed(
-                    paths,
-                    BoardPath.COMMON_52,
-                    51,
-                    SquareType.ARROW,
-                    PlayerColor.RED
-            );
-
-            markFixed(
-                    paths,
-                    BoardPath.COMMON_52,
-                    12,
-                    SquareType.ARROW,
-                    PlayerColor.GREEN
-            );
-
-            markFixed(
-                    paths,
-                    BoardPath.COMMON_52,
-                    25,
-                    SquareType.ARROW,
-                    PlayerColor.YELLOW
-            );
-
-            markFixed(
-                    paths,
-                    BoardPath.COMMON_52,
-                    38,
-                    SquareType.ARROW,
-                    PlayerColor.BLUE
+                    entry.getValue()
             );
         }
-
-        // Corrected MEDIUM arrows on COMMON_64.
-        // HARD keeps its original arrow positions.
-
-        if (difficulty == Difficulty.MEDIUM) {
-
-            placeOuterArrows(
-                    paths,
-                    BoardPath.COMMON_64,
-                    16,
-                    1
-            );
-
-        } else if (difficulty == Difficulty.HARD) {
-
-            placeOuterArrows(
-                    paths,
-                    BoardPath.COMMON_64,
-                    16,
-                    0
-            );
-
-            placeOuterArrows(
-                    paths,
-                    BoardPath.COMMON_72,
-                    18,
-                    0
-            );
-        }
-    }
-
-    private void placeOuterArrows(
-            List<BoardPath> paths,
-            String id,
-            int quarter,
-            int offset) {
-
-        markFixed(
-                paths,
-                id,
-                quarter / 2 + offset,
-                SquareType.ARROW,
-                PlayerColor.GREEN
-        );
-
-        markFixed(
-                paths,
-                id,
-                quarter + quarter / 2 + offset,
-                SquareType.ARROW,
-                PlayerColor.YELLOW
-        );
-
-        markFixed(
-                paths,
-                id,
-                quarter * 2 + quarter / 2 + offset,
-                SquareType.ARROW,
-                PlayerColor.BLUE
-        );
-
-        markFixed(
-                paths,
-                id,
-                quarter * 3 + quarter / 2 + offset,
-                SquareType.ARROW,
-                PlayerColor.RED
-        );
     }
 
     private void markFixed(
@@ -409,11 +218,7 @@ public class BoardGenerator {
             List<BoardPath> paths,
             Difficulty difficulty) {
 
-        int number = switch (difficulty) {
-            case EASY -> 4;
-            case MEDIUM -> 8;
-            case HARD -> 12;
-        };
+        int number = createLayout(difficulty).getSafeSquareCount();
 
         for (Square square : chooseFreeSquares(paths, number)) {
             square.setType(SquareType.SAFE);
@@ -424,11 +229,7 @@ public class BoardGenerator {
             List<BoardPath> paths,
             Difficulty difficulty) {
 
-        int each = switch (difficulty) {
-            case EASY -> 0;
-            case MEDIUM -> 2;
-            case HARD -> 3;
-        };
+        int each = createLayout(difficulty).getQuestionsPerDifficulty();
 
         if (each == 0) {
             return;
@@ -465,11 +266,7 @@ public class BoardGenerator {
             List<BoardPath> paths,
             Difficulty difficulty) {
 
-        int number = switch (difficulty) {
-            case EASY -> 0;
-            case MEDIUM -> 2;
-            case HARD -> 3;
-        };
+        int number = createLayout(difficulty).getSurpriseSquareCount();
 
         for (Square square : chooseFreeSquares(paths, number)) {
             square.setType(SquareType.SURPRISE);
