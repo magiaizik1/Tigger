@@ -1,16 +1,26 @@
+
 package Model;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
-// Holds a player's details and creates the four tokens owned by that player.
+/**
+ * Holds a player's details and creates the four tokens owned by that player.
+ *
+ * Iteration 2:
+ * Tracks pending skipped turns caused by special game events.
+ */
 public final class Player {
+
     public static final int TOKEN_COUNT = 4;
 
     private final String name;
     private final PlayerColor color;
     private final List<Token> tokens;
+
+    // Iteration 2: Number of future turns this player must skip.
+    private int skippedTurnCount;
 
     public Player(String name, PlayerColor color, int firstTokenId) {
         if (name == null || name.isBlank()) {
@@ -18,7 +28,8 @@ public final class Player {
         }
 
         // Reserve enough IDs for all four tokens without integer overflow.
-        if (firstTokenId < 0 || firstTokenId > Integer.MAX_VALUE - (TOKEN_COUNT - 1)) {
+        if (firstTokenId < 0
+                || firstTokenId > Integer.MAX_VALUE - (TOKEN_COUNT - 1)) {
             throw new IllegalArgumentException("Invalid first token ID");
         }
 
@@ -32,6 +43,9 @@ public final class Player {
         }
 
         this.tokens = List.copyOf(createdTokens);
+
+        // Each new player starts without pending skipped turns.
+        this.skippedTurnCount = 0;
     }
 
     public String getName() {
@@ -71,5 +85,35 @@ public final class Player {
 
     public boolean isFinished() {
         return tokens.stream().allMatch(Token::isFinished);
+    }
+
+    /**
+     * Schedules one additional skipped turn for this player.
+     *
+     * Called when a special event causes the player to lose
+     * a future turn. Multiple events accumulate.
+     */
+    public void addSkippedTurn() {
+        if (skippedTurnCount == Integer.MAX_VALUE) {
+            throw new IllegalStateException(
+                    "Skipped turn count cannot exceed the maximum value.");
+        }
+
+        skippedTurnCount++;
+    }
+
+    /**
+     * Consumes exactly one pending skipped turn, if available.
+     *
+     * @return true if a skipped turn was consumed;
+     *         false if no skipped turns are pending.
+     */
+    public boolean consumeSkippedTurn() {
+        if (skippedTurnCount == 0) {
+            return false;
+        }
+
+        skippedTurnCount--;
+        return true;
     }
 }
