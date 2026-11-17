@@ -97,9 +97,18 @@ public final class QuestionService {
             return;
         }
 
+        List<Question> questions = repository.loadAll();
+        int minimumQuestionCount = 30;
+
+        if (questions.size() < minimumQuestionCount) {
+            throw new StorageException(
+                    "Question bank must contain at least " + minimumQuestionCount
+                            + " questions. Found: " + questions.size());
+        }
+
         EnumSet<Difficulty> missingLevels = requiredLevels.clone();
 
-        for (Question question : repository.loadAll()) {
+        for (Question question : questions) {
             missingLevels.remove(question.getDifficulty());
         }
 
