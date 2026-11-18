@@ -1,183 +1,122 @@
-package Model;
+    public void scheduleSkipNextTurn(Player player) {
+        Objects.requireNonNull(player, "player is required");
 
-import java.util.List;
-import java.util.Objects;
-
-// Manages player order and the state of the current turn.
-public final class TurnManager {
-
-    private final List<Player> players;
-    private final MoveAvailability moveAvailability;
-
-    private int currentPlayerIndex;
-    private int consecutiveSixes;
-    private TurnPhase phase;
-    private boolean extraRollPending;
-
-    public TurnManager(
-            List<Player> players,
-            MoveAvailability moveAvailability) {
-
-        Objects.requireNonNull(players, "players is required");
-
-        if (players.size() < 2 || players.size() > 4) {
+        if (!players.contains(player)) {
             throw new IllegalArgumentException(
-                    "A game requires 2 to 4 players");
+                    "Player does not belong to this game");
         }
 
-        this.players = List.copyOf(players);
-        this.moveAvailability = Objects.requireNonNull(
-                moveAvailability, "moveAvailability is required");
-
-        resetTurnState();
-    }
-
-    public Player getCurrentPlayer() {
-        return players.get(currentPlayerIndex);
-    }
-
-    public TurnPhase getPhase() {
-        return phase;
-    }
-
-    public int getConsecutiveSixes() {
-        return consecutiveSixes;
-    }
-
-    public boolean canRoll() {
-        return phase == TurnPhase.WAITING_FOR_ROLL
-                && !getCurrentPlayer().isFinished();
-    }
-
-    public boolean hasExtraRoll() {
-        return extraRollPending;
-    }
-
-    public TurnOutcome registerRoll(
-            Game game,
-            DiceRollResult result) {
-
-        Objects.requireNonNull(game, "game is required");
-        Objects.requireNonNull(result, "result is required");
-
-        if (!canRoll()) {
-            throw new IllegalStateException(
-                    "Cannot roll outside an active roll phase");
-        }
-
-        boolean six = result.isSix();
-        consecutiveSixes = six ? consecutiveSixes + 1 : 0;
-
-        // Cancel the third consecutive six and advance exactly once.
-        if (consecutiveSixes == 3) {
-            game.clearCurrentRoll();
-            advanceToNextPlayer();
-            return TurnOutcome.THIRD_SIX_CANCELLED;
-        }
-
-        game.setCurrentRoll(result);
-        extraRollPending = six;
-
-        // Minimum selection rules for the iteration 1 mock.
-        boolean hasSelectableToken = getCurrentPlayer().getTokens()
-                .stream()
-                .anyMatch(token ->
-                        !token.isFinished()
-                        && (!token.isInCastle()
-                            || result.canExitCastle()));
-
-        boolean selectable =
-                moveAvailability.hasLegalMove(game, result)
-                && hasSelectableToken;
-
-        if (selectable) {
-            phase = TurnPhase.WAITING_FOR_SELECTION;
-            return TurnOutcome.WAIT_FOR_SELECTION;
-        }
-
-        game.clearCurrentRoll();
-
-        if (extraRollPending) {
+        player.addSkippedTurn();
+        if (player == getCurrentPlayer()) {
             extraRollPending = false;
-            phase = TurnPhase.WAITING_FOR_ROLL;
-            return TurnOutcome.EXTRA_ROLL;
         }
-
-        advanceToNextPlayer();
-        return TurnOutcome.NEXT_PLAYER;
     }
 
-    public boolean canSelectToken(Game game, Token token) {
-        Objects.requireNonNull(game, "game is required");
+    // ============================================================
+    // Special UltraBoost turns - Iteration 2
+    // ============================================================
 
-        if (phase != TurnPhase.WAITING_FOR_SELECTION) {
-            return false;
-        }
-
-        if (token == null || token.isFinished()) {
-            return false;
-        }
-
-        if (!getCurrentPlayer().ownsToken(token)) {
-            return false;
-        }
-
-        DiceRollResult roll = game.getCurrentRoll();
-
-        if (roll == null) {
-            return false;
-        }
-
-        return !token.isInCastle() || roll.canExitCastle();
-    }
-
-    // The controller must approve the selected token before this call.
-    public TurnOutcome completeMockMove(Game game) {
-        Objects.requireNonNull(game, "game is required");
-
-        if (phase != TurnPhase.WAITING_FOR_SELECTION
-                || game.getCurrentRoll() == null) {
+    /** Adds one special turn even if another special turn is in progress. */
+    public void scheduleSpecialTurn() {
+        if (phase != TurnPhase.RESOLVING
+                && phase != TurnPhase.WAITING_FOR_EVENT) {
             throw new IllegalStateException(
-                    "Cannot complete a mock move without an active selection");
+                    "Special turns can be queued only while resolving an event");
         }
-
-        phase = TurnPhase.RESOLVING;
-
-        // Mock completion does not move or change any token.
-        game.clearCurrentRoll();
-
-        if (extraRollPending) {
-            extraRollPending = false;
-            phase = TurnPhase.WAITING_FOR_ROLL;
-
-            // Preserve the sixes count during the same player's turn.
-            return TurnOutcome.EXTRA_ROLL;
+        if (pendingSpecialTurnCount == Integer.MAX_VALUE) {
+            throw new IllegalStateException("Too many pending special turns");
         }
-
-        advanceToNextPlayer();
-        return TurnOutcome.MOCK_MOVE_COMPLETED;
+        pendingSpecialTurnCount++;
     }
 
+    /**
+     * Consumes exactly one queued special turn without changing
+     * consecutiveSixes or extraRollPending.
+     */
+    public void beginSpecialTurn() {
+        if (specialTurnActive || pendingSpecialTurnCount == 0) {
+            throw new IllegalStateException("No special turn is available to begin");
+        }
+        if (phase != TurnPhase.RESOLVING
+                && phase != TurnPhase.WAITING_FOR_EVENT) {
+            throw new IllegalStateException(
+                    "Cannot begin a special turn before resolving landing events");
+        }
+        if (getCurrentPlayer().isFinished()) {
+            throw new IllegalStateException(
+                    "A finished player cannot begin a special turn");
+        }
+
+        pendingSpecialTurnCount--;
+        specialTurnActive = true;
+        phase = TurnPhase.WAITING_FOR_ROLL;
+    }
+
+    /**
+     * Marks an active special turn as finished after its movement and
+     * landing effects resolve. Does not itself advance the active player.
+     *
+     * @param game current game, whose active roll must already be cleared
+     */
+    public void completeSpecialTurn(Game game) {
+        Objects.requireNonNull(game, "game is required");
+
+        if (!specialTurnActive
+                || (phase != TurnPhase.RESOLVING
+                    && phase != TurnPhase.WAITING_FOR_EVENT)
+                || game.getCurrentRoll() != null) {
+            throw new IllegalStateException(
+                    "Cannot finish a special turn before resolving its movement");
+        }
+
+        specialTurnActive = false;
+    }
+
+    // ============================================================
+    // Player progression - Iteration 1 API, extended for skips
+    // ============================================================
+
+    /**
+     * Advances to the next eligible player.
+     *
+     * <p>A finished player is ignored. Each pending skipped turn is
+     * consumed exactly once when its player's turn is reached. If all
+     * unfinished players owe skips, their skipped turns are consumed
+     * before another turn is offered.</p>
+     */
     public void advanceToNextPlayer() {
-        // Search at most one full cycle, including the current player.
-        for (int offset = 1; offset <= players.size(); offset++) {
-            int nextIndex =
-                    (currentPlayerIndex + offset) % players.size();
+        if (players.stream().allMatch(Player::isFinished)) {
+            throw new IllegalStateException("No unfinished players remain");
+        }
 
-            if (!players.get(nextIndex).isFinished()) {
+        // Each complete scan consumes at least one finite skipped turn,
+        // or finds an eligible player. This includes the current player
+        // when everyone else's turn is unavailable.
+        while (true) {
+            for (int offset = 1; offset <= players.size(); offset++) {
+                int nextIndex = (currentPlayerIndex + offset) % players.size();
+                Player candidate = players.get(nextIndex);
+
+                if (candidate.isFinished() || candidate.consumeSkippedTurn()) {
+                    continue;
+                }
+
                 currentPlayerIndex = nextIndex;
                 resetTurnState();
                 return;
             }
         }
-
-        throw new IllegalStateException(
-                "No unfinished players remain");
     }
 
+    /**
+     * Resets only the current-turn state.
+     * A player's accumulated future skipped turns are preserved.
+     */
     public void resetTurnState() {
         consecutiveSixes = 0;
         extraRollPending = false;
+        pendingSpecialTurnCount = 0;
+        specialTurnActive = false;
         phase = TurnPhase.WAITING_FOR_ROLL;
     }
 }
