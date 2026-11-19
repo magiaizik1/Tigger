@@ -37,10 +37,10 @@ import View.QuestionView;
 /**
  * Coordinates game setup and user actions without implementing game rules.
  *
- * <p>Iteration 1 public API is retained. Iteration 2 delegates movement,
- * landing events, questions and turn decisions to their Model services.</p>
+ * Iteration 1 public API is retained. Iteration 2 delegates movement,
+ * landing events, questions and turn decisions to their Model services.
  *
- * <p>All interactions with Swing views must occur on the EDT.</p>
+ * All interactions with Swing views must occur on the EDT.
  */
 public final class GameController {
 

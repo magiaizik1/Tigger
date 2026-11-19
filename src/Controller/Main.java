@@ -47,11 +47,11 @@ import View.StartView;
 /**
  * Entry point and composition root of the TIGGER application.
  *
- * <p>Preserves the Iteration 1 screen navigation and window behavior.
+ * Preserves the Iteration 1 screen navigation and window behavior.
  * Iteration 2 wires the real movement, capture, block, question and
- * landing-event services without placing game rules in a Swing view.</p>
+ * landing-event services without placing game rules in a Swing view.
  *
- * <p>All view creation and interaction runs on the Swing EDT.</p>
+ * All view creation and interaction runs on the Swing EDT.
  */
 public final class Main {
 
