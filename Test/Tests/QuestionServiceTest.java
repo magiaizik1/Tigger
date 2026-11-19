@@ -1,0 +1,192 @@
+package Tests;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Random;
+
+import org.junit.jupiter.api.Test;
+
+import Model.Board;
+import Model.BoardGenerator;
+import Model.Difficulty;
+import Model.Question;
+import Model.QuestionAnswerResult;
+import Model.QuestionRepository;
+import Model.QuestionService;
+import Model.StorageException;
+
+/** Requirement-based tests for question selection, answers and game readiness. */
+class QuestionServiceTest {
+
+    private static Question question(int id, Difficulty level, int correctAnswer) {
+        return new Question(id, "Question " + id,
+                List.of("Option A", "Option B", "Option C", "Option D"),
+                correctAnswer, level);
+    }
+
+    private static List<Question> bank(int perLevel) {
+        List<Question> result = new ArrayList<>();
+        int id = 1;
+        for (Difficulty level : Difficulty.values()) {
+            for (int i = 0; i < perLevel; i++) {
+                result.add(question(id++, level, i % 4));
+            }
+        }
+        return result;
+    }
+
+    private static QuestionRepository repository(List<Question> data) {
+        return new QuestionRepository() {
+            @Override public List<Question> loadAll() { return List.copyOf(data); }
+            @Override public void saveAll(List<Question> questions) {
+                throw new UnsupportedOperationException();
+            }
+        };
+    }
+
+    private static QuestionService service(List<Question> bank) {
+        return new QuestionService(repository(bank), new Random(7));
+    }
+
+    @Test
+    void correctAndIncorrectAnswersProduceRequiredSignedMovementForAllLevels() {
+        EnumMap<Difficulty, Integer> steps = new EnumMap<>(Difficulty.class);
+        steps.put(Difficulty.EASY, 1);
+        steps.put(Difficulty.MEDIUM, 2);
+        steps.put(Difficulty.HARD, 3);
+        QuestionService service = service(bank(10));
+        int id = 100;
+        for (Difficulty level : Difficulty.values()) {
+            for (int correctIndex = 0; correctIndex < 4; correctIndex++) {
+                Question question = question(id++, level, correctIndex);
+                QuestionAnswerResult correct = service.checkAnswer(question, correctIndex);
+                assertTrue(correct.isCorrect(), level + " / answer " + correctIndex);
+                assertEquals(steps.get(level), correct.getMovementDelta());
+                for (int wrongIndex = 0; wrongIndex < 4; wrongIndex++) {
+                    if (wrongIndex == correctIndex) continue;
+                    QuestionAnswerResult incorrect = service.checkAnswer(question, wrongIndex);
+                    assertFalse(incorrect.isCorrect(), level + " / answer " + wrongIndex);
+                    assertEquals(-steps.get(level), incorrect.getMovementDelta());
+                }
+            }
+        }
+    }
+
+    @Test
+    void questionSelectionNeverReturnsAnotherDifficultyOrChangesTheQuestion() {
+        List<Question> data = bank(10);
+        QuestionService service = service(data);
+        for (Difficulty level : Difficulty.values()) {
+            for (int attempt = 0; attempt < 100; attempt++) {
+                Question selected = service.selectQuestion(level).orElseThrow();
+                assertEquals(level, selected.getDifficulty());
+                assertTrue(data.contains(selected));
+            }
+        }
+        assertEquals(30, data.size());
+    }
+
+    @Test
+    void selectionCanReachEveryQuestionAtARequestedLevel() {
+        // The random source is controlled only to make boundary selection deterministic.
+        List<Question> data = List.of(question(1, Difficulty.HARD, 0),
+                question(2, Difficulty.HARD, 1), question(3, Difficulty.HARD, 2));
+        Random lastIndex = new Random() {
+            private static final long serialVersionUID = 1L;
+            @Override public int nextInt(int bound) { return bound - 1; }
+        };
+        assertEquals(3, new QuestionService(repository(data), lastIndex)
+                .selectQuestion(Difficulty.HARD).orElseThrow().getId());
+    }
+
+    @Test
+    void missingLevelReturnsEmptyAndNeverFallsBackToAnotherLevel() {
+        QuestionService service = service(List.of(question(1, Difficulty.EASY, 0)));
+        assertTrue(service.selectQuestion(Difficulty.MEDIUM).isEmpty());
+        assertTrue(service.selectQuestion(Difficulty.HARD).isEmpty());
+        assertTrue(service.selectQuestion(Difficulty.EASY).isPresent());
+    }
+
+    @Test
+    void rejectsInvalidAnswerIndexesInsteadOfTreatingThemAsWrongAnswers() {
+        QuestionService service = service(bank(10));
+        Question question = question(1, Difficulty.MEDIUM, 2);
+        for (int index : new int[]{-1, 4, Integer.MIN_VALUE, Integer.MAX_VALUE}) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> service.checkAnswer(question, index));
+        }
+    }
+
+    @Test
+    void validatesDependenciesAndInvalidArguments() {
+        assertThrows(RuntimeException.class, () -> new QuestionService(null, new Random()));
+        assertThrows(RuntimeException.class, () -> new QuestionService(repository(bank(10)), null));
+        QuestionService service = service(bank(10));
+        assertThrows(RuntimeException.class, () -> service.selectQuestion(null));
+        assertThrows(RuntimeException.class, () -> service.checkAnswer(null, 0));
+        assertThrows(RuntimeException.class, () -> service.calculateMovementDelta(null, true));
+        assertThrows(RuntimeException.class, () -> service.validateRepositoryForGame((Difficulty) null));
+        assertThrows(RuntimeException.class, () -> service.validateRepositoryForGame((Board) null));
+    }
+
+    @Test
+    void easyModeDoesNotRequireQuestionFileWhenNoQuestionSquaresExist() {
+        QuestionRepository missingFile = new QuestionRepository() {
+            @Override public List<Question> loadAll() {
+                throw new StorageException("Question bank unavailable");
+            }
+            @Override public void saveAll(List<Question> questions) { throw new UnsupportedOperationException(); }
+        };
+        QuestionService service = new QuestionService(missingFile, new Random());
+        assertDoesNotThrow(() -> service.validateRepositoryForGame(Difficulty.EASY));
+        assertDoesNotThrow(() -> service.validateRepositoryForGame(
+                new BoardGenerator(new Random(1)).createBoard(Difficulty.EASY)));
+    }
+
+    @Test
+    void mediumAndHardRequireMinimumThirtyQuestionsAndAllRequiredLevels() {
+        for (Difficulty gameLevel : List.of(Difficulty.MEDIUM, Difficulty.HARD)) {
+            assertThrows(StorageException.class,
+                    () -> service(bank(9)).validateRepositoryForGame(gameLevel),
+                    "29 or fewer questions must not pass");
+            assertDoesNotThrow(() -> service(bank(10)).validateRepositoryForGame(gameLevel));
+            List<Question> thirtyWithoutHard = new ArrayList<>();
+            for (int i = 0; i < 15; i++) {
+                thirtyWithoutHard.add(question(i + 1, Difficulty.EASY, 0));
+                thirtyWithoutHard.add(question(i + 16, Difficulty.MEDIUM, 1));
+            }
+            assertThrows(StorageException.class,
+                    () -> service(thirtyWithoutHard).validateRepositoryForGame(gameLevel),
+                    "A large bank cannot compensate for an absent required level");
+        }
+    }
+
+    @Test
+    void aGameWithThirtyQuestionsIsAcceptedAtTheExactBoundary() {
+        assertDoesNotThrow(() -> service(bank(10)).validateRepositoryForGame(Difficulty.MEDIUM));
+        assertDoesNotThrow(() -> service(bank(10)).validateRepositoryForGame(Difficulty.HARD));
+    }
+
+    @Test
+    void generatedBoardValidationUsesItsActualQuestionSquares() {
+        List<Question> complete = bank(10);
+        for (Difficulty gameLevel : Difficulty.values()) {
+            Board board = new BoardGenerator(new Random(11)).createBoard(gameLevel);
+            assertDoesNotThrow(() -> service(complete).validateRepositoryForGame(board));
+        }
+    }
+
+    @Test
+    void storageFailureIsNotSilentlyConvertedIntoMissingQuestion() {
+        QuestionRepository broken = new QuestionRepository() {
+            @Override public List<Question> loadAll() { throw new StorageException("Unreadable bank"); }
+            @Override public void saveAll(List<Question> questions) { throw new UnsupportedOperationException(); }
+        };
+        QuestionService service = new QuestionService(broken, new Random());
+        assertThrows(StorageException.class, () -> service.selectQuestion(Difficulty.HARD));
+        assertThrows(StorageException.class, () -> service.validateRepositoryForGame(Difficulty.HARD));
+    }
+}
