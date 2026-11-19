@@ -1,31 +1,71 @@
 package Controller;
 
+import java.awt.BorderLayout;
 import java.awt.CardLayout;
-import java.awt.event.WindowAdapter;
-import java.awt.event.WindowEvent;
-
-import javax.swing.JFrame;
-import javax.swing.JScrollPane;
+import java.awt.Color;
 import java.awt.Dimension;
+import java.awt.Font;
 import java.awt.GraphicsEnvironment;
 import java.awt.Rectangle;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Random;
+import java.util.function.IntConsumer;
+
+import javax.swing.BorderFactory;
+import javax.swing.JButton;
+import javax.swing.JDialog;
+import javax.swing.JFrame;
+import javax.swing.JLabel;
 import javax.swing.JPanel;
+import javax.swing.JScrollPane;
+import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
+
+import Model.BlockService;
 import Model.BoardGenerator;
+import Model.CaptureService;
+import Model.DefaultQuestionRepository;
 import Model.Dice;
-import Model.MockMoveAvailability;
+import Model.Game;
+import Model.LandingResolver;
+import Model.MovementService;
+import Model.PendingEvent;
+import Model.PendingEventType;
+import Model.Player;
+import Model.QuestionService;
+import Model.RouteResolver;
+import Model.SurpriseService;
+import Model.Token;
 import View.GameSetupView;
 import View.GameView;
+import View.QuestionView;
 import View.StartView;
 
 /**
- * Creates the application components and connects the screen navigation.
+ * Entry point and composition root of the TIGGER application.
+ *
+ * <p>Preserves the Iteration 1 screen navigation and window behavior.
+ * Iteration 2 wires the real movement, capture, block, question and
+ * landing-event services without placing game rules in a Swing view.</p>
+ *
+ * <p>All view creation and interaction runs on the Swing EDT.</p>
  */
 public final class Main {
 
     private static final String START_SCREEN = "start";
     private static final String SETUP_SCREEN = "setup";
     private static final String GAME_SCREEN = "game";
+
+    // Identical to the colors used by the existing GameView/QuestionView.
+    private static final Color BACKGROUND = new Color(22, 28, 46);
+    private static final Color CARD = new Color(35, 44, 65);
+    private static final Color TEXT = new Color(250, 245, 232);
+    private static final Color GOLD = new Color(238, 185, 94);
+    private static final Color BORDER = new Color(139, 111, 66);
+    private static final Color BUTTON_TEXT = new Color(55, 32, 17);
 
     private Main() {
     }
@@ -35,100 +75,22 @@ public final class Main {
     }
 
     private static void createAndShowApplication() {
+        // One shared movement service is injected into Game and GameController.
         Dice dice = new Dice();
         BoardGenerator boardGenerator = new BoardGenerator();
+        BlockService blockService = new BlockService();
+        CaptureService captureService = new CaptureService();
+        RouteResolver routeResolver = new RouteResolver();
+        MovementService movementService = new MovementService(
+                routeResolver, blockService, captureService);
 
-        // Iteration 1 uses simulated move availability.
+        QuestionService questionService = new QuestionService(
+                DefaultQuestionRepository.getInstance(), new Random());
+        SurpriseService surpriseService = new SurpriseService(
+                new Random(), movementService);
+        LandingResolver landingResolver = new LandingResolver(
+                movementService, questionService, surpriseService);
+
         GameController gameController = new GameController(
-                dice,
-                boardGenerator,
-                new MockMoveAvailability(true));
-
-        StartView startView = new StartView();
-        GameSetupView setupView = new GameSetupView();
-        GameView gameView = new GameView();
-
-        GameSetupController setupController =
-                new GameSetupController(
-                        setupView,
-                        gameController);
-
-        CardLayout cardLayout = new CardLayout();
-        JPanel screens = new JPanel(cardLayout);
-
-        screens.add(startView, START_SCREEN);
-        screens.add(setupView, SETUP_SCREEN);
-        screens.add(gameView, GAME_SCREEN);
-
-        gameController.setGameView(gameView);
-
-        startView.setNewGameAction(() -> {
-            setupView.clearValidationError();
-            cardLayout.show(screens, SETUP_SCREEN);
-        });
-        // Called only after the game has been initialized successfully.
-        setupController.setOnGameStarted(() ->
-                cardLayout.show(screens, GAME_SCREEN));
-
-        JFrame frame = new JFrame("TIGGER - Ludo Game");
-
-        frame.setDefaultCloseOperation(
-                JFrame.DISPOSE_ON_CLOSE);
-
-     // Allow the application to remain usable on smaller screens.
-     // Scrolling affects presentation only and does not change game logic.
-     JScrollPane screenScrollPane = new JScrollPane(screens);
-
-     screenScrollPane.setBorder(null);
-
-     screenScrollPane.setHorizontalScrollBarPolicy(
-             JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);
-
-     screenScrollPane.setVerticalScrollBarPolicy(
-             JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED);
-
-     screenScrollPane.getVerticalScrollBar()
-             .setUnitIncrement(20);
-
-     screenScrollPane.getHorizontalScrollBar()
-             .setUnitIncrement(20);
-
-     frame.setContentPane(screenScrollPane);
-
-        frame.addWindowListener(new WindowAdapter() {
-            @Override
-            public void windowClosing(WindowEvent event) {
-                gameController.setGameView(null);
-            }
-        });
-
-     // Calculate the window's preferred size.
-        frame.pack();
-
-        // Get the usable screen area, excluding the taskbar.
-        Rectangle screenBounds = GraphicsEnvironment
-                .getLocalGraphicsEnvironment()
-                .getMaximumWindowBounds();
-
-        Dimension preferredSize = frame.getSize();
-
-        // Never open the window larger than the usable screen.
-        int windowWidth = Math.min(
-                preferredSize.width,
-                screenBounds.width);
-
-        int windowHeight = Math.min(
-                preferredSize.height,
-                screenBounds.height);
-
-        frame.setSize(windowWidth, windowHeight);
-
-        // Center the window on the available screen.
-        frame.setLocation(
-                screenBounds.x + (screenBounds.width - windowWidth) / 2,
-                screenBounds.y + (screenBounds.height - windowHeight) / 2);
-
-        cardLayout.show(screens, START_SCREEN);
-        frame.setVisible(true);
-    }
-}
+                dice, boardGenerator, movementService);
+        gameController.configureIteration2(
