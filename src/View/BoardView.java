@@ -1,6 +1,8 @@
 package View;
 
 import Model.Board;
+import Model.Game;
+import Model.GameStateListener;
 import Model.BoardPath;
 import Model.BoardPosition;
 import Model.Difficulty;
@@ -51,7 +53,27 @@ import java.util.function.IntConsumer;
  * This class never moves tokens or evaluates game rules.
  * Construct and access this component on the Swing EDT.
  */
-public class BoardView extends JPanel {
+public class BoardView extends JPanel implements GameStateListener {
+
+    private Integer selectedTokenId;
+
+    @Override
+    public void onGameStateChanged(Game game) {
+        java.util.Objects.requireNonNull(game, "game is required");
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> onGameStateChanged(game));
+            return;
+        }
+        board = game.getBoard();
+        tokens = game.getPlayers().stream().flatMap(p -> p.getTokens().stream()).toList();
+        if (currentPlayer != game.getCurrentPlayer()
+                || game.getTurnManager().getPhase() == Model.TurnPhase.WAITING_FOR_ROLL) {
+            selectedTokenId = null;
+        }
+        setCurrentPlayer(game.getCurrentPlayer());
+        tokenHitAreas.clear();
+        refreshBoard();
+    }
 
     private static final Color BACKGROUND = new Color(22, 28, 46);
     private static final Color GOLD = new Color(238, 185, 94);
@@ -549,22 +571,54 @@ public class BoardView extends JPanel {
         return shortened + suffix;
     }
 
+    private BoardPosition displayedPosition(Token token) {
+        if (token.isFinished() && board != null) {
+            BoardPath home = board.getHomePath(token.getOwner().getColor());
+            return home.getSquare(home.size() - 1).getPosition();
+        }
+        return token.getPosition();
+    }
+
     private void drawTokens(Graphics2D graphics) {
         tokenHitAreas.clear();
 
         Map<PlayerColor, Integer> castleSlots =
                 new EnumMap<>(PlayerColor.class);
 
-        double diameter = cellSize() * 0.76;
+        Map<BoardPosition, List<Token>> occupants = new HashMap<>();
+        for (Token token : tokens) {
+            if (token != null && displayedPosition(token) != null) {
+                occupants.computeIfAbsent(displayedPosition(token), key -> new ArrayList<>()).add(token);
+            }
+        }
+        // Render the block as a presentation of the token count, without changing rules.
+        for (Map.Entry<BoardPosition, List<Token>> entry : occupants.entrySet()) {
+            Map<PlayerColor, Integer> counts = new EnumMap<>(PlayerColor.class);
+            for (Token token : entry.getValue()) {
+                if (!token.isFinished()) {
+                    counts.merge(token.getOwner().getColor(), 1, Integer::sum);
+                }
+            }
+            if (counts.values().stream().anyMatch(count -> count >= 2)) {
+                Point2D center = getSquareCenter(entry.getKey());
+                if (center != null) {
+                    double size = cellSize() * 0.94;
+                    graphics.setColor(GOLD);
+                    graphics.setStroke(new BasicStroke(3f));
+                    graphics.draw(new Rectangle2D.Double(center.getX() - size / 2,
+                            center.getY() - size / 2, size, size));
+                }
+            }
+        }
 
         for (Token token : tokens) {
             if (token == null
-                    || token.getOwner() == null
-                    || token.isFinished()) {
+                    || token.getOwner() == null) {
                 continue;
             }
 
             PlayerColor color = token.getOwner().getColor();
+            double diameter = cellSize() * 0.76;
             Point2D point;
 
             if (token.isInCastle()) {
@@ -581,7 +635,18 @@ public class BoardView extends JPanel {
                                 + ((slot / 2) % 2 == 0
                                 ? -offset : offset));
             } else {
-                point = getSquareCenter(token.getPosition());
+                point = getSquareCenter(displayedPosition(token));
+                List<Token> group = occupants.get(displayedPosition(token));
+                if (point != null && group != null && group.size() > 1) {
+                    int slot = group.indexOf(token);
+                    int columns = (int) Math.ceil(Math.sqrt(group.size()));
+                    int rows = (group.size() + columns - 1) / columns;
+                    double spacing = cellSize() * 0.88 / columns;
+                    diameter = spacing * 0.88;
+                    point = new Point2D.Double(
+                            point.getX() + (slot % columns - (columns - 1) / 2.0) * spacing,
+                            point.getY() + (slot / columns - (rows - 1) / 2.0) * spacing);
+                }
             }
 
             if (point == null) {
@@ -616,10 +681,17 @@ public class BoardView extends JPanel {
             graphics.setStroke(new BasicStroke(2f));
             graphics.draw(circle);
 
+            if (selectedTokenId != null && selectedTokenId == token.getId()) {
+                graphics.setColor(GOLD);
+                graphics.setStroke(new BasicStroke(3f));
+                graphics.draw(circle);
+            }
             drawTokenNumber(graphics, token, point, color);
 
             // Controller callbacks always receive the real model ID.
-            tokenHitAreas.put(token.getId(), circle);
+            if (!token.isFinished()) {
+                tokenHitAreas.put(token.getId(), circle);
+            }
         }
     }
 
@@ -907,6 +979,8 @@ public class BoardView extends JPanel {
                 : tokenHitAreas.entrySet()) {
 
             if (entry.getValue().contains(point)) {
+                selectedTokenId = entry.getKey();
+                repaint();
                 tokenSelectionHandler.accept(entry.getKey());
                 return;
             }

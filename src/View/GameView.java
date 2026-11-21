@@ -1,6 +1,9 @@
 package View;
 
 import Model.Board;
+import Model.Game;
+import Model.GameStateListener;
+import Model.TurnPhase;
 import Model.DiceRollResult;
 import Model.Difficulty;
 import Model.Player;
@@ -37,7 +40,7 @@ import java.util.function.IntConsumer;
 import java.util.function.LongSupplier;
 
 /**
- * Presents the Iteration 1 game screen.
+ * Presents the game screen and observes Iteration 2 state changes.
  *
  * Responsibilities:
  * - Display board, player identity, dice results and elapsed time.
@@ -47,7 +50,39 @@ import java.util.function.LongSupplier;
  * Game rules and random roll generation remain in the model.
  * Construct and access this component on the Swing EDT.
  */
-public class GameView extends JPanel {
+public class GameView extends JPanel implements GameStateListener {
+
+    private Game observedGame;
+    private TurnPhase displayedPhase;
+
+    /** Exposes the distinct board listener for registration by the composition root. */
+    public BoardView getBoardView() {
+        return boardView;
+    }
+
+    @Override
+    public void onGameStateChanged(Game game) {
+        java.util.Objects.requireNonNull(game, "game is required");
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> onGameStateChanged(game));
+            return;
+        }
+        boolean newGame = observedGame != game;
+        observedGame = game;
+        displayedPhase = game.getTurnManager().getPhase();
+        displayedDifficulty = game.getDifficulty();
+        difficultyLabel.setText("Difficulty: " + displayedDifficulty.name());
+        // BoardView is registered separately and receives its own board update.
+        updatePlayerLabels(game.getCurrentPlayer());
+        updateElapsedTime(game.getElapsedSeconds());
+        if (newGame || (game.getCurrentRoll() != null && game.getCurrentRoll() != displayedRoll)) {
+            showDiceResult(game.getCurrentRoll());
+        }
+        setRollEnabled(game.getTurnManager().canRoll());
+        setTokenSelectionEnabled(displayedPhase == TurnPhase.WAITING_FOR_SELECTION);
+        refreshGame();
+    }
+
 
     private static final Color BACKGROUND = new Color(22, 28, 46);
     private static final Color CARD = new Color(35, 44, 65);
@@ -197,8 +232,7 @@ public class GameView extends JPanel {
         statusCard.add(messages, BorderLayout.CENTER);
 
         JLabel simulationLabel = createLabel(
-                "Iteration 1: token selection is simulated; "
-                        + "tokens do not move.",
+                "Gold outline: selected token / double block.",
                 11, Font.PLAIN, MUTED);
 
         JPanel actions = transparentPanel(new BorderLayout(0, 8));
@@ -323,6 +357,11 @@ public class GameView extends JPanel {
             return;
         }
 
+        updatePlayerLabels(player);
+        boardView.setCurrentPlayer(player);
+    }
+
+    private void updatePlayerLabels(Player player) {
         Color accent = player == null
                 ? GOLD : playerAccent(player.getColor());
 
@@ -342,7 +381,6 @@ public class GameView extends JPanel {
                 BorderFactory.createMatteBorder(0, 5, 0, 0, accent),
                 BorderFactory.createEmptyBorder(10, 12, 10, 12)));
 
-        boardView.setCurrentPlayer(player);
     }
 
     /**
@@ -365,7 +403,8 @@ public class GameView extends JPanel {
                 ? displayedDifficulty : displayedRoll.getDifficulty();
 
         specialDieLabel.setVisible(
-                difficulty != null && difficulty != Difficulty.EASY);
+                difficulty != null && (difficulty != Difficulty.EASY
+                        || displayedRoll != null && displayedRoll.isSpecialRoll()));
 
         if (displayedRoll == null) {
             regularDieLabel.setText("Regular die: -");
@@ -380,7 +419,7 @@ public class GameView extends JPanel {
             Integer multiplier = displayedRoll.getMultiplierValue();
 
             specialDieLabel.setText(
-                    specialDieName(difficulty) + ": "
+                    (displayedRoll.isSpecialRoll() ? "UltraBoost" : specialDieName(difficulty)) + ": "
                             + (multiplier == null ? "-" : multiplier));
 
             stepsLabel.setText(
@@ -498,6 +537,10 @@ public class GameView extends JPanel {
                     "Next action: select one of your tokens.");
         } else if (canRoll) {
             instructionLabel.setText("Next action: roll the dice.");
+        } else if (displayedPhase == TurnPhase.WAITING_FOR_EVENT) {
+            instructionLabel.setText("Waiting for a question or surprise action.");
+        } else if (displayedPhase == TurnPhase.RESOLVING) {
+            instructionLabel.setText("Resolving movement and landing effects...");
         } else {
             instructionLabel.setText(
                     "No player action is currently available.");
