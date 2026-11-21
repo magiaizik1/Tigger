@@ -1,8 +1,6 @@
 package Model;
 
-import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Objects;
@@ -10,368 +8,209 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * Coordinates one game's landing-event chains.
+ * Coordinates question and surprise events for a single game.
  *
- * MovementService owns movement and capture rules.
- * TurnManager owns turn eligibility and advancement.
+ * MovementService executes movement and captures.
+ * SurpriseService draws and applies surprise effects.
+ * TurnManager controls turn progression and roll eligibility.
  *
- * Calls must be serialized by the controller.
- * UI callbacks should use the expected-event overloads.
+ * Normal movement must be executed and registered with TurnManager
+ * before calling resolveMovement().
+ *
+ * Input callbacks must retain the PendingEvent originally displayed.
+ * Continuation callbacks must retain their original LandingResolution.
+ * These identities allow stale and duplicate callbacks to be rejected.
+ *
+ * This class is confined to the game thread, normally the Swing EDT.
+ * It does not access Swing components directly.
  */
 public final class LandingResolver {
 
     private final MovementService movementService;
     private final QuestionService questionService;
     private final SurpriseService surpriseService;
-    private final RouteResolver routeResolver;
-    private final BlockService blockService;
 
-    private PendingEvent pendingEvent;
-    private Game activeGame;
-    private Player actingPlayer;
-
-    private Token continuation;
-    private LandingResolution lastContinuation;
-    private LandingResolution latestResolution;
-
-    private Token initialToken;
-    private BoardPosition initialPosition;
-    private TokenState initialState;
-
-    private boolean chainActive;
-    private boolean hadEvent;
-
-    private final Set<ChainState> deterministicStates =
-            new HashSet<>();
-
-    private final Set<MoveResult> dispatchedMovements =
+    /*
+     * Results are tracked by object identity, not value equality.
+     * Two distinct moves may legitimately have identical contents.
+     */
+    private final Set<MoveResult> acceptedMovements =
             Collections.newSetFromMap(new IdentityHashMap<>());
 
-    private record TokenSnapshot(
-            int id,
-            PlayerColor owner,
-            TokenState state,
-            BoardPosition position) {
-    }
+    private Game boundGame;
+    private Player actingPlayer;
 
-    private record ChainState(
-            List<TokenSnapshot> tokens,
-            PlayerColor actingColor,
-            int sourceId,
-            String nextAction,
-            TurnPhase turnPhase,
-            int consecutiveSixes,
-            boolean extraRoll,
-            Integer regularRoll,
-            Integer multiplierRoll,
-            boolean specialRoll) {
-    }
+    private PendingEvent pendingEvent;
+    private LandingResolution currentResolution;
+
+    private Token nextLandingToken;
+    private TokenLocation nextLandingLocation;
+
+    private boolean chainActive;
+    private boolean eventEncountered;
+    private boolean specialMovementChain;
 
     public LandingResolver(
             MovementService movementService,
             QuestionService questionService,
             SurpriseService surpriseService) {
 
-        this(
+        this.movementService = Objects.requireNonNull(
                 movementService,
+                "Movement service is required.");
+
+        this.questionService = Objects.requireNonNull(
                 questionService,
+                "Question service is required.");
+
+        this.surpriseService = Objects.requireNonNull(
                 surpriseService,
-                new RouteResolver(),
-                new BlockService());
-    }
-
-    public LandingResolver(
-            MovementService movementService,
-            QuestionService questionService,
-            SurpriseService surpriseService,
-            RouteResolver routeResolver,
-            BlockService blockService) {
-
-        this.movementService =
-                Objects.requireNonNull(movementService);
-
-        this.questionService =
-                Objects.requireNonNull(questionService);
-
-        this.surpriseService =
-                Objects.requireNonNull(surpriseService);
-
-        this.routeResolver =
-                Objects.requireNonNull(routeResolver);
-
-        this.blockService =
-                Objects.requireNonNull(blockService);
-    }
-
-    public boolean hasPendingEvent() {
-        return pendingEvent != null;
-    }
-
-    public PendingEvent getPendingEvent() {
-        return pendingEvent;
-    }
-
-    public boolean hasActiveChain() {
-        return chainActive;
-    }
-
-    public boolean isCurrentResolution(
-            Game game,
-            LandingResolution resolution) {
-
-        return game != null
-                && activeGame == game
-                && resolution != null
-                && latestResolution == resolution;
+                "Surprise service is required.");
     }
 
     /**
-     * Called after a new normal movement and its captures
-     * have completed.
-     */
-    public LandingResolution resolveLanding(
-            Game game,
-            Token token) {
-
-        SurpriseService.requireGameToken(game, token);
-
-        if (chainActive) {
-            throw new IllegalStateException(
-                    "A landing chain is already active.");
-        }
-
-        if (activeGame != null && activeGame != game) {
-            throw new IllegalStateException(
-                    "Reset the resolver before using another game.");
-        }
-
-        if (initialToken == token
-                && initialState == token.getState()
-                && Objects.equals(
-                        initialPosition,
-                        token.getPosition())) {
-
-            throw new IllegalStateException(
-                    "This landing was already processed. "
-                    + "Register a new movement first.");
-        }
-
-        activeGame = game;
-        actingPlayer = game.getCurrentPlayer();
-
-        initialToken = token;
-        initialState = token.getState();
-        initialPosition = token.getPosition();
-
-        chainActive = true;
-        hadEvent = false;
-        deterministicStates.clear();
-
-        return inspectLanding(game, token, List.of(), null);
-    }
-
-    /**
-     * Preferred entry point for a completed normal movement.
-     * Rejects redispatch of the same MoveResult.
+     * Resolves the landing of a completed normal move.
+     *
+     * The controller must first execute the move and call
+     * TurnManager.registerCompletedMovement().
+     *
+     * The supplied move is not executed again or included in the returned
+     * effect-movement list.
      */
     public LandingResolution resolveMovement(
             Game game,
             MoveResult result) {
 
+        requireIdle(game);
+
         Objects.requireNonNull(
                 result,
-                "Movement result is required.");
+                "Completed movement is required.");
 
-        if (chainActive) {
-            throw new IllegalStateException(
-                    "Finish the previous landing chain first.");
-        }
+        Token token = resultToken(game, result);
+        TurnManager turns = game.getTurnManager();
 
-        if (dispatchedMovements.contains(result)) {
-            throw new IllegalStateException(
-                    "This movement result was already dispatched.");
-        }
-
-        if (activeGame != null && activeGame != game) {
-            throw new IllegalStateException(
-                    "Reset before using another game.");
-        }
-
-        Token token = result.getMove().getToken();
-
-        SurpriseService.requireGameToken(game, token);
-
-        if (result.getResultingState() != token.getState()
-                || !Objects.equals(
-                        result.getResultingPosition(),
-                        token.getPosition())) {
+        if (turns.getPhase() != TurnPhase.RESOLVING
+                || turns.isSpecialTurnActive()
+                || game.getCurrentRoll() != null
+                || !game.getCurrentPlayer().ownsToken(token)) {
 
             throw new IllegalStateException(
-                    "Movement result no longer matches the token.");
+                    "Register a completed normal move "
+                            + "before resolving its landing.");
         }
 
-        initialToken = null;
+        requireResultMatchesToken(result, token);
 
-        LandingResolution resolution =
-                resolveLanding(game, token);
+        if (acceptedMovements.contains(result)) {
+            throw new IllegalStateException(
+                    "This movement was already processed.");
+        }
 
-        dispatchedMovements.add(result);
+        startChain(game, false);
+        acceptedMovements.add(result);
 
-        return resolution;
+        return processLanding(game, token);
     }
 
     /**
-     * Processes one queued landing without recursive calls.
+     * Processes the next landing after an effect movement.
+     *
+     * The caller can display answer feedback and movement results before
+     * invoking this method. The exact resolution is required so an old
+     * callback cannot continue a newer chain.
      */
     public LandingResolution continueChain(
             Game game,
-            LandingResolution expected) {
+            LandingResolution expectedResolution) {
 
-        requireGame(game);
+        requireActiveGame(game);
 
-        if (expected == null
-                || expected != lastContinuation
-                || continuation == null
+        if (expectedResolution == null
+                || expectedResolution != currentResolution
+                || expectedResolution.getStatus()
+                        != LandingStatus.CONTINUE_CHAIN
+                || nextLandingToken == null
                 || pendingEvent != null) {
 
             throw new IllegalStateException(
-                    "Stale or already consumed chain continuation.");
+                    "Stale or duplicate continuation.");
         }
 
-        Token token = continuation;
+        Token token = nextLandingToken;
 
-        continuation = null;
-        lastContinuation = null;
+        if (!nextLandingLocation.equals(TokenLocation.of(token))) {
+            throw new IllegalStateException(
+                    "The landing token changed before continuation.");
+        }
 
-        return inspectLanding(game, token, List.of(), null);
+        // Consume the continuation before processing another landing.
+        currentResolution = null;
+        nextLandingToken = null;
+        nextLandingLocation = null;
+
+        return processLanding(game, token);
     }
 
+    /**
+     * Evaluates one answer and applies its movement effect.
+     *
+     * Invalid input or rejected movement leaves the event waiting.
+     * MovementService must preserve game state when rejecting a move.
+     */
     public LandingResolution submitAnswer(
             Game game,
-            int answerIndex) {
-
-        return submitAnswer(game, pendingEvent, answerIndex);
-    }
-
-    public LandingResolution submitAnswer(
-            Game game,
-            PendingEvent expected,
+            PendingEvent expectedEvent,
             int answerIndex) {
 
         PendingEvent event = requireEvent(
                 game,
-                expected,
+                expectedEvent,
                 PendingEventType.QUESTION);
 
-        QuestionAnswerResult answer =
-                questionService.checkAnswer(
-                        event.getQuestion(),
-                        answerIndex);
+        QuestionAnswerResult answer = questionService.checkAnswer(
+                event.getQuestion(),
+                answerIndex);
 
         Token token = event.getSourceToken();
+        TokenLocation before = TokenLocation.of(token);
 
-        BoardPosition before = token.getPosition();
-        TokenState beforeState = token.getState();
+        MoveResult moved = movementService.executeEffectMove(
+                game,
+                token,
+                answer.getMovementDelta());
 
-        MoveResult movement =
-                movementService.executeEffectMove(
-                        game,
-                        token,
-                        answer.getMovementDelta());
+        validateEffectResult(game, moved, token);
 
-        complete(event);
-        deterministicStates.clear();
+        // Complete only after the effect has executed successfully.
+        completeEvent(event);
 
         return afterMovement(
+                game,
                 token,
                 before,
-                beforeState,
-                movement,
-                answer);
+                moved,
+                answer,
+                List.of());
     }
 
-    public List<Player> getEligibleOpponents(Game game) {
-        return game.getPlayers().stream()
-                .filter(player ->
-                        !getEligibleOpponentTokens(
-                                game,
-                                player).isEmpty())
-                .toList();
-    }
-
-    public List<Token> getEligibleOpponentTokens(
-            Game game,
-            Player opponent) {
-
-        Objects.requireNonNull(game, "Game is required.");
-
-        Player actor = chainActive && activeGame == game
-                ? actingPlayer
-                : game.getCurrentPlayer();
-
-        if (opponent == null
-                || opponent == actor
-                || !game.getPlayers().contains(opponent)) {
-
-            return List.of();
-        }
-
-        List<Token> eligible = new ArrayList<>();
-
-        for (Token token : opponent.getTokens()) {
-            if (token.isInCastle() || token.isFinished()) {
-                continue;
-            }
-
-            MovePath path = routeResolver.resolveBackward(
-                    game.getBoard(),
-                    token,
-                    1);
-
-            BoardPosition destination =
-                    path.getDestinationPosition();
-
-            if (destination != null
-                    && !destination.equals(token.getPosition())
-                    && !blockService.blocksOpponent(
-                            game,
-                            opponent,
-                            destination)) {
-
-                eligible.add(token);
-            }
-        }
-
-        return List.copyOf(eligible);
-    }
-
+    /**
+     * Accepts the opponent selection for MOVE_OPPONENT_BACK.
+     */
     public LandingResolution submitOpponentChoice(
             Game game,
-            Player opponent) {
-
-        return submitOpponentChoice(
-                game,
-                pendingEvent,
-                opponent);
-    }
-
-    public LandingResolution submitOpponentChoice(
-            Game game,
-            PendingEvent expected,
+            PendingEvent expectedEvent,
             Player opponent) {
 
         PendingEvent event = requireEvent(
                 game,
-                expected,
+                expectedEvent,
                 PendingEventType.OPPONENT_SELECTION);
 
         if (!getEligibleOpponents(game).contains(opponent)) {
             throw new IllegalArgumentException(
-                    "Select an opponent with a movable token.");
+                    "Choose an opponent with a movable token.");
         }
-
-        event.selectOpponent(opponent);
-        complete(event);
 
         PendingEvent next = new PendingEvent(
                 PendingEventType.OPPONENT_ROLL,
@@ -381,31 +220,36 @@ public final class LandingResolver {
                 opponent,
                 null);
 
-        return waitFor(next, List.of(), null, List.of());
-    }
+        event.selectOpponent(opponent);
+        completeEvent(event);
 
-    public LandingResolution submitOpponentRoll(
-            Game game,
-            int regularRoll) {
-
-        return submitOpponentRoll(
+        return waitFor(
                 game,
-                pendingEvent,
-                regularRoll);
+                next,
+                List.of(
+                        "Roll the regular die for the selected opponent."));
     }
 
+    /**
+     * Records the regular die value used by the opponent-movement effect.
+     *
+     * This roll must not be passed to TurnManager.registerRoll():
+     * it does not affect the active player's consecutive-six counter.
+     */
     public LandingResolution submitOpponentRoll(
             Game game,
-            PendingEvent expected,
+            PendingEvent expectedEvent,
             int regularRoll) {
 
         PendingEvent event = requireEvent(
                 game,
-                expected,
+                expectedEvent,
                 PendingEventType.OPPONENT_ROLL);
 
-        event.setOpponentRoll(regularRoll);
-        complete(event);
+        if (regularRoll < 1 || regularRoll > 6) {
+            throw new IllegalArgumentException(
+                    "Regular roll must be between 1 and 6.");
+        }
 
         PendingEvent next = new PendingEvent(
                 PendingEventType.OPPONENT_TOKEN_SELECTION,
@@ -415,366 +259,610 @@ public final class LandingResolver {
                 event.getSelectedOpponent(),
                 regularRoll);
 
-        return waitFor(next, List.of(), null, List.of());
-    }
+        event.setOpponentRoll(regularRoll);
+        completeEvent(event);
 
-    public LandingResolution submitOpponentTokenChoice(
-            Game game,
-            Token token) {
-
-        return submitOpponentTokenChoice(
+        return waitFor(
                 game,
-                pendingEvent,
-                token);
-    }
-
-    public LandingResolution submitOpponentTokenChoice(
-            Game game,
-            PendingEvent expected,
-            Token token) {
-
-        PendingEvent event = requireEvent(
-                game,
-                expected,
-                PendingEventType.OPPONENT_TOKEN_SELECTION);
-
-        if (!getEligibleOpponentTokens(
-                game,
-                event.getSelectedOpponent()).contains(token)) {
-
-            throw new IllegalArgumentException(
-                    "Select a movable token of the selected opponent.");
-        }
-
-        BoardPosition before = token.getPosition();
-        TokenState beforeState = token.getState();
-
-        SurpriseResult result =
-                surpriseService.resolveOpponentMove(
-                        game,
-                        token,
-                        event.getOpponentRoll());
-
-        complete(event);
-        deterministicStates.clear();
-
-        return afterMovement(
-                token,
-                before,
-                beforeState,
-                result.getMovementResult(),
-                null);
+                next,
+                List.of(
+                        "Choose a token of the selected opponent."));
     }
 
     /**
-     * The main controller registers a special roll
-     * with TurnManager before this method is called.
+     * Moves the selected opponent token through SurpriseService.
+     *
+     * SurpriseService calculates ceil(regularRoll / 2), and
+     * MovementService applies route, blocking and capture rules.
+     */
+    public LandingResolution submitOpponentTokenChoice(
+            Game game,
+            PendingEvent expectedEvent,
+            Token token) {
+
+        PendingEvent event = requireEvent(
+                game,
+                expectedEvent,
+                PendingEventType.OPPONENT_TOKEN_SELECTION);
+
+        List<Token> candidates = backwardCandidates(
+                game,
+                event.getSelectedOpponent());
+
+        if (!candidates.contains(token)) {
+            throw new IllegalArgumentException(
+                    "Choose an eligible token of that opponent.");
+        }
+
+        TokenLocation before = TokenLocation.of(token);
+
+        SurpriseResult surprise = Objects.requireNonNull(
+                surpriseService.resolveOpponentMove(
+                        game,
+                        token,
+                        event.getOpponentRoll()),
+                "Opponent movement result is required.");
+
+        if (surprise.getType() != SurpriseType.MOVE_OPPONENT_BACK
+                || surprise.requiresInput()) {
+
+            throw new IllegalStateException(
+                    "Invalid resolved opponent surprise result.");
+        }
+
+        MoveResult moved = surprise.getMovementResult();
+
+        validateEffectResult(game, moved, token);
+        completeEvent(event);
+
+        return afterMovement(
+                game,
+                token,
+                before,
+                moved,
+                null,
+                List.of());
+    }
+
+    /**
+     * Opens token selection after a special roll has returned
+     * WAIT_FOR_SELECTION from TurnManager.registerRoll().
+     *
+     * A special roll without a legal move is already completed by
+     * TurnManager. Do not open a resolver event for that case.
+     */
+    public LandingResolution beginSpecialTurnSelection(Game game) {
+
+        requireIdle(game);
+
+        TurnManager turns = game.getTurnManager();
+        DiceRollResult roll = game.getCurrentRoll();
+
+        if (!turns.isSpecialTurnActive()
+                || turns.getPhase() != TurnPhase.WAITING_FOR_SELECTION
+                || roll == null
+                || !roll.isSpecialRoll()) {
+
+            throw new IllegalStateException(
+                    "A selectable special roll is required.");
+        }
+
+        List<Move> legalMoves = movementService.getLegalMoves(
+                game,
+                roll);
+
+        if (legalMoves.isEmpty()) {
+            throw new IllegalStateException(
+                    "The special roll has no legal moves.");
+        }
+
+        /*
+         * PendingEvent requires a source token. This token provides event
+         * context; the player may select any legal active-player move.
+         */
+        Token contextToken = Objects.requireNonNull(
+                legalMoves.get(0)).getToken();
+
+        requireGameToken(game, contextToken);
+
+        PendingEvent event = new PendingEvent(
+                PendingEventType.SPECIAL_TURN,
+                game.getCurrentPlayer(),
+                contextToken,
+                null,
+                null,
+                null);
+
+        startChain(game, true);
+        eventEncountered = true;
+        pendingEvent = event;
+
+        /*
+         * Keep WAITING_FOR_SELECTION so MovementService can validate the
+         * selected move. Question and opponent events use WAITING_FOR_EVENT.
+         */
+        return publish(
+                LandingStatus.WAITING_FOR_INPUT,
+                event,
+                List.of(),
+                null,
+                List.of(
+                        "Choose a token for the special UltraBoost move."));
+    }
+
+    /**
+     * Executes and registers a selected special move exactly once.
+     *
+     * The controller must not execute the move before calling this method.
      */
     public LandingResolution resolveSpecialTurnMove(
             Game game,
-            Move move) {
-
-        return resolveSpecialTurnMove(game, pendingEvent, move);
-    }
-
-    public LandingResolution resolveSpecialTurnMove(
-            Game game,
-            PendingEvent expected,
+            PendingEvent expectedEvent,
             Move move) {
 
         PendingEvent event = requireEvent(
                 game,
-                expected,
+                expectedEvent,
                 PendingEventType.SPECIAL_TURN);
 
-        Objects.requireNonNull(move, "Move is required.");
-
-        if (move.getToken().getOwner() != actingPlayer) {
-            throw new IllegalArgumentException(
-                    "Special move must use the acting player's token.");
-        }
-
-        requireSpecialRoll(game);
+        Objects.requireNonNull(
+                move,
+                "Special move is required.");
 
         Token token = move.getToken();
+        requireGameToken(game, token);
 
-        SurpriseService.requireGameToken(game, token);
+        if (!actingPlayer.ownsToken(token)
+                || !game.getTurnManager().isSpecialTurnActive()
+                || game.getCurrentRoll() == null
+                || !game.getCurrentRoll().isSpecialRoll()) {
 
-        BoardPosition before = token.getPosition();
-        TokenState beforeState = token.getState();
+            throw new IllegalArgumentException(
+                    "This is not an active-player special move.");
+        }
 
-        MoveResult movement =
-                movementService.executeMove(game, move);
+        MoveValidation validation = movementService.validateMove(
+                game,
+                move);
 
-        complete(event);
-        deterministicStates.clear();
+        if (!validation.isValid()) {
+            throw new IllegalArgumentException(
+                    "Illegal special move: "
+                            + validation.getFailureReason());
+        }
+
+        TokenLocation before = TokenLocation.of(token);
+
+        MoveResult moved = movementService.executeMove(
+                game,
+                move);
+
+        validateEffectResult(game, moved, token);
+
+        game.getTurnManager().registerCompletedMovement(
+                game,
+                moved);
+
+        completeEvent(event);
 
         return afterMovement(
+                game,
                 token,
                 before,
-                beforeState,
-                movement,
-                null);
+                moved,
+                null,
+                List.of());
     }
 
-    public LandingResolution completeSpecialTurnWithoutMove(
+    public boolean hasPendingEvent() {
+        return pendingEvent != null;
+    }
+
+    public Optional<PendingEvent> getPendingEvent() {
+        return Optional.ofNullable(pendingEvent);
+    }
+
+    /**
+     * Includes both input-waiting events and queued landing continuations.
+     */
+    public boolean hasActiveChain() {
+        return chainActive;
+    }
+
+    /**
+     * Returns an immutable snapshot of opponents with backward candidates.
+     */
+    public List<Player> getEligibleOpponents(Game game) {
+
+        requireSameGameIfBound(game);
+
+        Player active = game.getCurrentPlayer();
+
+        return game.getPlayers().stream()
+                .filter(player -> player != active)
+                .filter(player ->
+                        !backwardCandidates(game, player).isEmpty())
+                .toList();
+    }
+
+    /**
+     * Returns candidates for the currently displayed token-selection event.
+     */
+    public List<Token> getEligibleOpponentTokens(
             Game game,
-            PendingEvent expected) {
+            PendingEvent expectedEvent) {
 
         PendingEvent event = requireEvent(
                 game,
-                expected,
-                PendingEventType.SPECIAL_TURN);
+                expectedEvent,
+                PendingEventType.OPPONENT_TOKEN_SELECTION);
 
-        requireSpecialRoll(game);
-
-        if (!movementService.getLegalMoves(
+        return backwardCandidates(
                 game,
-                game.getCurrentRoll()).isEmpty()) {
-
-            throw new IllegalStateException(
-                    "A legal special move is available.");
-        }
-
-        complete(event);
-
-        return finish(
-                List.of(),
-                null,
-                List.of("No legal move for the special roll."));
+                event.getSelectedOpponent());
     }
 
-    private static void requireSpecialRoll(Game game) {
-        if (game.getCurrentRoll() == null
-                || !game.getCurrentRoll().isSpecialRoll()) {
+    /**
+     * Discards resolver state when leaving a game.
+     *
+     * This method does not modify tokens or TurnManager. Old callbacks
+     * become invalid because their event and resolution identities are
+     * no longer current.
+     */
+    public void reset() {
 
-            throw new IllegalStateException(
-                    "A registered special UltraBoost roll is required.");
-        }
+        boundGame = null;
+        actingPlayer = null;
+
+        pendingEvent = null;
+        currentResolution = null;
+
+        nextLandingToken = null;
+        nextLandingLocation = null;
+
+        chainActive = false;
+        eventEncountered = false;
+        specialMovementChain = false;
+
+        acceptedMovements.clear();
     }
 
-    private LandingResolution inspectLanding(
+    private LandingResolution processLanding(
             Game game,
-            Token token,
-            List<MoveResult> moves,
-            QuestionAnswerResult answer) {
+            Token token) {
 
-        if (token.getPosition() == null) {
-            return finish(moves, answer, List.of());
+        requireActiveGame(game);
+        requireGameToken(game, token);
+
+        if (token.isInCastle() || token.isFinished()) {
+            return finishChain(
+                    game,
+                    List.of(),
+                    null,
+                    List.of());
         }
-
-        if (!deterministicStates.add(
-                snapshot(token, "INSPECT_LANDING"))) {
-
-            return finish(
-                    moves,
-                    answer,
-                    List.of(
-                            "Deterministic landing cycle detected; "
-                            + "the chain has ended."));
-        }
-
-        initialToken = token;
-        initialState = token.getState();
-        initialPosition = token.getPosition();
 
         Square square = game.getBoard().getSquare(
                 token.getPosition());
 
-        if (square.getType() == SquareType.QUESTION) {
-            hadEvent = true;
+        return switch (square.getType()) {
 
-            Optional<Question> question;
+            case QUESTION ->
+                    openQuestion(game, token, square);
 
-            try {
-                question = questionService.selectQuestion(
-                        square.getQuestionDifficulty());
+            case SURPRISE ->
+                    applySurprise(game, token);
 
-            } catch (StorageException failure) {
-                return finish(
-                        moves,
-                        answer,
-                        List.of(
-                                "Question unavailable: "
-                                + failure.getMessage()));
-            }
+            default ->
+                    finishChain(
+                            game,
+                            List.of(),
+                            null,
+                            List.of());
+        };
+    }
 
-            if (question.isEmpty()) {
-                return finish(
-                        moves,
-                        answer,
-                        List.of(
-                                "No question available for this level."));
-            }
+    private LandingResolution openQuestion(
+            Game game,
+            Token token,
+            Square square) {
 
-            // A fresh question draw starts a new segment.
-            deterministicStates.clear();
+        eventEncountered = true;
 
-            game.getTurnManager().beginSpecialEvent();
+        Optional<Question> question;
 
-            PendingEvent next = new PendingEvent(
-                    PendingEventType.QUESTION,
-                    actingPlayer,
-                    token,
-                    question.get(),
+        try {
+            question = questionService.selectQuestion(
+                    square.getQuestionDifficulty());
+
+        } catch (StorageException failure) {
+
+            /*
+             * FR-33: a bank failure during an active game ends the question
+             * event without applying a bonus or penalty.
+             */
+            return finishChain(
+                    game,
+                    List.of(),
                     null,
-                    null);
-
-            return waitFor(next, moves, answer, List.of());
+                    List.of(
+                            "The question bank is unavailable. "
+                                    + "No question bonus or penalty "
+                                    + "was applied."));
         }
 
-        if (square.getType() != SquareType.SURPRISE) {
-            return finish(moves, answer, List.of());
+        if (question.isEmpty()) {
+            return finishChain(
+                    game,
+                    List.of(),
+                    null,
+                    List.of(
+                            "No question is available at this level. "
+                                    + "No question bonus or penalty "
+                                    + "was applied."));
         }
 
-        hadEvent = true;
+        /*
+         * D2 assumption: the active player answers, even when an opponent's
+         * token caused the landing. The effect applies to the source token.
+         */
+        PendingEvent event = new PendingEvent(
+                PendingEventType.QUESTION,
+                actingPlayer,
+                token,
+                question.get(),
+                null,
+                null);
 
-        SurpriseType type = surpriseService.drawSurprise();
+        return waitFor(
+                game,
+                event,
+                List.of());
+    }
 
-        // A repeated square after a fresh draw is not
-        // proof of a deterministic cycle.
-        deterministicStates.clear();
+    private LandingResolution applySurprise(
+            Game game,
+            Token token) {
 
-        BoardPosition before = token.getPosition();
-        TokenState beforeState = token.getState();
+        eventEncountered = true;
 
-        game.getTurnManager().beginSpecialEvent();
+        SurpriseType type = Objects.requireNonNull(
+                surpriseService.drawSurprise());
 
-        SurpriseResult surprise =
+        TokenLocation before = TokenLocation.of(token);
+
+        SurpriseResult result = Objects.requireNonNull(
                 surpriseService.applySurprise(
                         game,
                         token,
-                        type);
+                        type));
 
-        switch (type) {
-            case MOVE_OPPONENT_BACK:
-                if (getEligibleOpponents(game).isEmpty()) {
-                    return finish(
-                            moves,
-                            answer,
-                            List.of(
-                                    "No opponent has a movable token."));
+        if (result.getType() != type) {
+            throw new IllegalStateException(
+                    "Surprise type does not match its result.");
+        }
+
+        List<String> notices = List.of(surpriseNotice(type));
+
+        return switch (type) {
+
+            case DIRECT_FINISH,
+                 RETURN_TO_CASTLE,
+                 MOVE_BACK_THREE -> {
+
+                if (result.requiresInput()) {
+                    throw new IllegalStateException(
+                            "Immediate movement cannot require input.");
                 }
 
-                return waitFor(
-                        new PendingEvent(
-                                PendingEventType.OPPONENT_SELECTION,
-                                actingPlayer,
-                                token,
-                                null,
-                                null,
-                                null),
-                        moves,
-                        answer,
-                        List.of());
+                MoveResult moved = result.getMovementResult();
 
-            case EXTRA_ULTRABOOST_ROLL:
-                return waitFor(
-                        new PendingEvent(
-                                PendingEventType.SPECIAL_TURN,
-                                actingPlayer,
-                                token,
-                                null,
-                                null,
-                                null),
-                        moves,
-                        answer,
-                        List.of());
+                validateEffectResult(game, moved, token);
 
-            case SKIP_NEXT_TURN:
+                yield afterMovement(
+                        game,
+                        token,
+                        before,
+                        moved,
+                        null,
+                        notices);
+            }
+
+            case MOVE_OPPONENT_BACK -> {
+
+                requireNonMovementResult(result, true);
+
+                if (getEligibleOpponents(game).isEmpty()) {
+                    yield finishChain(
+                            game,
+                            List.of(),
+                            null,
+                            List.of(
+                                    surpriseNotice(type),
+                                    "No opponent has a backward candidate. "
+                                            + "The surprise ends "
+                                            + "without movement."));
+                }
+
+                PendingEvent event = new PendingEvent(
+                        PendingEventType.OPPONENT_SELECTION,
+                        actingPlayer,
+                        token,
+                        null,
+                        null,
+                        null);
+
+                yield waitFor(
+                        game,
+                        event,
+                        notices);
+            }
+
+            case SKIP_NEXT_TURN -> {
+
+                requireNonMovementResult(result, false);
+
+                // TurnManager also cancels the applicable normal extra roll.
                 game.getTurnManager().scheduleSkipNextTurn(
                         actingPlayer);
 
-                return finish(
-                        moves,
-                        answer,
-                        List.of(
-                                "The acting player will skip "
-                                + "the next turn."));
+                yield finishChain(
+                        game,
+                        List.of(),
+                        null,
+                        notices);
+            }
 
-            default:
-                return afterMovement(
-                        token,
-                        before,
-                        beforeState,
-                        surprise.getMovementResult(),
-                        answer);
-        }
+            case EXTRA_ULTRABOOST_ROLL -> {
+
+                requireNonMovementResult(result, true);
+
+                /*
+                 * Queue entitlement instead of starting another turn here.
+                 * After this chain ends, the controller calls
+                 * completeSpecialEvents() once to activate the queued turn.
+                 */
+                game.getTurnManager().scheduleSpecialTurn();
+
+                yield finishChain(
+                        game,
+                        List.of(),
+                        null,
+                        notices);
+            }
+        };
     }
 
     private LandingResolution afterMovement(
+            Game game,
             Token token,
-            BoardPosition before,
-            TokenState beforeState,
-            MoveResult movement,
-            QuestionAnswerResult answer) {
+            TokenLocation before,
+            MoveResult moved,
+            QuestionAnswerResult answer,
+            List<String> notices) {
 
-        List<MoveResult> moves = movement == null
-                ? List.of()
-                : List.of(movement);
+        if (before.equals(TokenLocation.of(token))
+                || token.isInCastle()
+                || token.isFinished()) {
 
-        boolean changed =
-                beforeState != token.getState()
-                || !Objects.equals(before, token.getPosition());
-
-        if (!changed || token.getPosition() == null) {
-            initialToken = token;
-            initialState = token.getState();
-            initialPosition = token.getPosition();
-
-            return finish(moves, answer, List.of());
+            // Staying on the same square must not trigger its event again.
+            return finishChain(
+                    game,
+                    List.of(moved),
+                    answer,
+                    notices);
         }
 
-        continuation = token;
+        nextLandingToken = token;
+        nextLandingLocation = TokenLocation.of(token);
 
-        LandingResolution result = new LandingResolution(
+        /*
+         * Return control to the controller before the next landing.
+         * This preserves the opportunity to display answer feedback.
+         */
+        return publish(
                 LandingStatus.CONTINUE_CHAIN,
                 null,
-                moves,
+                List.of(moved),
                 answer,
-                List.of());
-
-        lastContinuation = result;
-
-        return remember(result);
+                notices);
     }
 
     private LandingResolution waitFor(
+            Game game,
+            PendingEvent event,
+            List<String> notices) {
+
+        game.getTurnManager().beginSpecialEvent();
+        pendingEvent = event;
+
+        return publish(
+                LandingStatus.WAITING_FOR_INPUT,
+                event,
+                List.of(),
+                null,
+                notices);
+    }
+
+    private LandingResolution finishChain(
+            Game game,
+            List<MoveResult> moves,
+            QuestionAnswerResult answer,
+            List<String> notices) {
+
+        if (specialMovementChain) {
+
+            /*
+             * Close the active special turn after all its landing effects.
+             * This does not advance the player or consume a queued turn.
+             */
+            game.getTurnManager().completeSpecialTurn(game);
+        }
+
+        LandingStatus status = eventEncountered
+                ? LandingStatus.CHAIN_COMPLETED
+                : LandingStatus.NO_EVENT;
+
+        pendingEvent = null;
+        nextLandingToken = null;
+        nextLandingLocation = null;
+
+        chainActive = false;
+        specialMovementChain = false;
+
+        /*
+         * The controller owns the single completeSpecialEvents() call
+         * after receiving this terminal resolution.
+         */
+        return publish(
+                status,
+                null,
+                moves,
+                answer,
+                notices);
+    }
+
+    private LandingResolution publish(
+            LandingStatus status,
             PendingEvent event,
             List<MoveResult> moves,
             QuestionAnswerResult answer,
             List<String> notices) {
 
-        pendingEvent = event;
-
-        return remember(new LandingResolution(
-                LandingStatus.WAITING_FOR_INPUT,
+        currentResolution = new LandingResolution(
+                status,
                 event,
                 moves,
                 answer,
-                notices));
+                notices);
+
+        return currentResolution;
     }
 
-    private LandingResolution finish(
-            List<MoveResult> moves,
-            QuestionAnswerResult answer,
-            List<String> notices) {
+    private void startChain(
+            Game game,
+            boolean special) {
+
+        boundGame = game;
+        actingPlayer = game.getCurrentPlayer();
+
+        chainActive = true;
+        eventEncountered = false;
+        specialMovementChain = special;
 
         pendingEvent = null;
-        continuation = null;
-        lastContinuation = null;
-        chainActive = false;
+        currentResolution = null;
+        nextLandingToken = null;
+        nextLandingLocation = null;
+    }
 
-        LandingStatus status = hadEvent
-                ? LandingStatus.CHAIN_COMPLETED
-                : LandingStatus.NO_EVENT;
+    private void completeEvent(PendingEvent event) {
 
-        return remember(new LandingResolution(
-                status,
-                null,
-                moves,
-                answer,
-                notices));
+        event.markResolving();
+        event.markCompleted();
+
+        pendingEvent = null;
+        currentResolution = null;
     }
 
     private PendingEvent requireEvent(
@@ -782,92 +870,209 @@ public final class LandingResolver {
             PendingEvent expected,
             PendingEventType type) {
 
-        requireGame(game);
+        requireActiveGame(game);
 
-        if (pendingEvent == null
+        if (expected == null
                 || expected != pendingEvent
-                || pendingEvent.getEventType() != type
-                || pendingEvent.getPhase()
+                || expected.getEventType() != type
+                || expected.getPhase()
                         != PendingEventPhase.WAITING_FOR_INPUT) {
 
             throw new IllegalStateException(
-                    "Wrong, stale or already completed event.");
+                    "Stale, duplicate or unexpected event input.");
         }
 
-        return pendingEvent;
+        TurnPhase requiredPhase =
+                type == PendingEventType.SPECIAL_TURN
+                        ? TurnPhase.WAITING_FOR_SELECTION
+                        : TurnPhase.WAITING_FOR_EVENT;
+
+        if (game.getTurnManager().getPhase() != requiredPhase) {
+            throw new IllegalStateException(
+                    "The turn is not waiting for this input.");
+        }
+
+        return expected;
     }
 
-    private void requireGame(Game game) {
+    private void requireIdle(Game game) {
+
+        requireSameGameIfBound(game);
+
+        if (chainActive) {
+            throw new IllegalStateException(
+                    "Finish the active landing chain first.");
+        }
+    }
+
+    private void requireSameGameIfBound(Game game) {
+
+        Objects.requireNonNull(
+                game,
+                "Game is required.");
+
+        if (boundGame != null && boundGame != game) {
+            throw new IllegalStateException(
+                    "Reset the resolver before using another game.");
+        }
+    }
+
+    private void requireActiveGame(Game game) {
+
+        Objects.requireNonNull(
+                game,
+                "Game is required.");
+
         if (!chainActive
-                || game == null
-                || game != activeGame
+                || boundGame != game
                 || game.getCurrentPlayer() != actingPlayer) {
 
             throw new IllegalStateException(
-                    "This input does not belong to "
-                    + "the active game and turn.");
+                    "No matching active landing chain.");
         }
     }
 
-    private void complete(PendingEvent event) {
-        event.markResolving();
-        event.markCompleted();
-        pendingEvent = null;
+    private static void requireGameToken(
+            Game game,
+            Token token) {
+
+        Objects.requireNonNull(
+                token,
+                "Token is required.");
+
+        if (!game.getPlayers().contains(token.getOwner())
+                || !token.getOwner().ownsToken(token)) {
+
+            throw new IllegalArgumentException(
+                    "Token does not belong to this game.");
+        }
+
+        if (token.getPosition() != null
+                && !game.getBoard().containsPosition(
+                        token.getPosition())) {
+
+            throw new IllegalArgumentException(
+                    "Token position is outside this board.");
+        }
     }
 
-    private LandingResolution remember(
-            LandingResolution resolution) {
+    private static Token resultToken(
+            Game game,
+            MoveResult result) {
 
-        latestResolution = resolution;
+        Move move = Objects.requireNonNull(
+                result.getMove(),
+                "Result move is required.");
 
-        return resolution;
+        Token token = move.getToken();
+
+        requireGameToken(game, token);
+
+        return token;
     }
 
-    private ChainState snapshot(Token token, String action) {
-        List<TokenSnapshot> tokens =
-                activeGame.getPlayers().stream()
-                        .flatMap(player ->
-                                player.getTokens().stream())
-                        .map(t -> new TokenSnapshot(
-                                t.getId(),
-                                t.getOwner().getColor(),
-                                t.getState(),
-                                t.getPosition()))
-                        .toList();
+    private static void requireResultMatchesToken(
+            MoveResult result,
+            Token token) {
 
-        DiceRollResult roll = activeGame.getCurrentRoll();
-        TurnManager turns = activeGame.getTurnManager();
+        if (result.getResultingState() != token.getState()
+                || !Objects.equals(
+                        result.getResultingPosition(),
+                        token.getPosition())) {
 
-        return new ChainState(
-                tokens,
-                actingPlayer.getColor(),
-                token.getId(),
-                action,
-                turns.getPhase(),
-                turns.getConsecutiveSixes(),
-                turns.hasExtraRoll(),
-                roll == null ? null : roll.getRegularValue(),
-                roll == null ? null : roll.getMultiplierValue(),
-                roll != null && roll.isSpecialRoll());
+            throw new IllegalStateException(
+                    "Movement result does not match the token state.");
+        }
     }
 
-    public void reset() {
-        pendingEvent = null;
-        latestResolution = null;
-        activeGame = null;
-        actingPlayer = null;
+    private static void validateEffectResult(
+            Game game,
+            MoveResult result,
+            Token expectedToken) {
 
-        continuation = null;
-        lastContinuation = null;
+        Objects.requireNonNull(
+                result,
+                "Successful effect must return a MoveResult.");
 
-        initialToken = null;
-        initialPosition = null;
-        initialState = null;
+        if (resultToken(game, result) != expectedToken) {
+            throw new IllegalStateException(
+                    "Effect moved a different token.");
+        }
 
-        chainActive = false;
-        hadEvent = false;
+        requireResultMatchesToken(result, expectedToken);
+    }
 
-        deterministicStates.clear();
-        dispatchedMovements.clear();
+    private static void requireNonMovementResult(
+            SurpriseResult result,
+            boolean requiresInput) {
+
+        if (result.getMovementResult() != null
+                || result.requiresInput() != requiresInput) {
+
+            throw new IllegalStateException(
+                    "Invalid non-movement surprise result.");
+        }
+    }
+
+    /**
+     * Filters candidates without modifying the board.
+     *
+     * Route restrictions and blocking remain MovementService concerns.
+     * A blocked effect may legally result in no displacement, according
+     * to the forced-movement policy agreed by the team.
+     */
+    private static List<Token> backwardCandidates(
+            Game game,
+            Player opponent) {
+
+        return opponent.getTokens().stream()
+                .filter(token ->
+                        token.isOnCommonPath()
+                                || token.isOnHomePath())
+                .filter(token ->
+                        !Objects.equals(
+                                token.getPosition(),
+                                game.getBoard().getStartPosition(
+                                        opponent.getColor())))
+                .toList();
+    }
+
+    private static String surpriseNotice(SurpriseType type) {
+
+        return switch (type) {
+
+            case DIRECT_FINISH ->
+                    "Surprise: the token goes directly to finish.";
+
+            case MOVE_OPPONENT_BACK ->
+                    "Surprise: choose an opponent to move backward.";
+
+            case RETURN_TO_CASTLE ->
+                    "Surprise: the token returns to its castle.";
+
+            case MOVE_BACK_THREE ->
+                    "Surprise: move backward up to three steps.";
+
+            case SKIP_NEXT_TURN ->
+                    "Surprise: your next turn will be skipped.";
+
+            case EXTRA_ULTRABOOST_ROLL ->
+                    "Surprise: an immediate UltraBoost turn is queued.";
+        };
+    }
+
+    /**
+     * Immutable location snapshot used to detect displacement between
+     * effect execution and subsequent landing processing.
+     */
+    private record TokenLocation(
+            TokenState state,
+            BoardPosition position) {
+
+        static TokenLocation of(Token token) {
+            return new TokenLocation(
+                    token.getState(),
+                    token.getPosition());
+        }
     }
 }
