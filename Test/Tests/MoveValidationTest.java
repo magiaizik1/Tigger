@@ -54,6 +54,7 @@ class MoveValidationTest {
                 MoveFailureReason.BLOCKED,
                 blocked.getFailureReason());
 
+        assertFalse(finished.isValid());
         assertEquals(
                 MoveFailureReason.TOKEN_FINISHED,
                 finished.getFailureReason());

@@ -11,8 +11,10 @@ class GameStatePublisherTest {
 
     @Test
     void publishingWithNoListenersSucceeds() {
-        assertDoesNotThrow(
-                () -> new GameStatePublisher().publish(game()));
+        GameStatePublisher publisher = new GameStatePublisher();
+        Game game = game();
+
+        assertDoesNotThrow(() -> publisher.publish(game));
     }
 
     @Test
@@ -253,6 +255,25 @@ class GameStatePublisherTest {
         publisher.publish(game());
 
         assertEquals(1, received.size());
+    }
+
+    @Test
+    void failingListenerDoesNotPreventOtherListenersFromReceivingUpdates() {
+        GameStatePublisher publisher = new GameStatePublisher();
+        List<Game> received = new ArrayList<>();
+
+        publisher.addListener(g -> {
+            throw new RuntimeException("Listener failure");
+        });
+
+        publisher.addListener(received::add);
+
+        Game game = game();
+
+        assertDoesNotThrow(() -> publisher.publish(game));
+
+        assertEquals(1, received.size());
+        assertSame(game, received.get(0));
     }
 
     private static Game game() {

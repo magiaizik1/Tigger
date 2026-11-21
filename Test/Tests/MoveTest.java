@@ -28,23 +28,30 @@ class MoveTest {
 
     @Test
     void rejectsNullToken() {
+        MovePath path = path();
+
         assertThrows(
                 NullPointerException.class,
-                () -> new Move(null, path(), MoveKind.NORMAL));
+                () -> new Move(null, path, MoveKind.NORMAL));
     }
 
     @Test
     void rejectsNullPath() {
+        Token token = token();
+
         assertThrows(
                 NullPointerException.class,
-                () -> new Move(token(), null, MoveKind.NORMAL));
+                () -> new Move(token, null, MoveKind.NORMAL));
     }
 
     @Test
     void rejectsNullKind() {
+        Token token = token();
+        MovePath path = path();
+
         assertThrows(
                 NullPointerException.class,
-                () -> new Move(token(), path(), null));
+                () -> new Move(token, path, null));
     }
 
     private static BoardPosition position(int index) {

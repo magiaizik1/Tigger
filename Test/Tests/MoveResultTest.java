@@ -35,13 +35,15 @@ class MoveResultTest {
     @Test
     void rejectsInconsistentPositionPresence() {
         for (TokenState state : TokenState.values()) {
+            Move move = move(state);
+
             BoardPosition invalid =
                     destination(state) == null ? position(1) : null;
 
             assertThrows(
                     IllegalArgumentException.class,
                     () -> new MoveResult(
-                            move(state),
+                            move,
                             List.of(),
                             state,
                             invalid));
@@ -61,10 +63,12 @@ class MoveResultTest {
 
     @Test
     void rejectsNullCapturedList() {
+        Move move = move(TokenState.CASTLE);
+
         assertThrows(
                 NullPointerException.class,
                 () -> new MoveResult(
-                        move(TokenState.CASTLE),
+                        move,
                         null,
                         TokenState.CASTLE,
                         null));
@@ -72,10 +76,12 @@ class MoveResultTest {
 
     @Test
     void rejectsNullResultingState() {
+        Move move = move(TokenState.CASTLE);
+
         assertThrows(
                 NullPointerException.class,
                 () -> new MoveResult(
-                        move(TokenState.CASTLE),
+                        move,
                         List.of(),
                         null,
                         null));
@@ -89,13 +95,17 @@ class MoveResultTest {
 
             captured.set(index, null);
 
+            Move move = move(TokenState.COMMON_PATH);
+            BoardPosition target =
+                    destination(TokenState.COMMON_PATH);
+
             assertThrows(
                     NullPointerException.class,
                     () -> new MoveResult(
-                            move(TokenState.COMMON_PATH),
+                            move,
                             captured,
                             TokenState.COMMON_PATH,
-                            destination(TokenState.COMMON_PATH)));
+                            target));
         }
     }
 
@@ -128,21 +138,30 @@ class MoveResultTest {
 
     @Test
     void capturedListCannotBeModifiedThroughGetter() {
+        Move move = move(TokenState.COMMON_PATH);
+        BoardPosition target =
+                destination(TokenState.COMMON_PATH);
+
+        Token capturedToken = opponents().get(0);
+
+        move.getToken().enterCommonPath(target);
+
         MoveResult result = new MoveResult(
-                move(TokenState.CASTLE),
-                opponents(),
-                TokenState.CASTLE,
-                null);
+                move,
+                List.of(capturedToken),
+                TokenState.COMMON_PATH,
+                target);
 
         List<Token> output = result.getCapturedTokens();
+        Token replacement = token();
 
         assertAll(
                 () -> assertThrows(
                         UnsupportedOperationException.class,
-                        () -> output.add(token())),
+                        () -> output.add(replacement)),
                 () -> assertThrows(
                         UnsupportedOperationException.class,
-                        () -> output.set(0, token())),
+                        () -> output.set(0, replacement)),
                 () -> assertThrows(
                         UnsupportedOperationException.class,
                         () -> output.remove(0)),
@@ -150,7 +169,9 @@ class MoveResultTest {
                         UnsupportedOperationException.class,
                         output::clear));
 
-        assertEquals(4, result.getCapturedTokens().size());
+        assertEquals(
+                List.of(capturedToken),
+                result.getCapturedTokens());
     }
 
     @Test

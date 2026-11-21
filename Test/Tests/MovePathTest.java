@@ -43,11 +43,13 @@ class MovePathTest {
 
     @Test
     void rejectsNullList() {
+        BoardPosition target = position(1);
+
         assertThrows(
                 IllegalArgumentException.class,
                 () -> new MovePath(
                         null,
-                        position(1),
+                        target,
                         TokenState.COMMON_PATH));
     }
 
@@ -65,12 +67,13 @@ class MovePathTest {
                     List.of(position(1), position(2), position(3)));
 
             input.set(index, null);
+            BoardPosition target = position(3);
 
             assertThrows(
                     IllegalArgumentException.class,
                     () -> new MovePath(
                             input,
-                            position(3),
+                            target,
                             TokenState.COMMON_PATH));
         }
     }
@@ -110,14 +113,15 @@ class MovePathTest {
     void returnedTraversalCannotBeModified() {
         MovePath path = path();
         List<BoardPosition> output = path.getTraversedPositions();
+        BoardPosition replacement = position(4);
 
         assertAll(
                 () -> assertThrows(
                         UnsupportedOperationException.class,
-                        () -> output.add(position(4))),
+                        () -> output.add(replacement)),
                 () -> assertThrows(
                         UnsupportedOperationException.class,
-                        () -> output.set(0, position(4))),
+                        () -> output.set(0, replacement)),
                 () -> assertThrows(
                         UnsupportedOperationException.class,
                         () -> output.remove(0)),
