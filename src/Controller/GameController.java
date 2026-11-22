@@ -68,6 +68,7 @@ public final class GameController {
     private QuestionController questionController;
     private boolean eventChainActive;
     private LandingResolution lastProducedResolution;
+    private LandingResolution lastPublishedResolution;
     private LandingResolution lastAcknowledgedResolution;
 
     // The selection callback is bound to the game, roll and event that enabled it.
@@ -85,20 +86,26 @@ public final class GameController {
     }
 
     /**
-     * Called as soon as a resolver operation has produced a result, before
-     * notices or answer feedback are acknowledged. The same result can arrive
-     * from present() and from the event UI; publish it only once.
+     * Publish a resolver result before feedback or notices are acknowledged.
+     * A result is marked as published only after BOTH the publisher and the
+     * controller's view refresh succeed. A failed display update is therefore
+     * retryable without rerunning any model operation.
      */
     public void handleResolutionProduced(LandingResolution resolution) {
         requireViewThread();
-        if (!isCurrentResolution(resolution) || resolution == lastProducedResolution) {
+        if (!isCurrentResolution(resolution)) {
             return;
         }
         lastProducedResolution = resolution;
         activePendingEvent = resolution.getPendingEvent();
-        // Keep normal actions locked while feedback or a chain is pending.
+        if (resolution == lastPublishedResolution) {
+            return;
+        }
+        // Failure propagates to QuestionController, which presents a safe,
+        // display-only retry. No movement or chain continuation is repeated.
         publishStateChange();
         refreshGameView();
+        lastPublishedResolution = resolution;
     }
 
     /** Invoked once the event view has acknowledged a terminal result. */
@@ -142,6 +149,7 @@ public final class GameController {
         processingAction = false;
         activePendingEvent = null;
         lastProducedResolution = null;
+        lastPublishedResolution = null;
         lastAcknowledgedResolution = null;
         boundSelectionGame = null;
         boundSelectionRoll = null;
@@ -342,6 +350,7 @@ public final class GameController {
         game = newGame;
         eventChainActive = false;
         lastProducedResolution = null;
+        lastPublishedResolution = null;
         lastAcknowledgedResolution = null;
         processingAction = false;
         activePendingEvent = null;
@@ -399,35 +408,84 @@ public final class GameController {
                     ? dice.rollSpecial(game.getDifficulty())
                     : dice.roll(game.getDifficulty());
             TurnOutcome outcome = manager.registerRoll(game, result);
-            if (gameView != null) {
-                gameView.showDiceResult(result);
-            }
-            refreshGameView();
-            showOutcome(outcome);
-            publishStateChange();
             if (special && outcome == TurnOutcome.WAIT_FOR_SELECTION) {
-                // The special roll has legal moves. The resolver now owns
-                // the pending selection event and executes exactly one move.
+                // Finish MODEL handoff before any view operation can throw.
+                // A failed refresh must not strand an unpresented special event.
                 eventChainActive = true;
                 lastProducedResolution = null;
+                lastPublishedResolution = null;
                 lastAcknowledgedResolution = null;
                 activePendingEvent = null;
-                processLandingResolution(
-                        landingResolver.beginSpecialTurnSelection(game));
+                LandingResolution pending =
+                        landingResolver.beginSpecialTurnSelection(game);
+                processLandingResolution(pending);
+                // QuestionController has already installed the event/recovery UI.
+                // Dice presentation is best-effort and cannot interrupt handoff.
+                displayRollAfterHandoff(result);
             } else if (special && outcome == TurnOutcome.WAIT_FOR_EVENT) {
-                // No movement occurred, so no landing chain was opened.
-                // Finish the special roll once, preserving normal entitlement.
+                // No movement occurred and no landing chain was opened.
                 manager.completeSpecialTurn(game);
                 TurnOutcome next = manager.completeSpecialEvents(game);
-                refreshGameView();
-                showOutcome(next);
-                publishStateChange();
+                displayCompletedRoll(result, next);
+            } else {
+                displayCompletedRoll(result, outcome);
             }
         } catch (IllegalArgumentException | IllegalStateException exception) {
-            refreshGameView();
-            showError(exception, "Unable to process the dice roll.");
+            reportDisplayFailure(exception);
         } finally {
             processingAction = false;
+        }
+    }
+
+    /**
+     * After the pending event has been handed to QuestionController, a failed
+     * dice label refresh cannot undo or block the event handoff.
+     */
+    private void displayRollAfterHandoff(DiceRollResult roll) {
+        if (gameView == null) {
+            return;
+        }
+        try {
+            gameView.showDiceResult(roll);
+        } catch (RuntimeException displayFailure) {
+            // The event controller already owns the pending event or its
+            // recovery screen; do not propagate a display-only exception.
+            reportDisplayFailure(displayFailure);
+        }
+    }
+
+    /**
+     * Used only after a roll reached a stable TurnManager phase without a
+     * pending landing-event handoff. A view failure cannot repeat the roll.
+     */
+    private void displayCompletedRoll(DiceRollResult roll, TurnOutcome outcome) {
+        if (gameView != null) {
+            try {
+                gameView.showDiceResult(roll);
+            } catch (RuntimeException displayFailure) {
+                reportDisplayFailure(displayFailure);
+            }
+        }
+        try {
+            showOutcome(outcome);
+        } catch (RuntimeException displayFailure) {
+            reportDisplayFailure(displayFailure);
+        }
+        try {
+            publishStateChange();
+        } catch (RuntimeException displayFailure) {
+            reportDisplayFailure(displayFailure);
+        }
+    }
+
+    private void reportDisplayFailure(RuntimeException failure) {
+        // A failed observer must not turn a completed model operation into a
+        // retryable dice roll or movement. Report without invoking another
+        // potentially failing observer refresh.
+        try {
+            showError(failure, "Unable to refresh game display.");
+        } catch (RuntimeException ignored) {
+            // Best effort only; the original model transition is already done.
         }
     }
 
@@ -489,14 +547,16 @@ public final class GameController {
                 eventChainActive = true;
                 activePendingEvent = null;
                 lastProducedResolution = null;
+                lastPublishedResolution = null;
                 lastAcknowledgedResolution = null;
-                publishStateChange();
-                refreshGameView();
-                processLandingResolution(landingResolver.resolveMovement(game, result));
+                // The model transition must reach the resolver before any
+                // display operation. QuestionController publishes the resulting
+                // resolution and handles display-only failures safely.
+                LandingResolution resolution = landingResolver.resolveMovement(game, result);
+                processLandingResolution(resolution);
             }
         } catch (IllegalArgumentException | IllegalStateException exception) {
-            refreshGameView();
-            showError(exception, "Unable to process token selection.");
+            reportDisplayFailure(exception);
         } finally {
             processingAction = false;
         }
@@ -600,7 +660,8 @@ public final class GameController {
         if (!isCurrentResolution(resolution)) {
             throw new IllegalStateException("The landing resolution is no longer current");
         }
-        handleResolutionProduced(resolution);
+        // The event UI publishes via onStateChanged before rendering. It also
+        // owns the display-only recovery path if publishing fails.
         questionController.present(game, resolution);
     }
 
