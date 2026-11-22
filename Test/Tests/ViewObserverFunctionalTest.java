@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.awt.Component;
 import java.awt.Container;
 import java.awt.Graphics2D;
-import java.awt.Point;
 import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
 import java.util.ArrayList;
@@ -26,8 +25,8 @@ import View.BoardView;
 import View.GameView;
 
 /**
- * Publisher-to-View integration using the agreed real listener contract.
- * No test adapter hides a missing listener implementation in the product.
+ * Real Publisher-to-View integration.
+ * No test adapter hides a missing listener implementation in production.
  */
 class ViewObserverFunctionalTest {
 
@@ -112,10 +111,12 @@ class ViewObserverFunctionalTest {
         });
 
         assertTrue(
-                onEdt(() -> labelTexts(view)).contains("First's turn"));
+                onEdt(() -> labelTexts(view))
+                        .contains("First's turn"));
 
         assertTrue(
-                onEdt(() -> labelTexts(view)).contains("Regular die: 2"));
+                onEdt(() -> labelTexts(view))
+                        .contains("Regular die: 2"));
 
         onEdt(() -> {
             publisher.publish(second);
@@ -123,13 +124,16 @@ class ViewObserverFunctionalTest {
         });
 
         assertTrue(
-                onEdt(() -> labelTexts(view)).contains("Second's turn"));
+                onEdt(() -> labelTexts(view))
+                        .contains("Second's turn"));
 
         assertTrue(
-                onEdt(() -> labelTexts(view)).contains("Regular die: 4"));
+                onEdt(() -> labelTexts(view))
+                        .contains("Regular die: 4"));
 
         assertFalse(
-                onEdt(() -> labelTexts(view)).contains("First's turn"));
+                onEdt(() -> labelTexts(view))
+                        .contains("First's turn"));
 
         onEdt(() -> {
             publisher.removeListener(listener);
@@ -138,10 +142,12 @@ class ViewObserverFunctionalTest {
         });
 
         assertTrue(
-                onEdt(() -> labelTexts(view)).contains("Second's turn"));
+                onEdt(() -> labelTexts(view))
+                        .contains("Second's turn"));
 
         assertTrue(
-                onEdt(() -> labelTexts(view)).contains("Regular die: 4"));
+                onEdt(() -> labelTexts(view))
+                        .contains("Regular die: 4"));
     }
 
     @Test
@@ -189,16 +195,18 @@ class ViewObserverFunctionalTest {
                 Difficulty.EASY,
                 movement);
 
-        Point oldPoint = onEdt(
-                () -> probePoint(current.getBoard(), red, mover));
+        java.awt.Point oldPoint = onEdt(
+                () -> probePoint(
+                        current.getBoard(), red, mover));
 
-        Point destination = onEdt(
-                () -> probePoint(current.getBoard(), blue, victim));
+        java.awt.Point destination = onEdt(
+                () -> probePoint(
+                        current.getBoard(), blue, victim));
 
         Player castleProbeOwner =
                 new Player("Castle probe", PlayerColor.BLUE, 501);
 
-        Point castle = onEdt(
+        java.awt.Point castle = onEdt(
                 () -> probePoint(
                         current.getBoard(),
                         castleProbeOwner,
@@ -209,7 +217,9 @@ class ViewObserverFunctionalTest {
 
         onEdt(() -> {
             board.setTokenSelectionHandler(selected::set);
-            gameView.setTokenSelectionAction(embeddedSelected::set);
+
+            gameView.setTokenSelectionAction(
+                    embeddedSelected::set);
 
             publisher.addListener(boardListener);
             publisher.addListener(gameListener);
@@ -219,7 +229,8 @@ class ViewObserverFunctionalTest {
             return null;
         });
 
-        BoardView embedded = onEdt(() -> findBoard(gameView));
+        BoardView embedded =
+                onEdt(() -> findBoard(gameView));
 
         assertEquals(
                 Set.of(mover.getId(), victim.getId()),
@@ -227,10 +238,12 @@ class ViewObserverFunctionalTest {
 
         assertEquals(
                 Set.of(mover.getId(), victim.getId()),
-                onEdt(() -> selectableIds(embedded, embeddedSelected)));
+                onEdt(() -> selectableIds(
+                        embedded, embeddedSelected)));
 
         assertTrue(
-                onEdt(() -> labelTexts(gameView)).contains("Red's turn"));
+                onEdt(() -> labelTexts(gameView))
+                        .contains("Red's turn"));
 
         onEdt(() -> {
             DiceRollResult roll =
@@ -238,22 +251,29 @@ class ViewObserverFunctionalTest {
 
             current.getTurnManager().registerRoll(current, roll);
 
-            Move move = movement.getLegalMoves(current, roll).stream()
-                    .filter(candidate -> candidate.getToken() == mover)
+            Move move = movement.getLegalMoves(current, roll)
+                    .stream()
+                    .filter(candidate ->
+                            candidate.getToken() == mover)
                     .findFirst()
                     .orElseThrow();
 
-            MoveResult result = movement.executeMove(current, move);
+            MoveResult result =
+                    movement.executeMove(current, move);
 
-            assertEquals(List.of(victim), result.getCapturedTokens());
+            assertEquals(
+                    List.of(victim),
+                    result.getCapturedTokens());
 
             current.getTurnManager()
                     .registerCompletedMovement(current, result);
 
-            current.getTurnManager().completeSpecialEvents(current);
+            current.getTurnManager()
+                    .completeSpecialEvents(current);
 
             publisher.publish(current);
             gameView.setTokenSelectionEnabled(true);
+
             return null;
         });
 
@@ -269,23 +289,35 @@ class ViewObserverFunctionalTest {
 
         assertEquals(
                 Set.of(mover.getId(), victim.getId()),
-                onEdt(() -> selectableIds(embedded, embeddedSelected)));
+                onEdt(() -> selectableIds(
+                        embedded, embeddedSelected)));
 
         assertTrue(
-                onEdt(() -> labelTexts(gameView)).contains("Blue's turn"));
+                onEdt(() -> labelTexts(gameView))
+                        .contains("Blue's turn"));
 
         onEdt(() -> {
             assertClick(board, selected, oldPoint, -1);
             assertClick(embedded, embeddedSelected, oldPoint, -1);
 
-            assertClick(board, selected, destination, mover.getId());
+            assertClick(
+                    board,
+                    selected,
+                    destination,
+                    mover.getId());
+
             assertClick(
                     embedded,
                     embeddedSelected,
                     destination,
                     mover.getId());
 
-            assertClick(board, selected, castle, victim.getId());
+            assertClick(
+                    board,
+                    selected,
+                    castle,
+                    victim.getId());
+
             assertClick(
                     embedded,
                     embeddedSelected,
@@ -309,16 +341,49 @@ class ViewObserverFunctionalTest {
                 Set.of(mover.getId(), victim.getId()),
                 onEdt(() -> selectableIds(board, selected)));
 
+        // Verify the embedded board, not only GameView's player label.
+        assertEquals(
+                Set.of(mover.getId(), victim.getId()),
+                onEdt(() -> selectableIds(
+                        embedded, embeddedSelected)),
+                "The removed GameView must retain its previous board tokens");
+
+        onEdt(() -> {
+            // Retain the previous destination, castle and cleared origin.
+            assertClick(
+                    embedded,
+                    embeddedSelected,
+                    oldPoint,
+                    -1);
+
+            assertClick(
+                    embedded,
+                    embeddedSelected,
+                    destination,
+                    mover.getId());
+
+            assertClick(
+                    embedded,
+                    embeddedSelected,
+                    castle,
+                    victim.getId());
+
+            return null;
+        });
+
         assertTrue(
-                onEdt(() -> labelTexts(gameView)).contains("Blue's turn"));
+                onEdt(() -> labelTexts(gameView))
+                        .contains("Blue's turn"));
 
         assertFalse(
                 onEdt(() -> labelTexts(gameView))
                         .contains("Replacement's turn"));
     }
 
-    private static Point probePoint(
-            Board model, Player owner, Token token) {
+    private static java.awt.Point probePoint(
+            Board model,
+            Player owner,
+            Token token) {
 
         BoardView probe = new BoardView();
         probe.setBoard(model);
@@ -333,10 +398,18 @@ class ViewObserverFunctionalTest {
         for (int y = 4; y < 640; y += 8) {
             for (int x = 4; x < 640; x += 8) {
                 selected.set(-1);
-                dispatchClick(probe, new Point(x, y));
+
+                probe.dispatchEvent(
+                        new MouseEvent(
+                                probe,
+                                MouseEvent.MOUSE_CLICKED,
+                                0, 0,
+                                x, y,
+                                1, false,
+                                MouseEvent.BUTTON1));
 
                 if (selected.get() == token.getId()) {
-                    return new Point(x, y);
+                    return new java.awt.Point(x, y);
                 }
             }
         }
@@ -347,15 +420,11 @@ class ViewObserverFunctionalTest {
     private static void assertClick(
             BoardView view,
             AtomicInteger selected,
-            Point point,
+            java.awt.Point point,
             int expected) {
 
         selected.set(-1);
-        dispatchClick(view, point);
-        assertEquals(expected, selected.get());
-    }
 
-    private static void dispatchClick(BoardView view, Point point) {
         view.dispatchEvent(
                 new MouseEvent(
                         view,
@@ -364,6 +433,8 @@ class ViewObserverFunctionalTest {
                         point.x, point.y,
                         1, false,
                         MouseEvent.BUTTON1));
+
+        assertEquals(expected, selected.get());
     }
 
     private static BoardView findBoard(Container parent) {
@@ -384,7 +455,7 @@ class ViewObserverFunctionalTest {
         return null;
     }
 
-    // Separate EDT turns allow ordinary invokeLater refreshes to finish.
+    // Separate EDT turns allow ordinary invokeLater refreshes to complete.
     private static <T> T onEdt(Supplier<T> operation)
             throws Exception {
 
@@ -397,7 +468,9 @@ class ViewObserverFunctionalTest {
     }
 
     private static Game game(
-            String name, PlayerColor color, int firstId) {
+            String name,
+            PlayerColor color,
+            int firstId) {
 
         Player owner = new Player(name, color, firstId);
 
@@ -407,7 +480,7 @@ class ViewObserverFunctionalTest {
                         ? PlayerColor.YELLOW : PlayerColor.BLUE,
                 firstId + 4);
 
-        // One displayed token makes stale/new identities unambiguous.
+        // One displayed token keeps stale/new identities unambiguous.
         for (int i = 1; i < owner.getTokens().size(); i++) {
             owner.getTokens().get(i).finish();
         }
@@ -422,7 +495,8 @@ class ViewObserverFunctionalTest {
     }
 
     private static Set<Integer> selectableIds(
-            BoardView view, AtomicInteger selected) {
+            BoardView view,
+            AtomicInteger selected) {
 
         view.setSize(640, 640);
 
@@ -442,7 +516,15 @@ class ViewObserverFunctionalTest {
         for (int y = 4; y < 640; y += 8) {
             for (int x = 4; x < 640; x += 8) {
                 selected.set(-1);
-                dispatchClick(view, new Point(x, y));
+
+                view.dispatchEvent(
+                        new MouseEvent(
+                                view,
+                                MouseEvent.MOUSE_CLICKED,
+                                0, 0,
+                                x, y,
+                                1, false,
+                                MouseEvent.BUTTON1));
 
                 if (selected.get() >= 0) {
                     ids.add(selected.get());
@@ -461,7 +543,9 @@ class ViewObserverFunctionalTest {
                     && label.getText() != null) {
 
                 texts.add(
-                        label.getText().replaceAll("\\s+", " ").trim());
+                        label.getText()
+                                .replaceAll("\\s+", " ")
+                                .trim());
             }
 
             if (child instanceof Container nested) {
