@@ -10,13 +10,13 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
-import java.util.function.Supplier;
 import java.util.function.IntSupplier;
+import java.util.function.Supplier;
 
-import javax.swing.JPanel;
-import javax.swing.JButton;
-import javax.swing.JTextArea;
 import javax.swing.BorderFactory;
+import javax.swing.JButton;
+import javax.swing.JPanel;
+import javax.swing.JTextArea;
 import javax.swing.SwingUtilities;
 
 import Model.*;
@@ -24,37 +24,42 @@ import View.OpponentSelectionView;
 import View.QuestionView;
 
 /**
- * Displays and coordinates one game's landing-event interface on the EDT.
+ * Coordinates the landing-event interface for one game on the Swing EDT.
  *
- * opponentRoll is an injected MODEL operation, for example:
- * () -> dice.roll(Difficulty.EASY).getRegularValue().
- * It must not register a turn.
- *
- * This controller is the SINGLE owner of continueChain().
- * GameController executes normal movement, performs special rolls
- * and completes turns.
+ * This controller owns continueChain processing. GameController executes
+ * normal movement, registers special rolls and completes turns.
  *
  * Callback contracts:
  *
- * - onStateChanged:
- *   Idempotent view/Observer refresh only. Publish the current model
- *   snapshot, not additive processing of getMoveResults().
- *   Never move a token, continue the chain or complete a turn here.
- *   Retrying a failed refresh is safe only because this callback
- *   is idempotent.
+ * onStateChanged:
+ * Publishes the current model snapshot and refreshes the views.
+ * It must be idempotent because a failed display update may be retried.
+ * It must not execute movement, continue chains or complete turns.
  *
- * - onChainCompleted:
- *   One terminal notification, after feedback/notices have been
- *   acknowledged. Call TurnManager.completeSpecialEvents exactly once.
+ * onChainCompleted:
+ * Receives one terminal notification after feedback and notices have
+ * been acknowledged. GameController completes the event phase through
+ * TurnManager exactly once.
  *
- * - onSpecialSelection:
- *   Idempotently enable legal token selection for an already registered
- *   special roll. This callback must not roll the dice.
+ * onSpecialSelection:
+ * Idempotently enables token selection for an already registered
+ * special roll. It must not roll the dice.
  *
- * - onAbortGame:
- *   Idempotently leave/discard the game and return to setup.
+ * opponentRoll:
+ * Invokes a Model-level regular die operation without registering
+ * a normal turn or changing the consecutive-six counter.
+ *
+ * onAbortGame:
+ * Idempotently discards the game and returns to setup.
  */
 public final class QuestionController {
+
+    private static final Color BACKGROUND = new Color(22, 28, 46);
+    private static final Color CARD = new Color(35, 44, 65);
+    private static final Color TEXT = new Color(250, 245, 232);
+    private static final Color MUTED = new Color(185, 195, 213);
+    private static final Color GOLD = new Color(238, 185, 94);
+    private static final Color BORDER = new Color(139, 111, 66);
 
     private final LandingResolver resolver;
     private final JPanel host;
@@ -74,6 +79,13 @@ public final class QuestionController {
 
     private LandingResolution displayed;
     private QuestionView feedbackView;
+
+    /*
+     * A failed model call may have partially changed state.
+     * Old input remains blocked until a fresh published resolution
+     * is accepted or the controller is reset.
+     */
+    private boolean modelRecoveryRequired;
 
     public QuestionController(
             LandingResolver resolver,
@@ -128,6 +140,7 @@ public final class QuestionController {
 
         displayed = resolution;
         feedbackView = question;
+        modelRecoveryRequired = false;
         generation++;
 
         publishAndRender(resolution);
@@ -139,7 +152,7 @@ public final class QuestionController {
         }
 
         try {
-            // Publish immediately, including while feedback is still visible.
+            // Publish before waiting for feedback acknowledgement.
             onStateChanged.accept(resolution);
 
         } catch (RuntimeException failure) {
@@ -147,14 +160,15 @@ public final class QuestionController {
 
             if (isCurrent(resolution)) {
                 showRecovery(
-                        "The game state changed, but its display could not be updated.",
+                        "The game state changed, "
+                                + "but its display could not be updated.",
                         () -> publishAndRender(resolution));
             }
 
             return;
         }
 
-        // The callback may close/reset the game or replace the resolution.
+        // External callbacks may reset the controller or replace the result.
         if (!isCurrent(resolution)) {
             return;
         }
@@ -179,27 +193,27 @@ public final class QuestionController {
             return;
         }
 
-        if (resolution.getAnswerResult() != null) {
-            boolean correct = resolution.getAnswerResult().isCorrect();
+        if (resolution.getAnswerResult() == null) {
+            acknowledge(resolution);
+            return;
+        }
 
-            if (feedbackView != null) {
-                feedbackView.showFeedback(correct);
+        boolean correct = resolution.getAnswerResult().isCorrect();
 
-                feedbackView.showContinue(
-                        guarded(() -> acknowledge(resolution)));
+        if (feedbackView != null) {
+            feedbackView.showFeedback(correct);
 
-                install(feedbackView);
+            feedbackView.showContinue(
+                    guarded(() -> acknowledge(resolution)));
 
-            } else {
-                // A recovered answer may no longer have its original view.
-                showAction(
-                        correct ? "Correct answer" : "Incorrect answer",
-                        "Continue",
-                        () -> acknowledge(resolution));
-            }
+            install(feedbackView);
 
         } else {
-            acknowledge(resolution);
+            // Recovery may no longer have the original question view.
+            showAction(
+                    correct ? "Correct answer" : "Incorrect answer",
+                    "Continue",
+                    () -> acknowledge(resolution));
         }
     }
 
@@ -237,6 +251,10 @@ public final class QuestionController {
     }
 
     private void scheduleContinuation(LandingResolution resolution) {
+        if (modelRecoveryRequired) {
+            return;
+        }
+
         Game bound = game;
         long expected = ++generation;
 
@@ -245,6 +263,7 @@ public final class QuestionController {
         SwingUtilities.invokeLater(() -> {
             if (expected != generation
                     || bound != game
+                    || modelRecoveryRequired
                     || !isCurrent(resolution)) {
 
                 return;
@@ -257,6 +276,7 @@ public final class QuestionController {
                 accept(next, null);
 
             } catch (RuntimeException failure) {
+                modelRecoveryRequired = true;
                 recoverTransition(failure, resolution);
             }
         });
@@ -278,7 +298,8 @@ public final class QuestionController {
                 if (choices.isEmpty()) {
                     runInput(
                             event,
-                            () -> resolver.recoverOpponentSelection(game, event),
+                            () -> resolver.recoverOpponentSelection(
+                                    game, event),
                             null);
 
                     return;
@@ -307,14 +328,16 @@ public final class QuestionController {
 
                     runInput(
                             event,
-                            () -> resolver.recoverOpponentSelection(game, event),
+                            () -> resolver.recoverOpponentSelection(
+                                    game, event),
                             null);
 
                     return;
                 }
 
                 showAction(
-                        "Roll a regular die for the opponent's backward movement.",
+                        "Roll a regular die for the opponent's "
+                                + "backward movement.",
                         "Roll",
                         () -> runInput(
                                 event,
@@ -332,7 +355,8 @@ public final class QuestionController {
                 if (choices.isEmpty()) {
                     runInput(
                             event,
-                            () -> resolver.recoverOpponentSelection(game, event),
+                            () -> resolver.recoverOpponentSelection(
+                                    game, event),
                             null);
 
                     return;
@@ -369,7 +393,8 @@ public final class QuestionController {
 
                     if (isCurrent(event)) {
                         showRecovery(
-                                "Special token selection could not be displayed.",
+                                "Special token selection "
+                                        + "could not be displayed.",
                                 () -> displayWaiting(event));
                     }
                 }
@@ -404,31 +429,26 @@ public final class QuestionController {
         Game bound = game;
         long expectedGeneration = generation;
 
-        InputStamp before = snapshotInput(event);
         LandingResolution beforeResult = displayed;
-
         LandingResolution result;
 
         try {
             result = action.get();
 
         } catch (RuntimeException failure) {
+            /*
+             * An exception does not establish that the operation left
+             * the model unchanged. Do not offer the same input again
+             * based on a partial snapshot of model state.
+             */
+            modelRecoveryRequired = true;
             report(failure);
 
             if (bound != game || expectedGeneration != generation) {
                 return;
             }
 
-            // Retry input only if observable game AND event state are unchanged.
-            if (isCurrent(event) && before.equals(snapshotInput(event))) {
-                showRecovery(
-                        "The input was rejected without changing the game.",
-                        () -> displayWaiting(event));
-
-            } else {
-                recoverTransition(failure, beforeResult, false);
-            }
-
+            recoverTransition(failure, beforeResult, false);
             return;
         }
 
@@ -436,7 +456,7 @@ public final class QuestionController {
             return;
         }
 
-        // An effect has completed. Any later recovery is display-only.
+        // The model call returned. Recovery must use its published result.
         try {
             accept(result, question);
 
@@ -469,21 +489,20 @@ public final class QuestionController {
                 resolver.getCurrentResolution(game).orElse(null);
 
         if (latest != null && latest != previous) {
-            // Resume presentation without invoking the completed operation again.
+            /*
+             * Resume from the resolver's fresh published result.
+             * Never invoke the failed operation to reproduce that result.
+             */
             showRecovery(
-                    "The effect completed, but presentation was interrupted.",
+                    "The effect completed, "
+                            + "but presentation was interrupted.",
                     () -> accept(latest, null));
 
-        } else if (latest == previous
-                && previous != null
-                && previous.getStatus() == LandingStatus.CONTINUE_CHAIN) {
-
-            // Recheck identity/state on retry; do not repeat the previous movement.
-            showRecovery(
-                    "The next landing could not be processed.",
-                    () -> displayState(previous));
-
         } else {
+            /*
+             * No fresh result establishes where the failed operation ended.
+             * Retrying input or continueChain could repeat a partial effect.
+             */
             showRecovery(
                     "The operation could not be completed safely. "
                             + "End this game to avoid repeating an effect.",
@@ -496,7 +515,10 @@ public final class QuestionController {
             return;
         }
 
-        // Consume first: the callback may advance the turn and then throw.
+        /*
+         * Consume before invoking external code. The callback may
+         * advance the turn successfully and then fail during a refresh.
+         */
         long expected = generation;
 
         try {
@@ -528,7 +550,8 @@ public final class QuestionController {
     }
 
     private boolean isCurrent(PendingEvent event) {
-        return game != null
+        return !modelRecoveryRequired
+                && game != null
                 && event != null
                 && game.getCurrentPlayer() == event.getActingPlayer()
                 && resolver.getPendingEvent().orElse(null) == event
@@ -626,7 +649,7 @@ public final class QuestionController {
         }
 
         if (expected == generation && game == null) {
-            // Invalidate callbacks belonging to the navigation recovery screen.
+            // Invalidate callbacks from the navigation recovery screen.
             generation++;
             clearHost();
         }
@@ -666,63 +689,13 @@ public final class QuestionController {
         game = null;
         displayed = null;
         feedbackView = null;
+        modelRecoveryRequired = false;
 
         completed.clear();
         resolver.reset();
 
         clearHost();
     }
-
-    private record TokenStamp(
-            int id,
-            TokenState state,
-            BoardPosition position) {
-    }
-
-    private record InputStamp(
-            List<TokenStamp> tokens,
-            Player player,
-            TurnPhase phase,
-            DiceRollResult roll,
-            int sixes,
-            boolean extra,
-            boolean specialActive,
-            boolean specialPending,
-            PendingEventPhase eventPhase,
-            Player opponent,
-            Integer opponentRoll) {
-    }
-
-    private InputStamp snapshotInput(PendingEvent event) {
-        TurnManager turns = game.getTurnManager();
-
-        return new InputStamp(
-                game.getPlayers()
-                        .stream()
-                        .flatMap(player -> player.getTokens().stream())
-                        .map(token -> new TokenStamp(
-                                token.getId(),
-                                token.getState(),
-                                token.getPosition()))
-                        .toList(),
-                game.getCurrentPlayer(),
-                turns.getPhase(),
-                game.getCurrentRoll(),
-                turns.getConsecutiveSixes(),
-                turns.hasExtraRoll(),
-                turns.isSpecialTurnActive(),
-                turns.isSpecialTurnPending(),
-                event.getPhase(),
-                event.getSelectedOpponent(),
-                event.getOpponentRoll());
-    }
-
-    private static final Color BACKGROUND = new Color(22, 28, 46);
-    private static final Color CARD = new Color(35, 44, 65);
-    private static final Color TEXT = new Color(250, 245, 232);
-    private static final Color MUTED = new Color(185, 195, 213);
-    private static final Color GOLD = new Color(238, 185, 94);
-    private static final Color BORDER = new Color(139, 111, 66);
 
     /** Presentation detail matching the existing event-view palette. */
     private static final class EventPanel extends JPanel {
@@ -777,7 +750,7 @@ public final class QuestionController {
                     return;
                 }
 
-                // Lock every action before invoking external code.
+                // Lock all actions before invoking external code.
                 for (java.awt.Component component : actions.getComponents()) {
                     if (component instanceof JButton other) {
                         other.setEnabled(false);
