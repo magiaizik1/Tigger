@@ -1,34 +1,49 @@
 package Controller;
 
+import java.awt.BorderLayout;
 import java.awt.CardLayout;
-import java.awt.event.WindowAdapter;
-import java.awt.event.WindowEvent;
-
-import javax.swing.JFrame;
-import javax.swing.JScrollPane;
+import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.GraphicsEnvironment;
 import java.awt.Rectangle;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Random;
+import javax.swing.JFrame;
 import javax.swing.JPanel;
+import javax.swing.JScrollPane;
 import javax.swing.SwingUtilities;
+
+import Model.BlockService;
 import Model.BoardGenerator;
+import Model.CaptureService;
+import Model.DefaultQuestionRepository;
 import Model.Dice;
-import Model.MockMoveAvailability;
+import Model.Difficulty;
+import Model.Game;
+import Model.GameStateListener;
+import Model.GameStatePublisher;
+import Model.LandingResolver;
+import Model.MovementService;
+import Model.Player;
+import Model.QuestionService;
+import Model.RouteResolver;
+import Model.SurpriseService;
+import Model.Token;
 import View.GameSetupView;
 import View.GameView;
 import View.StartView;
 
-/**
- * Creates the application components and connects the screen navigation.
- */
+/** Application composition root. Rules remain in Model; all Swing work is on EDT. */
 public final class Main {
+    private static final String START = "start";
+    private static final String SETUP = "setup";
+    private static final String GAME = "game";
+    private static final Color BACKGROUND = new Color(22, 28, 46);
 
-    private static final String START_SCREEN = "start";
-    private static final String SETUP_SCREEN = "setup";
-    private static final String GAME_SCREEN = "game";
-
-    private Main() {
-    }
+    private Main() { }
 
     public static void main(String[] args) {
         SwingUtilities.invokeLater(Main::createAndShowApplication);
@@ -36,99 +51,156 @@ public final class Main {
 
     private static void createAndShowApplication() {
         Dice dice = new Dice();
-        BoardGenerator boardGenerator = new BoardGenerator();
+        BoardGenerator generator = new BoardGenerator();
+        RouteResolver routes = new RouteResolver();
+        BlockService blocks = new BlockService();
+        CaptureService captures = new CaptureService();
+        MovementService movement = new MovementService(routes, blocks, captures);
+        QuestionService questions = new QuestionService(
+                DefaultQuestionRepository.getInstance(), new Random());
+        SurpriseService surprises = new SurpriseService(new Random(), movement);
+        LandingResolver landings = new LandingResolver(
+                movement, questions, surprises, routes, blocks);
 
-        // Iteration 1 uses simulated move availability.
-        GameController gameController = new GameController(
-                dice,
-                boardGenerator,
-                new MockMoveAvailability(true));
+        GameController controller = new GameController(dice, generator, movement);
+        controller.configureIteration2(movement, landings, questions);
 
         StartView startView = new StartView();
         GameSetupView setupView = new GameSetupView();
         GameView gameView = new GameView();
-
         GameSetupController setupController =
-                new GameSetupController(
-                        setupView,
-                        gameController);
+                new GameSetupController(setupView, controller);
 
-        CardLayout cardLayout = new CardLayout();
-        JPanel screens = new JPanel(cardLayout);
+        CardLayout cards = new CardLayout();
+        JPanel screens = new JPanel(cards);
+        screens.add(startView, START);
+        screens.add(setupView, SETUP);
 
-        screens.add(startView, START_SCREEN);
-        screens.add(setupView, SETUP_SCREEN);
-        screens.add(gameView, GAME_SCREEN);
+        JPanel eventHost = new JPanel(new BorderLayout());
+        eventHost.setBackground(BACKGROUND);
+        JPanel gameScreen = new JPanel(new BorderLayout());
+        gameScreen.setBackground(BACKGROUND);
+        gameScreen.add(gameView, BorderLayout.CENTER);
+        gameScreen.add(eventHost, BorderLayout.SOUTH);
+        screens.add(gameScreen, GAME);
 
-        gameController.setGameView(gameView);
+        // Two independent Observer subscriptions: board content and game status.
+        // GameView delegates board presentation to its existing BoardView.
+        GameStateListener boardListener = current -> {
+            List<Token> tokens = new ArrayList<>();
+            for (Player player : current.getPlayers()) {
+                tokens.addAll(player.getTokens());
+            }
+            gameView.setBoard(current.getBoard());
+            gameView.setTokens(List.copyOf(tokens));
+        };
+        GameStateListener gameListener = current -> {
+            gameView.setCurrentPlayer(current.getCurrentPlayer());
+            gameView.updateElapsedTime(current.getElapsedSeconds());
+            gameView.refreshGame();
+        };
+        GamePublication publication = new GamePublication(
+                controller, boardListener, gameListener);
+        controller.setStateChangedAction(publication::publish);
+
+        QuestionController eventController = new QuestionController(
+                landings,
+                eventHost,
+                () -> dice.roll(Difficulty.EASY).getRegularValue(),
+                controller::handleResolutionProduced,
+                controller::handleLandingResolution,
+                controller::handleSpecialSelection,
+                controller::handleEventError,
+                () -> {
+                    controller.abandonGame();
+                    publication.detach();
+                    setupView.clearValidationError();
+                    cards.show(screens, SETUP);
+                });
+        controller.setQuestionController(eventController);
+        controller.setGameView(gameView);
 
         startView.setNewGameAction(() -> {
             setupView.clearValidationError();
-            cardLayout.show(screens, SETUP_SCREEN);
+            cards.show(screens, SETUP);
         });
-        // Called only after the game has been initialized successfully.
-        setupController.setOnGameStarted(() ->
-                cardLayout.show(screens, GAME_SCREEN));
+        setupController.setOnGameStarted(() -> cards.show(screens, GAME));
 
         JFrame frame = new JFrame("TIGGER - Ludo Game");
-
-        frame.setDefaultCloseOperation(
-                JFrame.DISPOSE_ON_CLOSE);
-
-     // Allow the application to remain usable on smaller screens.
-     // Scrolling affects presentation only and does not change game logic.
-     JScrollPane screenScrollPane = new JScrollPane(screens);
-
-     screenScrollPane.setBorder(null);
-
-     screenScrollPane.setHorizontalScrollBarPolicy(
-             JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);
-
-     screenScrollPane.setVerticalScrollBarPolicy(
-             JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED);
-
-     screenScrollPane.getVerticalScrollBar()
-             .setUnitIncrement(20);
-
-     screenScrollPane.getHorizontalScrollBar()
-             .setUnitIncrement(20);
-
-     frame.setContentPane(screenScrollPane);
-
+        frame.setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
+        JScrollPane scrolling = new JScrollPane(screens);
+        scrolling.setBorder(null);
+        scrolling.setHorizontalScrollBarPolicy(
+                JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);
+        scrolling.setVerticalScrollBarPolicy(
+                JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED);
+        scrolling.getVerticalScrollBar().setUnitIncrement(20);
+        scrolling.getHorizontalScrollBar().setUnitIncrement(20);
+        frame.setContentPane(scrolling);
         frame.addWindowListener(new WindowAdapter() {
             @Override
             public void windowClosing(WindowEvent event) {
-                gameController.setGameView(null);
+                eventController.reset();
+                publication.detach();
+                controller.setStateChangedAction(null);
+                controller.setGameView(null);
             }
         });
-
-     // Calculate the window's preferred size.
         frame.pack();
-
-        // Get the usable screen area, excluding the taskbar.
-        Rectangle screenBounds = GraphicsEnvironment
-                .getLocalGraphicsEnvironment()
+        Rectangle area = GraphicsEnvironment.getLocalGraphicsEnvironment()
                 .getMaximumWindowBounds();
-
-        Dimension preferredSize = frame.getSize();
-
-        // Never open the window larger than the usable screen.
-        int windowWidth = Math.min(
-                preferredSize.width,
-                screenBounds.width);
-
-        int windowHeight = Math.min(
-                preferredSize.height,
-                screenBounds.height);
-
-        frame.setSize(windowWidth, windowHeight);
-
-        // Center the window on the available screen.
+        Dimension preferred = frame.getSize();
+        int width = Math.min(preferred.width, area.width);
+        int height = Math.min(preferred.height, area.height);
+        frame.setSize(width, height);
         frame.setLocation(
-                screenBounds.x + (screenBounds.width - windowWidth) / 2,
-                screenBounds.y + (screenBounds.height - windowHeight) / 2);
-
-        cardLayout.show(screens, START_SCREEN);
+                area.x + (area.width - width) / 2,
+                area.y + (area.height - height) / 2);
+        cards.show(screens, START);
         frame.setVisible(true);
+    }
+
+    /** Creates a publisher for each game; subscriptions never cross games. */
+    private static final class GamePublication {
+        private final GameController controller;
+        private final GameStateListener boardListener;
+        private final GameStateListener gameListener;
+        private Game activeGame;
+        private GameStatePublisher publisher;
+
+        private GamePublication(GameController controller,
+                GameStateListener boardListener, GameStateListener gameListener) {
+            this.controller = java.util.Objects.requireNonNull(controller);
+            this.boardListener = java.util.Objects.requireNonNull(boardListener);
+            this.gameListener = java.util.Objects.requireNonNull(gameListener);
+            if (boardListener == gameListener) {
+                throw new IllegalArgumentException("Listeners must be distinct");
+            }
+        }
+
+        private void publish() {
+            Game next = controller.getGame();
+            if (next != activeGame) {
+                detach();
+                if (next != null) {
+                    activeGame = next;
+                    publisher = new GameStatePublisher();
+                    publisher.addListener(boardListener);
+                    publisher.addListener(gameListener);
+                }
+            }
+            if (publisher != null) {
+                publisher.publish(next);
+            }
+        }
+
+        private void detach() {
+            if (publisher != null) {
+                publisher.removeListener(boardListener);
+                publisher.removeListener(gameListener);
+            }
+            publisher = null;
+            activeGame = null;
+        }
     }
 }

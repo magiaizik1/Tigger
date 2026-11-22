@@ -6,6 +6,7 @@ import javax.swing.SwingUtilities;
 
 import Model.GameSettings;
 import Model.PlayerConfig;
+import Model.StorageException;
 import View.GameSetupView;
 
 public class GameSetupController {
@@ -69,6 +70,10 @@ public class GameSetupController {
         // Initialize the game using the shared controller.
         try {
             gameController.startGame(settings);
+
+        } catch (StorageException exception) {
+            showError(exception, "Unable to load the required question bank.");
+            return;
 
         } catch (IllegalArgumentException |
                  IllegalStateException exception) {
