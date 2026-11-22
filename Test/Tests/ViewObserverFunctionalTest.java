@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.awt.Component;
 import java.awt.Container;
 import java.awt.Graphics2D;
+import java.awt.Point;
 import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
 import java.util.ArrayList;
@@ -25,8 +26,8 @@ import View.BoardView;
 import View.GameView;
 
 /**
- * Real Publisher-to-View contracts from I2-M3/M4.
- * No adapter is used to hide a missing listener implementation.
+ * Publisher-to-View integration using the agreed real listener contract.
+ * No test adapter hides a missing listener implementation in the product.
  */
 class ViewObserverFunctionalTest {
 
@@ -111,12 +112,10 @@ class ViewObserverFunctionalTest {
         });
 
         assertTrue(
-                onEdt(() -> labelTexts(view))
-                        .contains("First's turn"));
+                onEdt(() -> labelTexts(view)).contains("First's turn"));
 
         assertTrue(
-                onEdt(() -> labelTexts(view))
-                        .contains("Regular die: 2"));
+                onEdt(() -> labelTexts(view)).contains("Regular die: 2"));
 
         onEdt(() -> {
             publisher.publish(second);
@@ -124,16 +123,13 @@ class ViewObserverFunctionalTest {
         });
 
         assertTrue(
-                onEdt(() -> labelTexts(view))
-                        .contains("Second's turn"));
+                onEdt(() -> labelTexts(view)).contains("Second's turn"));
 
         assertTrue(
-                onEdt(() -> labelTexts(view))
-                        .contains("Regular die: 4"));
+                onEdt(() -> labelTexts(view)).contains("Regular die: 4"));
 
         assertFalse(
-                onEdt(() -> labelTexts(view))
-                        .contains("First's turn"));
+                onEdt(() -> labelTexts(view)).contains("First's turn"));
 
         onEdt(() -> {
             publisher.removeListener(listener);
@@ -142,15 +138,253 @@ class ViewObserverFunctionalTest {
         });
 
         assertTrue(
-                onEdt(() -> labelTexts(view))
-                        .contains("Second's turn"));
+                onEdt(() -> labelTexts(view)).contains("Second's turn"));
 
         assertTrue(
-                onEdt(() -> labelTexts(view))
-                        .contains("Regular die: 4"));
+                onEdt(() -> labelTexts(view)).contains("Regular die: 4"));
     }
 
-    // Use a separate EDT turn to allow ordinary invokeLater refreshes to finish.
+    @Test
+    void onePublisherUpdatesBothRealViewsAfterCaptureAndStopsUpdatingRemovedViews()
+            throws Exception {
+
+        BoardView board = onEdt(BoardView::new);
+        GameView gameView = onEdt(GameView::new);
+
+        GameStateListener boardListener = assertInstanceOf(
+                GameStateListener.class,
+                board,
+                "I2-M3 real listener required");
+
+        GameStateListener gameListener = assertInstanceOf(
+                GameStateListener.class,
+                gameView,
+                "I2-M4 real listener required");
+
+        GameStatePublisher publisher = new GameStatePublisher();
+
+        MovementService movement = new MovementService(
+                new RouteResolver(),
+                new BlockService(),
+                new CaptureService());
+
+        Player red = new Player("Red", PlayerColor.RED, 1);
+        Player blue = new Player("Blue", PlayerColor.BLUE, 5);
+
+        Token mover = red.getTokens().get(0);
+        Token victim = blue.getTokens().get(0);
+
+        red.getTokens().subList(1, 4).forEach(Token::finish);
+        blue.getTokens().subList(1, 4).forEach(Token::finish);
+
+        mover.enterCommonPath(
+                TestBoards.pos(BoardPath.COMMON_52, 41));
+
+        victim.enterCommonPath(
+                TestBoards.pos(BoardPath.COMMON_52, 44));
+
+        Game current = new Game(
+                List.of(red, blue),
+                TestBoards.create(Difficulty.EASY),
+                Difficulty.EASY,
+                movement);
+
+        Point oldPoint = onEdt(
+                () -> probePoint(current.getBoard(), red, mover));
+
+        Point destination = onEdt(
+                () -> probePoint(current.getBoard(), blue, victim));
+
+        Player castleProbeOwner =
+                new Player("Castle probe", PlayerColor.BLUE, 501);
+
+        Point castle = onEdt(
+                () -> probePoint(
+                        current.getBoard(),
+                        castleProbeOwner,
+                        castleProbeOwner.getTokens().get(0)));
+
+        AtomicInteger selected = new AtomicInteger(-1);
+        AtomicInteger embeddedSelected = new AtomicInteger(-1);
+
+        onEdt(() -> {
+            board.setTokenSelectionHandler(selected::set);
+            gameView.setTokenSelectionAction(embeddedSelected::set);
+
+            publisher.addListener(boardListener);
+            publisher.addListener(gameListener);
+            publisher.publish(current);
+
+            gameView.setTokenSelectionEnabled(true);
+            return null;
+        });
+
+        BoardView embedded = onEdt(() -> findBoard(gameView));
+
+        assertEquals(
+                Set.of(mover.getId(), victim.getId()),
+                onEdt(() -> selectableIds(board, selected)));
+
+        assertEquals(
+                Set.of(mover.getId(), victim.getId()),
+                onEdt(() -> selectableIds(embedded, embeddedSelected)));
+
+        assertTrue(
+                onEdt(() -> labelTexts(gameView)).contains("Red's turn"));
+
+        onEdt(() -> {
+            DiceRollResult roll =
+                    new DiceRollResult(Difficulty.EASY, 3, null);
+
+            current.getTurnManager().registerRoll(current, roll);
+
+            Move move = movement.getLegalMoves(current, roll).stream()
+                    .filter(candidate -> candidate.getToken() == mover)
+                    .findFirst()
+                    .orElseThrow();
+
+            MoveResult result = movement.executeMove(current, move);
+
+            assertEquals(List.of(victim), result.getCapturedTokens());
+
+            current.getTurnManager()
+                    .registerCompletedMovement(current, result);
+
+            current.getTurnManager().completeSpecialEvents(current);
+
+            publisher.publish(current);
+            gameView.setTokenSelectionEnabled(true);
+            return null;
+        });
+
+        assertTrue(victim.isInCastle());
+
+        assertEquals(
+                TestBoards.pos(BoardPath.COMMON_52, 44),
+                mover.getPosition());
+
+        assertEquals(
+                Set.of(mover.getId(), victim.getId()),
+                onEdt(() -> selectableIds(board, selected)));
+
+        assertEquals(
+                Set.of(mover.getId(), victim.getId()),
+                onEdt(() -> selectableIds(embedded, embeddedSelected)));
+
+        assertTrue(
+                onEdt(() -> labelTexts(gameView)).contains("Blue's turn"));
+
+        onEdt(() -> {
+            assertClick(board, selected, oldPoint, -1);
+            assertClick(embedded, embeddedSelected, oldPoint, -1);
+
+            assertClick(board, selected, destination, mover.getId());
+            assertClick(
+                    embedded,
+                    embeddedSelected,
+                    destination,
+                    mover.getId());
+
+            assertClick(board, selected, castle, victim.getId());
+            assertClick(
+                    embedded,
+                    embeddedSelected,
+                    castle,
+                    victim.getId());
+
+            return null;
+        });
+
+        Game replacement =
+                game("Replacement", PlayerColor.GREEN, 201);
+
+        onEdt(() -> {
+            publisher.removeListener(boardListener);
+            publisher.removeListener(gameListener);
+            publisher.publish(replacement);
+            return null;
+        });
+
+        assertEquals(
+                Set.of(mover.getId(), victim.getId()),
+                onEdt(() -> selectableIds(board, selected)));
+
+        assertTrue(
+                onEdt(() -> labelTexts(gameView)).contains("Blue's turn"));
+
+        assertFalse(
+                onEdt(() -> labelTexts(gameView))
+                        .contains("Replacement's turn"));
+    }
+
+    private static Point probePoint(
+            Board model, Player owner, Token token) {
+
+        BoardView probe = new BoardView();
+        probe.setBoard(model);
+        probe.setTokens(List.of(token));
+        probe.setCurrentPlayer(owner);
+
+        AtomicInteger selected = new AtomicInteger(-1);
+        probe.setTokenSelectionHandler(selected::set);
+
+        selectableIds(probe, selected);
+
+        for (int y = 4; y < 640; y += 8) {
+            for (int x = 4; x < 640; x += 8) {
+                selected.set(-1);
+                dispatchClick(probe, new Point(x, y));
+
+                if (selected.get() == token.getId()) {
+                    return new Point(x, y);
+                }
+            }
+        }
+
+        throw new AssertionError("Probe token is not selectable");
+    }
+
+    private static void assertClick(
+            BoardView view,
+            AtomicInteger selected,
+            Point point,
+            int expected) {
+
+        selected.set(-1);
+        dispatchClick(view, point);
+        assertEquals(expected, selected.get());
+    }
+
+    private static void dispatchClick(BoardView view, Point point) {
+        view.dispatchEvent(
+                new MouseEvent(
+                        view,
+                        MouseEvent.MOUSE_CLICKED,
+                        0, 0,
+                        point.x, point.y,
+                        1, false,
+                        MouseEvent.BUTTON1));
+    }
+
+    private static BoardView findBoard(Container parent) {
+        for (Component child : parent.getComponents()) {
+            if (child instanceof BoardView board) {
+                return board;
+            }
+
+            if (child instanceof Container nested) {
+                BoardView found = findBoard(nested);
+
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    // Separate EDT turns allow ordinary invokeLater refreshes to finish.
     private static <T> T onEdt(Supplier<T> operation)
             throws Exception {
 
@@ -163,9 +397,7 @@ class ViewObserverFunctionalTest {
     }
 
     private static Game game(
-            String name,
-            PlayerColor color,
-            int firstId) {
+            String name, PlayerColor color, int firstId) {
 
         Player owner = new Player(name, color, firstId);
 
@@ -175,7 +407,7 @@ class ViewObserverFunctionalTest {
                         ? PlayerColor.YELLOW : PlayerColor.BLUE,
                 firstId + 4);
 
-        // One active token keeps stale/new selection identities unambiguous.
+        // One displayed token makes stale/new identities unambiguous.
         for (int i = 1; i < owner.getTokens().size(); i++) {
             owner.getTokens().get(i).finish();
         }
@@ -190,8 +422,7 @@ class ViewObserverFunctionalTest {
     }
 
     private static Set<Integer> selectableIds(
-            BoardView view,
-            AtomicInteger selected) {
+            BoardView view, AtomicInteger selected) {
 
         view.setSize(640, 640);
 
@@ -211,15 +442,7 @@ class ViewObserverFunctionalTest {
         for (int y = 4; y < 640; y += 8) {
             for (int x = 4; x < 640; x += 8) {
                 selected.set(-1);
-
-                view.dispatchEvent(
-                        new MouseEvent(
-                                view,
-                                MouseEvent.MOUSE_CLICKED,
-                                0, 0,
-                                x, y,
-                                1, false,
-                                MouseEvent.BUTTON1));
+                dispatchClick(view, new Point(x, y));
 
                 if (selected.get() >= 0) {
                     ids.add(selected.get());
@@ -238,9 +461,7 @@ class ViewObserverFunctionalTest {
                     && label.getText() != null) {
 
                 texts.add(
-                        label.getText()
-                                .replaceAll("\\s+", " ")
-                                .trim());
+                        label.getText().replaceAll("\\s+", " ").trim());
             }
 
             if (child instanceof Container nested) {

@@ -9,8 +9,8 @@ import org.junit.jupiter.api.Test;
 import Model.*;
 
 /**
- * Section 4.4.1: factory products.
- * Complements the existing BoardGeneratorTest without duplicating it.
+ * Focused Factory Method product checks.
+ * Existing BoardGeneratorTest continues to verify generated boards.
  */
 class BoardLayoutCreatorFunctionalTest {
 
@@ -52,7 +52,6 @@ class BoardLayoutCreatorFunctionalTest {
         BoardLayout first = creator.createLayout();
         BoardLayout second = creator.createLayout();
 
-        // Verify public configuration values, not implementation identity.
         for (BoardLayout layout : List.of(first, second)) {
             assertEquals(lengths, layout.getCommonPathLengths());
             assertEquals(safe, layout.getSafeSquareCount());

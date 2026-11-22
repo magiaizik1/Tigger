@@ -9,9 +9,8 @@ import java.util.Map;
 import Model.*;
 
 /**
- * Deterministic valid input boards, built without BoardGenerator or RouteResolver.
- * Fixed starts/arrows follow the board coordinate tables supplied with the project.
- * Special-square placement is test data, not a requirement on random generation.
+ * Deterministic valid boards for functional tests.
+ * Expected routes are not calculated by production movement services.
  */
 final class TestBoards {
 
@@ -60,16 +59,12 @@ final class TestBoards {
 
         PlayerColor[] colors = level == Difficulty.EASY
                 ? new PlayerColor[] {
-                    PlayerColor.GREEN,
-                    PlayerColor.YELLOW,
-                    PlayerColor.BLUE,
-                    PlayerColor.RED
+                    PlayerColor.GREEN, PlayerColor.YELLOW,
+                    PlayerColor.BLUE, PlayerColor.RED
                 }
                 : new PlayerColor[] {
-                    PlayerColor.RED,
-                    PlayerColor.GREEN,
-                    PlayerColor.YELLOW,
-                    PlayerColor.BLUE
+                    PlayerColor.RED, PlayerColor.GREEN,
+                    PlayerColor.YELLOW, PlayerColor.BLUE
                 };
 
         int[] inner = {51, 12, 25, 38};
@@ -80,10 +75,8 @@ final class TestBoards {
 
         if (level != Difficulty.EASY) {
             PlayerColor[] outerColors = {
-                PlayerColor.GREEN,
-                PlayerColor.YELLOW,
-                PlayerColor.BLUE,
-                PlayerColor.RED
+                PlayerColor.GREEN, PlayerColor.YELLOW,
+                PlayerColor.BLUE, PlayerColor.RED
             };
 
             int[] middle = level == Difficulty.MEDIUM
@@ -115,8 +108,15 @@ final class TestBoards {
     }
 
     static Board create(Difficulty level) {
-        List<BoardPath> paths = new ArrayList<>();
+        return create(level, false);
+    }
 
+    /**
+     * Rotates question difficulties while preserving geometry and all
+     * non-question features, allowing question colors to be isolated.
+     */
+    static Board create(Difficulty level, boolean rotateQuestions) {
+        List<BoardPath> paths = new ArrayList<>();
         paths.add(path(BoardPath.COMMON_52, 52, null));
 
         if (level != Difficulty.EASY) {
@@ -141,15 +141,8 @@ final class TestBoards {
         arrows(level).forEach((position, color) ->
                 mark(byId, position, SquareType.ARROW, color, null));
 
-        // Reserve known locations for movement and landing scenarios.
-        // NORMAL: index 44 in EASY, index 4 otherwise.
-        // SAFE: index 3. QUESTION/SURPRISE: indices 6/7 in MEDIUM/HARD.
-        mark(
-                byId,
-                pos(outer(level), 3),
-                SquareType.SAFE,
-                null,
-                null);
+        // Known fixture locations used by movement and landing scenarios.
+        mark(byId, pos(outer(level), 3), SquareType.SAFE, null, null);
 
         if (level != Difficulty.EASY) {
             mark(
@@ -202,29 +195,35 @@ final class TestBoards {
         }
 
         fill(paths, safe - 1, SquareType.SAFE, null);
-
-        fill(
-                paths,
-                Math.max(0, surprises - 1),
-                SquareType.SURPRISE,
-                null);
+        fill(paths, Math.max(0, surprises - 1), SquareType.SURPRISE, null);
 
         Map<PlayerColor, BoardPath> homes =
                 new EnumMap<>(PlayerColor.class);
 
         for (PlayerColor color : PlayerColor.values()) {
-            homes.put(
-                    color,
-                    path(BoardPath.homeId(color), 6, color));
+            homes.put(color, path(BoardPath.homeId(color), 6, color));
+        }
+
+        if (rotateQuestions) {
+            for (BoardPath boardPath : paths) {
+                for (Square square : boardPath.getSquares()) {
+                    if (square.getType() == SquareType.QUESTION) {
+                        square.setQuestionDifficulty(
+                                switch (square.getQuestionDifficulty()) {
+                                    case EASY -> Difficulty.MEDIUM;
+                                    case MEDIUM -> Difficulty.HARD;
+                                    case HARD -> Difficulty.EASY;
+                                });
+                    }
+                }
+            }
         }
 
         return new Board(level, paths, homes, starts);
     }
 
     private static BoardPath path(
-            String id,
-            int length,
-            PlayerColor home) {
+            String id, int length, PlayerColor home) {
 
         List<Square> squares = new ArrayList<>();
 
@@ -284,7 +283,7 @@ final class TestBoards {
 
                 int index = square.getIndex();
 
-                // Keep movement intervals and designated fixture squares free.
+                // Preserve movement intervals and designated normal squares.
                 if (square.getType() != SquareType.NORMAL
                         || index == 4
                         || (index >= 40 && index <= 49)

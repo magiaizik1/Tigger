@@ -21,7 +21,7 @@ import org.junit.jupiter.api.Test;
 import Model.*;
 import View.BoardView;
 
-/** Public mouse interaction and rendering; no private hit-area access. */
+/** Public rendering and mouse interaction without private hit-area access. */
 class BoardViewFunctionalTest {
 
     @Test
@@ -49,11 +49,9 @@ class BoardViewFunctionalTest {
                     view.setTokenSelectionHandler(selected::set);
 
                     paint(view);
-
                     Point oldPoint = findClickableToken(view, selected);
 
                     finishing.finish();
-
                     view.setTokens(List.of(finishing, other));
                     view.refreshBoard();
                     paint(view);
@@ -67,7 +65,6 @@ class BoardViewFunctionalTest {
                             "A finished token must not leave an active board target");
 
                     findClickableToken(view, selected);
-
                     assertEquals(other.getId(), selected.get());
                 }
             }
@@ -80,7 +77,6 @@ class BoardViewFunctionalTest {
 
         SwingUtilities.invokeAndWait(() -> {
             Board board = TestBoards.create(Difficulty.EASY);
-
             Player red = new Player("Red", PlayerColor.RED, 1);
             Player blue = new Player("Blue", PlayerColor.BLUE, 5);
 
@@ -92,7 +88,6 @@ class BoardViewFunctionalTest {
 
             AtomicInteger castleSelection = new AtomicInteger(-1);
             castleProbe.setTokenSelectionHandler(castleSelection::set);
-
             paint(castleProbe);
 
             Point castlePoint =
@@ -110,17 +105,13 @@ class BoardViewFunctionalTest {
                     new CaptureService());
 
             Game game = new Game(
-                    List.of(red, blue),
-                    board,
-                    Difficulty.EASY,
-                    movement);
+                    List.of(red, blue), board, Difficulty.EASY, movement);
 
             BoardView targetProbe =
                     view(board, blue, List.of(captured));
 
             AtomicInteger targetSelection = new AtomicInteger(-1);
             targetProbe.setTokenSelectionHandler(targetSelection::set);
-
             paint(targetProbe);
 
             Point targetPoint =
@@ -131,7 +122,6 @@ class BoardViewFunctionalTest {
 
             AtomicInteger selected = new AtomicInteger(-1);
             view.setTokenSelectionHandler(selected::set);
-
             paint(view);
 
             game.getTurnManager().registerRoll(
@@ -147,9 +137,7 @@ class BoardViewFunctionalTest {
 
             MoveResult result = movement.executeMove(game, move);
 
-            assertEquals(
-                    List.of(captured),
-                    result.getCapturedTokens());
+            assertEquals(List.of(captured), result.getCapturedTokens());
 
             view.refreshBoard();
             paint(view);
@@ -162,7 +150,6 @@ class BoardViewFunctionalTest {
         });
     }
 
-    /** I2-M3: exact identity across owners, states and available rings. */
     @Test
     void individualCastleCommonAndHomeTokensReportTheirExactIdsInEveryDifficulty()
             throws Exception {
@@ -178,7 +165,6 @@ class BoardViewFunctionalTest {
                             100 + color.ordinal() * 4);
 
                     Token token = owner.getTokens().get(2);
-
                     List<BoardPosition> places = new ArrayList<>();
                     places.add(null);
 
@@ -187,8 +173,7 @@ class BoardViewFunctionalTest {
                     }
 
                     places.add(
-                            new BoardPosition(
-                                    BoardPath.homeId(color), 2));
+                            new BoardPosition(BoardPath.homeId(color), 2));
 
                     for (BoardPosition position : places) {
                         if (position == null) {
@@ -213,9 +198,7 @@ class BoardViewFunctionalTest {
                         });
 
                         paint(view);
-
-                        Point point =
-                                findClickableToken(view, selected);
+                        Point point = findClickableToken(view, selected);
 
                         assertEquals(token.getId(), selected.get());
 
@@ -241,7 +224,6 @@ class BoardViewFunctionalTest {
 
         SwingUtilities.invokeAndWait(() -> {
             Board board = TestBoards.create(Difficulty.EASY);
-
             Player red = new Player("Red", PlayerColor.RED, 1);
             Player blue = new Player("Blue", PlayerColor.BLUE, 5);
 
@@ -255,12 +237,10 @@ class BoardViewFunctionalTest {
                     board.getStartPosition(PlayerColor.BLUE));
 
             AtomicInteger selected = new AtomicInteger(-1);
-
             BoardView view = view(board, red, List.of(moving));
             view.setTokenSelectionHandler(selected::set);
 
             paint(view);
-
             Point oldPoint = findClickableToken(view, selected);
 
             moving.enterCommonPath(
@@ -268,16 +248,13 @@ class BoardViewFunctionalTest {
 
             view.refreshBoard();
             paint(view);
-
             selected.set(-1);
 
             Point newPoint = findClickableToken(view, selected);
-
             assertNotEquals(oldPoint, newPoint);
 
             selected.set(-1);
             click(view, oldPoint);
-
             assertEquals(-1, selected.get());
 
             BoardView otherProbe =
@@ -285,7 +262,6 @@ class BoardViewFunctionalTest {
 
             AtomicInteger otherId = new AtomicInteger(-1);
             otherProbe.setTokenSelectionHandler(otherId::set);
-
             paint(otherProbe);
 
             Point otherPoint =
@@ -315,28 +291,34 @@ class BoardViewFunctionalTest {
             Token second = red.getTokens().get(1);
 
             first.enterCommonPath(
-                    new BoardPosition(BoardPath.COMMON_52, 41));
+                    TestBoards.pos(BoardPath.COMMON_52, 41));
 
             second.enterCommonPath(first.getPosition());
 
             BoardView view =
                     view(board, red, List.of(first, second));
 
-            Set<Integer> ids = new HashSet<>();
-            view.setTokenSelectionHandler(ids::add);
+            Set<Integer> selected = new HashSet<>();
+            view.setTokenSelectionHandler(selected::add);
 
             paint(view);
+            scanClicks(view);
 
-            for (int y = 4; y < 640; y += 8) {
-                for (int x = 4; x < 640; x += 8) {
-                    click(view, new Point(x, y));
-                }
-            }
+            Set<Integer> before = Set.copyOf(selected);
+            selected.clear();
 
-            assertEquals(
-                    Set.of(first.getId(), second.getId()),
-                    ids,
-                    "I2-M3: shared-square tokens need independently usable hit targets");
+            view.refreshBoard();
+            paint(view);
+            scanClicks(view);
+
+            Set<Integer> after = Set.copyOf(selected);
+            Set<Integer> expected =
+                    Set.of(first.getId(), second.getId());
+
+            assertAll(
+                    "Each shared-square token is selectable before and after refresh",
+                    () -> assertEquals(expected, before, "Before refresh"),
+                    () -> assertEquals(expected, after, "After refresh"));
         });
     }
 
@@ -345,156 +327,92 @@ class BoardViewFunctionalTest {
             throws Exception {
 
         SwingUtilities.invokeAndWait(() -> {
-            Board board = TestBoards.create(Difficulty.MEDIUM);
-            Player red = new Player("Red", PlayerColor.RED, 1);
-            Token marker = red.getTokens().get(0);
+            for (Difficulty level : new Difficulty[] {
+                    Difficulty.MEDIUM, Difficulty.HARD}) {
 
-            for (Difficulty difficulty : Difficulty.values()) {
-                BoardPosition position = board.getCommonPaths().stream()
-                        .flatMap(path -> path.getSquares().stream())
-                        .filter(square ->
-                                square.getType() == SquareType.QUESTION
-                                        && square.getQuestionDifficulty()
-                                                == difficulty)
-                        .findFirst()
-                        .orElseThrow()
-                        .getPosition();
+                Board board = TestBoards.create(level);
+                Board rotated = TestBoards.create(level, true);
 
-                marker.enterCommonPath(position);
+                Player red = new Player("Red", PlayerColor.RED, 1);
+                Token marker = red.getTokens().get(0);
 
-                BoardView view =
-                        view(board, red, List.of(marker));
+                for (Difficulty questionLevel : Difficulty.values()) {
+                    BoardPosition position = board.getCommonPaths().stream()
+                            .flatMap(path -> path.getSquares().stream())
+                            .filter(square ->
+                                    square.getType() == SquareType.QUESTION
+                                            && square.getQuestionDifficulty()
+                                                    == questionLevel)
+                            .findFirst()
+                            .orElseThrow()
+                            .getPosition();
 
-                AtomicInteger chosen = new AtomicInteger(-1);
-                view.setTokenSelectionHandler(chosen::set);
+                    Difficulty changedLevel = switch (questionLevel) {
+                        case EASY -> Difficulty.MEDIUM;
+                        case MEDIUM -> Difficulty.HARD;
+                        case HARD -> Difficulty.EASY;
+                    };
 
-                paint(view);
+                    assertEquals(
+                            changedLevel,
+                            rotated.getSquare(position)
+                                    .getQuestionDifficulty());
 
-                // Locate an observable region without private layout formulas.
-                Point region = findClickableToken(view, chosen);
+                    marker.enterCommonPath(position);
 
-                view.setTokens(List.of());
+                    BoardView original =
+                            view(board, red, List.of(marker));
 
-                for (int refresh = 0; refresh < 2; refresh++) {
-                    view.refreshBoard();
-                    view.setSize(640, 640);
+                    AtomicInteger chosen = new AtomicInteger(-1);
+                    original.setTokenSelectionHandler(chosen::set);
+                    paint(original);
 
-                    BufferedImage image = new BufferedImage(
-                            640, 640, BufferedImage.TYPE_INT_ARGB);
+                    Point region = findClickableToken(original, chosen);
 
-                    Graphics2D graphics = image.createGraphics();
+                    original.setTokens(List.of());
+                    BoardView changed = view(rotated, red, List.of());
 
-                    try {
-                        view.paint(graphics);
-                    } finally {
-                        graphics.dispose();
-                    }
+                    for (int refresh = 0; refresh < 3; refresh++) {
+                        original.refreshBoard();
+                        changed.refreshBoard();
 
-                    boolean matchingHue = false;
+                        BufferedImage a = render(original);
+                        BufferedImage b = render(changed);
 
-                    for (int dy = -8; dy <= 8; dy++) {
-                        for (int dx = -8; dx <= 8; dx++) {
-                            int x = region.x + dx;
-                            int y = region.y + dy;
+                        int matchingChangedPixels = 0;
 
-                            if (x < 0 || x >= 640 || y < 0 || y >= 640) {
-                                continue;
+                        for (int dy = -8; dy <= 8; dy++) {
+                            for (int dx = -8; dx <= 8; dx++) {
+                                int x = region.x + dx;
+                                int y = region.y + dy;
+
+                                if (x < 0 || x >= 640
+                                        || y < 0 || y >= 640) {
+                                    continue;
+                                }
+
+                                if (a.getRGB(x, y) != b.getRGB(x, y)
+                                        && questionHue(
+                                                new Color(a.getRGB(x, y), true),
+                                                questionLevel)
+                                        && questionHue(
+                                                new Color(b.getRGB(x, y), true),
+                                                changedLevel)) {
+
+                                    matchingChangedPixels++;
+                                }
                             }
-
-                            Color color = new Color(
-                                    image.getRGB(x, y), true);
-
-                            boolean matches = switch (difficulty) {
-                                case EASY ->
-                                    color.getGreen() > color.getRed() + 20
-                                            && color.getGreen()
-                                                    > color.getBlue() + 20;
-
-                                case MEDIUM ->
-                                    color.getRed() > 170
-                                            && color.getGreen() > 140
-                                            && color.getBlue()
-                                                    < color.getRed() - 30
-                                            && color.getBlue()
-                                                    < color.getGreen() - 30;
-
-                                case HARD ->
-                                    color.getRed() > color.getGreen() + 50
-                                            && color.getRed()
-                                                    > color.getBlue() + 50;
-                            };
-
-                            matchingHue |= matches;
                         }
-                    }
 
-                    assertTrue(
-                            matchingHue,
-                            "FR-30: missing question hue for " + difficulty);
+                        // Unchanged decorations cannot satisfy this assertion.
+                        assertTrue(
+                                matchingChangedPixels >= 3,
+                                "Question-specific color transition missing: "
+                                        + level + " / " + questionLevel);
+                    }
                 }
             }
         });
-    }
-
-    private static void paint(BoardView view) {
-        view.setSize(640, 640);
-
-        BufferedImage image = new BufferedImage(
-                640, 640, BufferedImage.TYPE_INT_ARGB);
-
-        Graphics2D graphics = image.createGraphics();
-
-        try {
-            view.paint(graphics);
-        } finally {
-            graphics.dispose();
-        }
-    }
-
-    private static void click(BoardView view, Point point) {
-        view.dispatchEvent(
-                new MouseEvent(
-                        view,
-                        MouseEvent.MOUSE_CLICKED,
-                        0,
-                        0,
-                        point.x,
-                        point.y,
-                        1,
-                        false,
-                        MouseEvent.BUTTON1));
-    }
-
-    private static BoardView view(
-            Board board,
-            Player player,
-            List<Token> tokens) {
-
-        BoardView view = new BoardView();
-        view.setBoard(board);
-        view.setTokens(tokens);
-        view.setCurrentPlayer(player);
-
-        return view;
-    }
-
-    private static Point findClickableToken(
-            BoardView view,
-            AtomicInteger selected) {
-
-        // Probe public UI coordinates instead of private hit-area structures.
-        for (int y = 4; y < 640; y += 8) {
-            for (int x = 4; x < 640; x += 8) {
-                Point point = new Point(x, y);
-                click(view, point);
-
-                if (selected.get() >= 0) {
-                    return point;
-                }
-            }
-        }
-
-        throw new AssertionError("No displayed token could be selected");
     }
 
     @Test
@@ -510,7 +428,6 @@ class BoardViewFunctionalTest {
                         new Player("Red", PlayerColor.RED, 1);
 
                 Token token = player.getTokens().get(0);
-
                 token.enterCommonPath(
                         board.getStartPosition(PlayerColor.RED));
 
@@ -579,19 +496,18 @@ class BoardViewFunctionalTest {
             view.setTokenSelectionHandler(selected::set);
 
             paint(view);
-
             Point tokenPoint = findClickableToken(view, selected);
 
             selected.set(-1);
             view.setEnabled(false);
-
             click(view, tokenPoint);
+
             assertEquals(-1, selected.get());
 
             view.setEnabled(true);
             view.setTokenSelectionHandler(null);
-
             click(view, tokenPoint);
+
             assertEquals(-1, selected.get());
         });
     }
@@ -617,7 +533,6 @@ class BoardViewFunctionalTest {
             view.setTokenSelectionHandler(selected::set);
 
             paint(view);
-
             Point oldPoint = findClickableToken(view, selected);
 
             view.setTokens(List.of());
@@ -649,5 +564,90 @@ class BoardViewFunctionalTest {
 
             assertEquals(0, submissions.get());
         });
+    }
+
+    private static boolean questionHue(Color color, Difficulty level) {
+        return switch (level) {
+            case EASY ->
+                color.getGreen() > color.getRed() + 20
+                        && color.getGreen() > color.getBlue() + 20;
+
+            case MEDIUM ->
+                color.getRed() > 170
+                        && color.getGreen() > 140
+                        && color.getBlue() < color.getRed() - 30
+                        && color.getBlue() < color.getGreen() - 30;
+
+            case HARD ->
+                color.getRed() > color.getGreen() + 50
+                        && color.getRed() > color.getBlue() + 50;
+        };
+    }
+
+    private static BufferedImage render(BoardView view) {
+        view.setSize(640, 640);
+
+        BufferedImage image = new BufferedImage(
+                640, 640, BufferedImage.TYPE_INT_ARGB);
+
+        Graphics2D graphics = image.createGraphics();
+
+        try {
+            view.paint(graphics);
+        } finally {
+            graphics.dispose();
+        }
+
+        return image;
+    }
+
+    private static void paint(BoardView view) {
+        render(view);
+    }
+
+    private static void scanClicks(BoardView view) {
+        for (int y = 4; y < 640; y += 8) {
+            for (int x = 4; x < 640; x += 8) {
+                click(view, new Point(x, y));
+            }
+        }
+    }
+
+    private static void click(BoardView view, Point point) {
+        view.dispatchEvent(
+                new MouseEvent(
+                        view,
+                        MouseEvent.MOUSE_CLICKED,
+                        0, 0,
+                        point.x, point.y,
+                        1, false,
+                        MouseEvent.BUTTON1));
+    }
+
+    private static BoardView view(
+            Board board, Player player, List<Token> tokens) {
+
+        BoardView view = new BoardView();
+        view.setBoard(board);
+        view.setTokens(tokens);
+        view.setCurrentPlayer(player);
+        return view;
+    }
+
+    private static Point findClickableToken(
+            BoardView view, AtomicInteger selected) {
+
+        for (int y = 4; y < 640; y += 8) {
+            for (int x = 4; x < 640; x += 8) {
+                Point point = new Point(x, y);
+                click(view, point);
+
+                if (selected.get() >= 0) {
+                    return point;
+                }
+            }
+        }
+
+        throw new AssertionError("No displayed token could be selected");
     }
 }

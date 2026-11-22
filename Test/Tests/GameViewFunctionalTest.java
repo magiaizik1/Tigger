@@ -31,7 +31,7 @@ import Model.*;
 import View.BoardView;
 import View.GameView;
 
-/** Visible feedback and action availability through public Swing behavior. */
+/** Public Swing presentation and controller-supplied action availability. */
 class GameViewFunctionalTest {
 
     @Test
@@ -55,18 +55,7 @@ class GameViewFunctionalTest {
             BoardView boardView =
                     components(view, BoardView.class).get(0);
 
-            boardView.setSize(640, 640);
-
-            BufferedImage image = new BufferedImage(
-                    640, 640, BufferedImage.TYPE_INT_ARGB);
-
-            Graphics2D graphics = image.createGraphics();
-
-            try {
-                boardView.paint(graphics);
-            } finally {
-                graphics.dispose();
-            }
+            paint(boardView);
 
             AtomicInteger id = new AtomicInteger(-1);
             AtomicInteger calls = new AtomicInteger();
@@ -82,12 +71,7 @@ class GameViewFunctionalTest {
 
             for (int y = 4; y < 640 && found == null; y += 8) {
                 for (int x = 4; x < 640; x += 8) {
-                    boardView.dispatchEvent(
-                            new MouseEvent(
-                                    boardView,
-                                    MouseEvent.MOUSE_CLICKED,
-                                    0, 0, x, y, 1, false,
-                                    MouseEvent.BUTTON1));
+                    click(boardView, new Point(x, y));
 
                     if (id.get() >= 0) {
                         found = new Point(x, y);
@@ -101,34 +85,15 @@ class GameViewFunctionalTest {
             assertEquals(1, calls.get());
 
             view.setTokenSelectionEnabled(false);
-
-            boardView.dispatchEvent(
-                    new MouseEvent(
-                            boardView,
-                            MouseEvent.MOUSE_CLICKED,
-                            0, 0,
-                            found.x, found.y,
-                            1, false,
-                            MouseEvent.BUTTON1));
-
+            click(boardView, found);
             assertEquals(1, calls.get());
 
             view.setTokenSelectionEnabled(true);
-
-            boardView.dispatchEvent(
-                    new MouseEvent(
-                            boardView,
-                            MouseEvent.MOUSE_CLICKED,
-                            0, 0,
-                            found.x, found.y,
-                            1, false,
-                            MouseEvent.BUTTON1));
-
+            click(boardView, found);
             assertEquals(2, calls.get());
         });
     }
 
-    /** I2-M4: ordinary dice values, including zero common movement. */
     @Test
     void ordinaryDiceShowAllMeaningfulValuesForEveryDifficulty()
             throws Exception {
@@ -144,14 +109,11 @@ class GameViewFunctionalTest {
                 view.showDiceResult(
                         new DiceRollResult(difficulty, 2, multiplier));
 
-                assertTrue(
-                        labels(view).contains("Regular die: 2"));
-
+                assertTrue(labels(view).contains("Regular die: 2"));
                 assertTrue(
                         labels(view).contains(
                                 "Common: "
-                                        + (difficulty == Difficulty.EASY
-                                                ? 2 : 4)
+                                        + (difficulty == Difficulty.EASY ? 2 : 4)
                                         + " Home: 2"));
 
                 if (difficulty != Difficulty.EASY) {
@@ -186,11 +148,8 @@ class GameViewFunctionalTest {
                         new DiceRollResult(
                                 difficulty, 3, 5, RollKind.SPECIAL));
 
-                assertTrue(
-                        labels(view).contains("Regular die: 3"));
-
-                assertTrue(
-                        labels(view).contains("Common: 12 Home: 3"));
+                assertTrue(labels(view).contains("Regular die: 3"));
+                assertTrue(labels(view).contains("Common: 12 Home: 3"));
 
                 assertTrue(
                         components(view, JLabel.class).stream()
@@ -211,7 +170,6 @@ class GameViewFunctionalTest {
 
         SwingUtilities.invokeAndWait(() -> {
             GameView view = new GameView();
-
             view.setRollAction(() -> {
             });
 
@@ -223,7 +181,6 @@ class GameViewFunctionalTest {
             view.showMessage("Waiting for a question answer");
 
             assertFalse(rollButton(view).isEnabled());
-
             assertFalse(
                     components(view, BoardView.class).get(0).isEnabled());
 
@@ -245,7 +202,6 @@ class GameViewFunctionalTest {
         });
     }
 
-    /** A real window is required; the test does not fake isShowing. */
     @Test
     @Tag("desktop")
     void enabledRollInvokesOnlyTheReplacementCallbackOnce()
@@ -273,9 +229,7 @@ class GameViewFunctionalTest {
                 view.setRollAction(oldCalls::incrementAndGet);
                 view.setRollEnabled(true);
 
-                rollButton(view).doClick(0);
-
-                // Rebinding cancels the old preview and replaces its callback.
+                // Replace before any click: ordinary callback rebinding.
                 view.setRollAction(() -> {
                     newCalls.incrementAndGet();
                     complete.countDown();
@@ -305,40 +259,221 @@ class GameViewFunctionalTest {
         }
     }
 
-    private static <T> List<T> components(
-            Container parent,
-            Class<T> type) {
+    @Test
+    @Tag("desktop")
+    void replacingCallbackCancelsAnUnfinishedPreviewAsDocumented()
+            throws Exception {
 
-        List<T> result = new ArrayList<>();
+        assumeFalse(
+                GraphicsEnvironment.isHeadless(),
+                "Requires a real graphical desktop");
 
-        for (Component child : parent.getComponents()) {
-            if (type.isInstance(child)) {
-                result.add(type.cast(child));
-            }
+        AtomicReference<JFrame> window = new AtomicReference<>();
+        AtomicInteger oldCalls = new AtomicInteger();
+        AtomicInteger newCalls = new AtomicInteger();
+        CountDownLatch complete = new CountDownLatch(1);
 
-            if (child instanceof Container nested) {
-                result.addAll(components(nested, type));
-            }
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                GameView view = new GameView();
+                JFrame frame = new JFrame();
+
+                window.set(frame);
+                frame.setContentPane(view);
+                frame.pack();
+                frame.setVisible(true);
+
+                view.setRollAction(oldCalls::incrementAndGet);
+                view.setRollEnabled(true);
+                rollButton(view).doClick(0);
+
+                // GameView documents cancellation of an unfinished preview.
+                view.setRollAction(() -> {
+                    newCalls.incrementAndGet();
+                    complete.countDown();
+                });
+
+                rollButton(view).doClick(0);
+
+                for (JButton button : components(view, JButton.class)) {
+                    button.doClick(0);
+                }
+            });
+
+            assertTrue(
+                    complete.await(4, TimeUnit.SECONDS),
+                    "Roll callback did not arrive");
+
+            SwingUtilities.invokeAndWait(() -> {
+                assertEquals(0, oldCalls.get());
+                assertEquals(1, newCalls.get());
+            });
+        } finally {
+            SwingUtilities.invokeAndWait(() -> {
+                if (window.get() != null) {
+                    window.get().dispose();
+                }
+            });
         }
-
-        return result;
     }
 
-    private static List<String> labels(GameView view) {
-        return components(view, JLabel.class).stream()
-                .map(label -> label.getText() == null
-                        ? ""
-                        : label.getText()
-                                .replaceAll("\\s+", " ")
-                                .trim())
-                .toList();
+    @Test
+    void pendingQuestionAndSurpriseMessagesAndPermissionsSurviveRefresh()
+            throws Exception {
+
+        SwingUtilities.invokeAndWait(() -> {
+            for (String message : List.of(
+                    "Waiting for a question answer",
+                    "Waiting for an opponent selection")) {
+
+                GameView view = new GameView();
+                Player red = new Player("Red", PlayerColor.RED, 1);
+                Token token = red.getTokens().get(2);
+
+                token.enterHomePath(
+                        TestBoards.pos(
+                                BoardPath.homeId(PlayerColor.RED), 2));
+
+                view.setBoard(TestBoards.create(Difficulty.MEDIUM));
+                view.setTokens(List.of(token));
+                view.showDiceResult(
+                        new DiceRollResult(Difficulty.MEDIUM, 2, 3));
+
+                AtomicInteger rollCalls = new AtomicInteger();
+                AtomicInteger selected = new AtomicInteger(-1);
+
+                view.setRollAction(rollCalls::incrementAndGet);
+                view.setTokenSelectionAction(selected::set);
+                view.setTokenSelectionEnabled(true);
+
+                BoardView board =
+                        components(view, BoardView.class).get(0);
+
+                Point point = tokenPoint(board, selected);
+                assertEquals(token.getId(), selected.get());
+
+                selected.set(-1);
+
+                // Supply state through public presentation methods.
+                view.showMessage(message);
+                view.setRollEnabled(false);
+                view.setTokenSelectionEnabled(false);
+                view.refreshGame();
+
+                assertFalse(rollButton(view).isEnabled());
+                assertFalse(board.isEnabled());
+
+                assertTrue(
+                        components(view, JTextArea.class).stream()
+                                .anyMatch(area ->
+                                        message.equals(area.getText())));
+
+                assertTrue(
+                        labels(view).contains("Common: 4 Home: 2"));
+
+                rollButton(view).doClick(0);
+                click(board, point);
+
+                assertEquals(0, rollCalls.get());
+                assertEquals(-1, selected.get());
+
+                view.showMessage("Select a token");
+                view.setTokenSelectionEnabled(true);
+                view.setRollEnabled(true);
+                view.refreshGame();
+
+                assertTrue(rollButton(view).isEnabled());
+                assertTrue(board.isEnabled());
+
+                click(board, point);
+                assertEquals(token.getId(), selected.get());
+            }
+        });
     }
 
-    private static JButton rollButton(GameView view) {
-        return components(view, JButton.class).stream()
-                .filter(button -> "ROLL DICE".equals(button.getText()))
-                .findFirst()
-                .orElseThrow();
+    @Test
+    void gameViewRefreshReflectsARealCaptureAndPreservesDiceAndFeedback()
+            throws Exception {
+
+        SwingUtilities.invokeAndWait(() -> {
+            MovementService movement = new MovementService(
+                    new RouteResolver(),
+                    new BlockService(),
+                    new CaptureService());
+
+            Board model = TestBoards.create(Difficulty.EASY);
+            Player red = new Player("Red", PlayerColor.RED, 1);
+            Player blue = new Player("Blue", PlayerColor.BLUE, 5);
+
+            Token mover = red.getTokens().get(0);
+            Token victim = blue.getTokens().get(0);
+
+            GameView view = new GameView();
+            view.setBoard(model);
+            view.setTokens(List.of(victim));
+
+            AtomicInteger selected = new AtomicInteger(-1);
+            view.setTokenSelectionAction(selected::set);
+            view.setTokenSelectionEnabled(true);
+
+            BoardView board =
+                    components(view, BoardView.class).get(0);
+
+            Point castle = tokenPoint(board, selected);
+
+            mover.enterCommonPath(
+                    TestBoards.pos(BoardPath.COMMON_52, 41));
+
+            victim.enterCommonPath(
+                    TestBoards.pos(BoardPath.COMMON_52, 44));
+
+            view.setTokens(List.of(victim));
+            Point destination = tokenPoint(board, selected);
+
+            view.setTokens(List.of(mover, victim));
+
+            DiceRollResult roll =
+                    new DiceRollResult(Difficulty.EASY, 3, null);
+
+            view.showDiceResult(roll);
+            view.showMessage("Capture completed");
+
+            Game game = new Game(
+                    List.of(red, blue),
+                    model,
+                    Difficulty.EASY,
+                    movement);
+
+            game.getTurnManager().registerRoll(game, roll);
+
+            Move chosen = movement.getLegalMoves(game, roll).stream()
+                    .filter(move -> move.getToken() == mover)
+                    .findFirst()
+                    .orElseThrow();
+
+            assertEquals(
+                    List.of(victim),
+                    movement.executeMove(game, chosen).getCapturedTokens());
+
+            view.refreshGame();
+            paint(board);
+
+            selected.set(-1);
+            click(board, castle);
+            assertEquals(victim.getId(), selected.get());
+
+            selected.set(-1);
+            click(board, destination);
+            assertEquals(mover.getId(), selected.get());
+
+            assertTrue(labels(view).contains("Regular die: 3"));
+            assertTrue(labels(view).contains("Common: 3 Home: 3"));
+
+            assertTrue(
+                    components(view, JTextArea.class).stream()
+                            .anyMatch(area ->
+                                    "Capture completed".equals(area.getText())));
+        });
     }
 
     @Test
@@ -378,7 +513,6 @@ class GameViewFunctionalTest {
         SwingUtilities.invokeAndWait(() -> {
             GameView view = new GameView();
             Player player = new Player("Red", PlayerColor.RED, 1);
-
             view.setTokens(player.getTokens());
 
             view.showDiceResult(
@@ -386,7 +520,6 @@ class GameViewFunctionalTest {
 
             assertTrue(labels(view).contains("Regular die: 3"));
             assertTrue(labels(view).contains("Common: 6 Home: 3"));
-
             assertTrue(
                     player.getTokens().stream()
                             .allMatch(Token::isInCastle));
@@ -409,7 +542,6 @@ class GameViewFunctionalTest {
                     new Random(42)).createBoard(Difficulty.HARD);
 
             view.setBoard(board);
-
             view.showDiceResult(
                     new DiceRollResult(Difficulty.HARD, 2, 4));
 
@@ -457,7 +589,6 @@ class GameViewFunctionalTest {
 
         SwingUtilities.invokeAndWait(() -> {
             GameView view = new GameView();
-
             BoardView board =
                     components(view, BoardView.class).get(0);
 
@@ -478,7 +609,6 @@ class GameViewFunctionalTest {
 
         SwingUtilities.invokeAndWait(() -> {
             GameView view = new GameView();
-
             long[] seconds = {-1, 0, 59, 60, 61, 3600};
 
             String[] expected = {
@@ -503,7 +633,6 @@ class GameViewFunctionalTest {
 
         SwingUtilities.invokeAndWait(() -> {
             GameView view = new GameView();
-
             view.showMessage("Select a token");
 
             assertTrue(
@@ -530,5 +659,83 @@ class GameViewFunctionalTest {
                             .noneMatch(area ->
                                     "Move blocked".equals(area.getText())));
         });
+    }
+
+    private static void paint(BoardView board) {
+        board.setSize(640, 640);
+
+        BufferedImage image = new BufferedImage(
+                640, 640, BufferedImage.TYPE_INT_ARGB);
+
+        Graphics2D graphics = image.createGraphics();
+
+        try {
+            board.paint(graphics);
+        } finally {
+            graphics.dispose();
+        }
+    }
+
+    private static void click(BoardView board, Point point) {
+        board.dispatchEvent(
+                new MouseEvent(
+                        board,
+                        MouseEvent.MOUSE_CLICKED,
+                        0, 0,
+                        point.x, point.y,
+                        1, false,
+                        MouseEvent.BUTTON1));
+    }
+
+    private static Point tokenPoint(
+            BoardView board, AtomicInteger selected) {
+
+        paint(board);
+        selected.set(-1);
+
+        for (int y = 4; y < 640; y += 8) {
+            for (int x = 4; x < 640; x += 8) {
+                click(board, new Point(x, y));
+
+                if (selected.get() >= 0) {
+                    return new Point(x, y);
+                }
+            }
+        }
+
+        throw new AssertionError("No token target found");
+    }
+
+    private static <T> List<T> components(
+            Container parent, Class<T> type) {
+
+        List<T> result = new ArrayList<>();
+
+        for (Component child : parent.getComponents()) {
+            if (type.isInstance(child)) {
+                result.add(type.cast(child));
+            }
+
+            if (child instanceof Container nested) {
+                result.addAll(components(nested, type));
+            }
+        }
+
+        return result;
+    }
+
+    private static List<String> labels(GameView view) {
+        return components(view, JLabel.class).stream()
+                .map(label -> label.getText() == null
+                        ? ""
+                        : label.getText().replaceAll("\\s+", " ").trim())
+                .toList();
+    }
+
+    private static JButton rollButton(GameView view) {
+        return components(view, JButton.class).stream()
+                .filter(button -> "ROLL DICE".equals(button.getText()))
+                .findFirst()
+                .orElseThrow();
     }
 }

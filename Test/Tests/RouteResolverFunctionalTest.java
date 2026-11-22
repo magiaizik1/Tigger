@@ -4,28 +4,199 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.List;
 
-import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import Model.*;
 
 /**
- * Functional tests through public APIs only.
- * Expected destinations are specified independently of RouteResolver's output.
+ * Public-contract route tests with independently specified destinations.
+ * Route calculations must never execute token movement.
  */
 class RouteResolverFunctionalTest {
 
     private final RouteResolver resolver = new RouteResolver();
 
-    /** I2-M1 / FR-26: exact expectations from the supplied layout tables. */
+    @Test
+    void backwardRingTransitionsMatchEveryOwnersIndependentRoute() {
+        PlayerColor[] colors = {
+            PlayerColor.GREEN, PlayerColor.YELLOW,
+            PlayerColor.BLUE, PlayerColor.RED
+        };
+
+        int[] mediumEntry = {13, 26, 39, 0};
+        int[] mediumArrow = {9, 25, 41, 57};
+        int[] hardOuter = {9, 27, 45, 63};
+        int[] hardMiddle = {8, 24, 40, 56};
+        int[] hardInner = {12, 25, 38, 51};
+
+        for (int i = 0; i < colors.length; i++) {
+            Token token = token(colors[i]);
+
+            BoardPosition origin =
+                    TestBoards.pos(BoardPath.COMMON_52, mediumEntry[i]);
+
+            token.enterCommonPath(origin);
+
+            MovePath medium = resolver.resolveBackward(
+                    board(Difficulty.MEDIUM), token, 2);
+
+            List<BoardPosition> expected = List.of(
+                    TestBoards.pos(BoardPath.COMMON_64, mediumArrow[i]),
+                    TestBoards.pos(BoardPath.COMMON_64, mediumArrow[i] - 1));
+
+            assertEquals(expected, medium.getTraversedPositions());
+            assertEquals(expected.get(1), medium.getDestinationPosition());
+            assertEquals(TokenState.COMMON_PATH, medium.getDestinationState());
+            assertEquals(origin, token.getPosition());
+
+            origin = TestBoards.pos(BoardPath.COMMON_52, hardInner[i]);
+            token.enterCommonPath(origin);
+
+            MovePath hard = resolver.resolveBackward(
+                    board(Difficulty.HARD), token, 2);
+
+            expected = List.of(
+                    TestBoards.pos(BoardPath.COMMON_64, hardMiddle[i]),
+                    TestBoards.pos(BoardPath.COMMON_72, hardOuter[i]));
+
+            assertEquals(expected, hard.getTraversedPositions());
+            assertEquals(expected.get(1), hard.getDestinationPosition());
+            assertEquals(origin, token.getPosition());
+        }
+    }
+
+    @Test
+    void intermediateRingDistancesMatchFixedLayoutDistancesForEveryColor() {
+        PlayerColor[] colors = {
+            PlayerColor.GREEN, PlayerColor.YELLOW,
+            PlayerColor.BLUE, PlayerColor.RED
+        };
+
+        int[] mediumArrow = {9, 25, 41, 57};
+        int[] mediumEntry = {13, 26, 39, 0};
+        int[] hardMiddle = {8, 24, 40, 56};
+        int[] hardInner = {12, 25, 38, 51};
+
+        for (int i = 0; i < colors.length; i++) {
+            for (Difficulty level : Difficulty.values()) {
+                Board board = board(level);
+                Token token = token(colors[i]);
+                BoardPosition start = TestBoards.starts(level).get(colors[i]);
+
+                BoardPosition intermediate = new BoardPosition(
+                        start.pathId(), start.squareIndex() + 2);
+
+                token.enterCommonPath(intermediate);
+
+                int expected = switch (level) {
+                    case EASY -> 54;
+                    case MEDIUM -> 113;
+                    case HARD -> 69;
+                };
+
+                assertEquals(
+                        expected,
+                        resolver.stepsToFinish(board, token),
+                        level + " / " + colors[i]);
+
+                assertEquals(intermediate, token.getPosition());
+
+                if (level == Difficulty.MEDIUM) {
+                    token.enterCommonPath(
+                            TestBoards.pos(
+                                    BoardPath.COMMON_64, mediumArrow[i]));
+
+                    assertEquals(58, resolver.stepsToFinish(board, token));
+
+                    token.enterCommonPath(
+                            TestBoards.pos(
+                                    BoardPath.COMMON_52,
+                                    (mediumEntry[i] + 2) % 52));
+
+                    assertEquals(55, resolver.stepsToFinish(board, token));
+                } else if (level == Difficulty.HARD) {
+                    token.enterCommonPath(
+                            TestBoards.pos(
+                                    BoardPath.COMMON_64, hardMiddle[i]));
+
+                    assertEquals(7, resolver.stepsToFinish(board, token));
+
+                    token.enterCommonPath(
+                            TestBoards.pos(
+                                    BoardPath.COMMON_52, hardInner[i]));
+
+                    assertEquals(6, resolver.stepsToFinish(board, token));
+                }
+            }
+        }
+    }
+
+    @Test
+    void multiRingFinishHasOneShortExactAndOvershootingBoundaries() {
+        PlayerColor[] colors = {
+            PlayerColor.GREEN, PlayerColor.YELLOW,
+            PlayerColor.BLUE, PlayerColor.RED
+        };
+
+        int[] mediumArrow = {9, 25, 41, 57};
+        int[] hardArrow = {9, 27, 45, 63};
+
+        for (int i = 0; i < colors.length; i++) {
+            for (Difficulty level : new Difficulty[] {
+                    Difficulty.MEDIUM, Difficulty.HARD}) {
+
+                Board board = board(level);
+                Token token = token(colors[i]);
+
+                BoardPosition origin = TestBoards.pos(
+                        TestBoards.outer(level),
+                        level == Difficulty.MEDIUM
+                                ? mediumArrow[i] : hardArrow[i]);
+
+                token.enterCommonPath(origin);
+
+                int remaining = level == Difficulty.MEDIUM ? 58 : 8;
+
+                MovePath shortMove =
+                        resolver.resolveForward(board, token, remaining - 1);
+
+                assertEquals(
+                        home(colors[i], 4),
+                        shortMove.getDestinationPosition());
+
+                assertEquals(
+                        TokenState.HOME_PATH,
+                        shortMove.getDestinationState());
+
+                MovePath exact =
+                        resolver.resolveForward(board, token, remaining);
+
+                assertEquals(TokenState.FINISHED, exact.getDestinationState());
+                assertNull(exact.getDestinationPosition());
+                assertEquals(remaining, exact.getTraversedPositions().size());
+
+                assertEquals(
+                        home(colors[i], 5),
+                        exact.getTraversedPositions().get(remaining - 1));
+
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> resolver.resolveForward(
+                                board, token, remaining + 1));
+
+                assertEquals(origin, token.getPosition());
+                assertEquals(TokenState.COMMON_PATH, token.getState());
+            }
+        }
+    }
+
     @Test
     void exactArrowTransitionsForEveryColorIncludingStoppingOnTheArrow() {
         PlayerColor[] colors = {
-            PlayerColor.GREEN,
-            PlayerColor.YELLOW,
-            PlayerColor.BLUE,
-            PlayerColor.RED
+            PlayerColor.GREEN, PlayerColor.YELLOW,
+            PlayerColor.BLUE, PlayerColor.RED
         };
 
         int[] mediumOuter = {9, 25, 41, 57};
@@ -101,7 +272,6 @@ class RouteResolverFunctionalTest {
 
     @Test
     void foreignInnerArrowIsTraversedWithoutEnteringItsOwnersHome() {
-        // This segment is reachable by RED in MEDIUM.
         Board board = board(Difficulty.MEDIUM);
         Token token = token(PlayerColor.RED);
 
@@ -120,9 +290,7 @@ class RouteResolverFunctionalTest {
                         new BoardPosition(BoardPath.COMMON_52, 13)),
                 result.getTraversedPositions());
 
-        assertEquals(
-                TokenState.COMMON_PATH,
-                result.getDestinationState());
+        assertEquals(TokenState.COMMON_PATH, result.getDestinationState());
 
         assertEquals(
                 new BoardPosition(BoardPath.COMMON_52, 11),
@@ -182,9 +350,7 @@ class RouteResolverFunctionalTest {
                 home(PlayerColor.RED, 1),
                 inHome.getDestinationPosition());
 
-        assertEquals(
-                TokenState.HOME_PATH,
-                inHome.getDestinationState());
+        assertEquals(TokenState.HOME_PATH, inHome.getDestinationState());
 
         MovePath crossing = resolver.resolveBackward(board, token, 5);
 
@@ -201,10 +367,7 @@ class RouteResolverFunctionalTest {
                         new BoardPosition(BoardPath.COMMON_72, 63)),
                 crossing.getTraversedPositions());
 
-        assertEquals(
-                TokenState.COMMON_PATH,
-                crossing.getDestinationState());
-
+        assertEquals(TokenState.COMMON_PATH, crossing.getDestinationState());
         assertEquals(home(PlayerColor.RED, 2), token.getPosition());
     }
 
@@ -232,10 +395,7 @@ class RouteResolverFunctionalTest {
                 MovePath full =
                         resolver.resolveForward(board, token, expected);
 
-                assertEquals(
-                        TokenState.FINISHED,
-                        full.getDestinationState());
-
+                assertEquals(TokenState.FINISHED, full.getDestinationState());
                 assertNull(full.getDestinationPosition());
                 assertEquals(expected, full.getTraversedPositions().size());
                 assertEquals(start, token.getPosition());
@@ -253,128 +413,95 @@ class RouteResolverFunctionalTest {
     void nonexistentPathIsRejectedWithoutChangingTheToken() {
         Board board = board(Difficulty.MEDIUM);
         Token token = token(PlayerColor.RED);
+        BoardPosition invalid = new BoardPosition("COMMON_MISSING", 0);
 
-        for (BoardPosition invalid : List.of(
-                new BoardPosition("COMMON_MISSING", 0))) {
+        token.enterCommonPath(invalid);
+        TokenState state = token.getState();
 
-            token.enterCommonPath(invalid);
-            TokenState state = token.getState();
+        assertRejected(() -> resolver.resolveForward(board, token, 1));
 
-            assertThrows(
-                    RuntimeException.class,
-                    () -> resolver.resolveForward(board, token, 1));
-
-            assertEquals(invalid, token.getPosition());
-            assertEquals(state, token.getState());
-        }
-    }
-
-    private Board board(Difficulty difficulty) {
-        return TestBoards.create(difficulty);
-    }
-
-    private Token token(PlayerColor color) {
-        return new Player("Player", color, 1).getTokens().get(0);
-    }
-
-    private BoardPosition home(PlayerColor color, int index) {
-        return new BoardPosition(BoardPath.homeId(color), index);
-    }
-
-    private BoardPosition ownArrow(
-            Board board, String pathId, PlayerColor color) {
-
-        // Public board data arranges the input; it does not calculate the route.
-        return board.getPath(pathId).getSquares().stream()
-                .filter(square ->
-                        square.getType() == SquareType.ARROW
-                                && square.getOwnerColor() == color)
-                .findFirst()
-                .orElseThrow()
-                .getPosition();
+        assertEquals(invalid, token.getPosition());
+        assertEquals(state, token.getState());
     }
 
     @Test
     void castleExitTargetsOwnStartWithoutMovingToken() {
         for (Difficulty difficulty : Difficulty.values()) {
             for (PlayerColor color : PlayerColor.values()) {
-                castleExitTargetsOwnStartWithoutMovingToken(difficulty, color);
+                Board board = board(difficulty);
+                Token token = token(color);
+                BoardPosition start = board.getStartPosition(color);
+
+                MovePath result = resolver.resolveCastleExit(board, token);
+
+                assertEquals(start, result.getDestinationPosition());
+                assertEquals(
+                        TokenState.COMMON_PATH,
+                        result.getDestinationState());
+
+                assertEquals(
+                        List.of(start),
+                        result.getTraversedPositions());
+
+                assertTrue(
+                        token.isInCastle(),
+                        "Route calculation must not execute movement");
+
+                assertNull(token.getPosition());
             }
         }
-    }
-
-    private void castleExitTargetsOwnStartWithoutMovingToken(
-            Difficulty difficulty, PlayerColor color) {
-
-        Board board = board(difficulty);
-        Token token = token(color);
-        BoardPosition start = board.getStartPosition(color);
-
-        MovePath result = resolver.resolveCastleExit(board, token);
-
-        assertEquals(start, result.getDestinationPosition());
-        assertEquals(TokenState.COMMON_PATH, result.getDestinationState());
-        assertEquals(List.of(start), result.getTraversedPositions());
-
-        assertTrue(
-                token.isInCastle(),
-                "Route calculation must not execute movement");
-
-        assertNull(token.getPosition());
     }
 
     @Test
     void oneStepAdvancesOneSquareWithoutMutation() {
         for (Difficulty difficulty : Difficulty.values()) {
             for (PlayerColor color : PlayerColor.values()) {
-                oneStepAdvancesOneSquareWithoutMutation(difficulty, color);
+                Board board = board(difficulty);
+                Token token = token(color);
+                BoardPosition start = board.getStartPosition(color);
+
+                token.enterCommonPath(start);
+
+                BoardPosition expected = new BoardPosition(
+                        start.pathId(), start.squareIndex() + 1);
+
+                MovePath result = resolver.resolveForward(board, token, 1);
+
+                assertEquals(expected, result.getDestinationPosition());
+                assertEquals(
+                        TokenState.COMMON_PATH,
+                        result.getDestinationState());
+
+                assertEquals(
+                        List.of(expected),
+                        result.getTraversedPositions());
+
+                assertEquals(start, token.getPosition());
+                assertEquals(TokenState.COMMON_PATH, token.getState());
             }
         }
     }
 
-    private void oneStepAdvancesOneSquareWithoutMutation(
-            Difficulty difficulty, PlayerColor color) {
-
-        Board board = board(difficulty);
-        Token token = token(color);
-        BoardPosition start = board.getStartPosition(color);
-
-        token.enterCommonPath(start);
-
-        BoardPosition expected = new BoardPosition(
-                start.pathId(), start.squareIndex() + 1);
-
-        MovePath result = resolver.resolveForward(board, token, 1);
-
-        assertEquals(expected, result.getDestinationPosition());
-        assertEquals(TokenState.COMMON_PATH, result.getDestinationState());
-        assertEquals(List.of(expected), result.getTraversedPositions());
-        assertEquals(start, token.getPosition());
-        assertEquals(TokenState.COMMON_PATH, token.getState());
-    }
-
     @Test
-    @DisplayName("Zero steps preserve location in either direction")
     void zeroStepsPreserveLocation() {
         for (Difficulty difficulty : Difficulty.values()) {
-            zeroStepsPreserveLocation(difficulty);
-        }
-    }
+            Board board = board(difficulty);
+            Token token = token(PlayerColor.RED);
+            BoardPosition start = board.getStartPosition(PlayerColor.RED);
 
-    private void zeroStepsPreserveLocation(Difficulty difficulty) {
-        Board board = board(difficulty);
-        Token token = token(PlayerColor.RED);
-        BoardPosition start = board.getStartPosition(PlayerColor.RED);
+            token.enterCommonPath(start);
 
-        token.enterCommonPath(start);
+            for (MovePath result : List.of(
+                    resolver.resolveForward(board, token, 0),
+                    resolver.resolveBackward(board, token, 0))) {
 
-        for (MovePath result : List.of(
-                resolver.resolveForward(board, token, 0),
-                resolver.resolveBackward(board, token, 0))) {
+                assertEquals(start, result.getDestinationPosition());
+                assertEquals(
+                        TokenState.COMMON_PATH,
+                        result.getDestinationState());
 
-            assertEquals(start, result.getDestinationPosition());
-            assertEquals(TokenState.COMMON_PATH, result.getDestinationState());
-            assertTrue(result.getTraversedPositions().isEmpty());
+                assertTrue(result.getTraversedPositions().isEmpty());
+            }
         }
     }
 
@@ -382,287 +509,286 @@ class RouteResolverFunctionalTest {
     void backwardMovementStopsAtOwnStart() {
         for (Difficulty difficulty : Difficulty.values()) {
             for (PlayerColor color : PlayerColor.values()) {
-                backwardMovementStopsAtOwnStart(difficulty, color);
+                Board board = board(difficulty);
+                Token token = token(color);
+                BoardPosition start = board.getStartPosition(color);
+
+                BoardPosition next = new BoardPosition(
+                        start.pathId(), start.squareIndex() + 1);
+
+                token.enterCommonPath(next);
+
+                for (int steps : new int[] {1, 2, Integer.MAX_VALUE}) {
+                    MovePath result =
+                            resolver.resolveBackward(board, token, steps);
+
+                    assertEquals(start, result.getDestinationPosition());
+                    assertEquals(
+                            TokenState.COMMON_PATH,
+                            result.getDestinationState());
+
+                    assertEquals(
+                            List.of(start),
+                            result.getTraversedPositions());
+
+                    assertEquals(next, token.getPosition());
+                }
             }
         }
     }
 
-    private void backwardMovementStopsAtOwnStart(
-            Difficulty difficulty, PlayerColor color) {
-
-        Board board = board(difficulty);
-        Token token = token(color);
-        BoardPosition start = board.getStartPosition(color);
-
-        BoardPosition next = new BoardPosition(
-                start.pathId(), start.squareIndex() + 1);
-
-        token.enterCommonPath(next);
-
-        for (int steps : new int[] {1, 2, Integer.MAX_VALUE}) {
-            MovePath result = resolver.resolveBackward(board, token, steps);
-
-            assertEquals(start, result.getDestinationPosition());
-            assertEquals(TokenState.COMMON_PATH, result.getDestinationState());
-            assertEquals(List.of(start), result.getTraversedPositions());
-            assertEquals(next, token.getPosition());
-        }
-    }
-
     @Test
-    @DisplayName("FR-27/32: backward movement from start stays at start")
     void backwardAtStartDoesNotEnterCastle() {
         for (Difficulty difficulty : Difficulty.values()) {
-            backwardAtStartDoesNotEnterCastle(difficulty);
+            Board board = board(difficulty);
+            Token token = token(PlayerColor.RED);
+
+            token.enterCommonPath(
+                    board.getStartPosition(PlayerColor.RED));
+
+            BoardPosition original = token.getPosition();
+
+            MovePath result = resolver.resolveBackward(board, token, 3);
+
+            assertEquals(original, token.getPosition());
+            assertEquals(original, result.getDestinationPosition());
+
+            assertEquals(
+                    TokenState.COMMON_PATH,
+                    result.getDestinationState());
+
+            assertTrue(result.getTraversedPositions().isEmpty());
         }
-    }
-
-    private void backwardAtStartDoesNotEnterCastle(Difficulty difficulty) {
-        Board board = board(difficulty);
-        Token token = token(PlayerColor.RED);
-
-        token.enterCommonPath(board.getStartPosition(PlayerColor.RED));
-
-        BoardPosition original = token.getPosition();
-
-        MovePath result = resolver.resolveBackward(board, token, 3);
-
-        assertEquals(original, token.getPosition());
-        assertEquals(original, result.getDestinationPosition());
-        assertEquals(TokenState.COMMON_PATH, result.getDestinationState());
-        assertTrue(result.getTraversedPositions().isEmpty());
     }
 
     @Test
     void homeMovementHasOrderedIntermediateSquares() {
         for (Difficulty difficulty : Difficulty.values()) {
             for (PlayerColor color : PlayerColor.values()) {
-                homeMovementHasOrderedIntermediateSquares(difficulty, color);
+                Board board = board(difficulty);
+                Token token = token(color);
+                token.enterHomePath(home(color, 0));
+
+                MovePath result = resolver.resolveForward(board, token, 2);
+
+                assertEquals(
+                        home(color, 2),
+                        result.getDestinationPosition());
+
+                assertEquals(
+                        TokenState.HOME_PATH,
+                        result.getDestinationState());
+
+                assertEquals(
+                        List.of(home(color, 1), home(color, 2)),
+                        result.getTraversedPositions());
+
+                assertEquals(home(color, 0), token.getPosition());
             }
         }
-    }
-
-    private void homeMovementHasOrderedIntermediateSquares(
-            Difficulty difficulty, PlayerColor color) {
-
-        Board board = board(difficulty);
-        Token token = token(color);
-        token.enterHomePath(home(color, 0));
-
-        MovePath result = resolver.resolveForward(board, token, 2);
-
-        assertEquals(home(color, 2), result.getDestinationPosition());
-        assertEquals(TokenState.HOME_PATH, result.getDestinationState());
-
-        assertEquals(
-                List.of(home(color, 1), home(color, 2)),
-                result.getTraversedPositions());
-
-        assertEquals(home(color, 0), token.getPosition());
     }
 
     @Test
     void oneLessExactAndOneMoreThanFinish() {
         for (Difficulty difficulty : Difficulty.values()) {
             for (PlayerColor color : PlayerColor.values()) {
-                oneLessExactAndOneMoreThanFinish(difficulty, color);
+                Board board = board(difficulty);
+                Token token = token(color);
+                token.enterHomePath(home(color, 3));
+
+                MovePath shortMove =
+                        resolver.resolveForward(board, token, 1);
+
+                assertEquals(
+                        home(color, 4),
+                        shortMove.getDestinationPosition());
+
+                assertEquals(
+                        TokenState.HOME_PATH,
+                        shortMove.getDestinationState());
+
+                MovePath exactMove =
+                        resolver.resolveForward(board, token, 2);
+
+                assertEquals(
+                        TokenState.FINISHED,
+                        exactMove.getDestinationState());
+
+                assertNull(exactMove.getDestinationPosition());
+
+                assertEquals(
+                        List.of(home(color, 4), home(color, 5)),
+                        exactMove.getTraversedPositions());
+
+                assertRejected(
+                        () -> resolver.resolveForward(board, token, 3));
+
+                assertEquals(home(color, 3), token.getPosition());
+                assertEquals(TokenState.HOME_PATH, token.getState());
             }
         }
-    }
-
-    private void oneLessExactAndOneMoreThanFinish(
-            Difficulty difficulty, PlayerColor color) {
-
-        Board board = board(difficulty);
-        Token token = token(color);
-        token.enterHomePath(home(color, 3));
-
-        MovePath shortMove = resolver.resolveForward(board, token, 1);
-
-        assertEquals(home(color, 4), shortMove.getDestinationPosition());
-        assertEquals(TokenState.HOME_PATH, shortMove.getDestinationState());
-
-        MovePath exactMove = resolver.resolveForward(board, token, 2);
-
-        assertEquals(TokenState.FINISHED, exactMove.getDestinationState());
-
-        assertNull(
-                exactMove.getDestinationPosition(),
-                "Finished tokens use a null position");
-
-        assertEquals(
-                List.of(home(color, 4), home(color, 5)),
-                exactMove.getTraversedPositions());
-
-        assertThrows(
-                RuntimeException.class,
-                () -> resolver.resolveForward(board, token, 3));
-
-        assertEquals(home(color, 3), token.getPosition());
-        assertEquals(TokenState.HOME_PATH, token.getState());
     }
 
     @Test
     void remainingStepsMatchKnownHomeDistances() {
         for (Difficulty difficulty : Difficulty.values()) {
             for (PlayerColor color : PlayerColor.values()) {
-                remainingStepsMatchKnownHomeDistances(difficulty, color);
+                Board board = board(difficulty);
+                Token token = token(color);
+
+                for (int index = 0; index <= 4; index++) {
+                    token.enterHomePath(home(color, index));
+
+                    assertEquals(
+                            5 - index,
+                            resolver.stepsToFinish(board, token));
+
+                    assertEquals(
+                            home(color, index),
+                            token.getPosition());
+                }
+
+                token.finish();
+                assertEquals(0, resolver.stepsToFinish(board, token));
             }
         }
-    }
-
-    private void remainingStepsMatchKnownHomeDistances(
-            Difficulty difficulty, PlayerColor color) {
-
-        Board board = board(difficulty);
-        Token token = token(color);
-
-        for (int index = 0; index <= 4; index++) {
-            token.enterHomePath(home(color, index));
-
-            assertEquals(5 - index, resolver.stepsToFinish(board, token));
-            assertEquals(home(color, index), token.getPosition());
-        }
-
-        token.finish();
-        assertEquals(0, resolver.stepsToFinish(board, token));
     }
 
     @Test
     void movingFromOwnInnerArrowEntersOwnHome() {
         for (Difficulty difficulty : Difficulty.values()) {
             for (PlayerColor color : PlayerColor.values()) {
-                movingFromOwnInnerArrowEntersOwnHome(difficulty, color);
+                Board board = board(difficulty);
+                Token token = token(color);
+
+                token.enterCommonPath(
+                        ownArrow(board, BoardPath.COMMON_52, color));
+
+                MovePath result =
+                        resolver.resolveForward(board, token, 1);
+
+                assertEquals(
+                        home(color, 0),
+                        result.getDestinationPosition());
+
+                assertEquals(
+                        TokenState.HOME_PATH,
+                        result.getDestinationState());
+
+                assertEquals(
+                        List.of(home(color, 0)),
+                        result.getTraversedPositions());
             }
         }
-    }
-
-    private void movingFromOwnInnerArrowEntersOwnHome(
-            Difficulty difficulty, PlayerColor color) {
-
-        Board board = board(difficulty);
-        Token token = token(color);
-
-        token.enterCommonPath(
-                ownArrow(board, BoardPath.COMMON_52, color));
-
-        MovePath result = resolver.resolveForward(board, token, 1);
-
-        assertEquals(home(color, 0), result.getDestinationPosition());
-        assertEquals(TokenState.HOME_PATH, result.getDestinationState());
-        assertEquals(List.of(home(color, 0)), result.getTraversedPositions());
     }
 
     @Test
     void passingOwnInnerArrowUsesRemainingStepsInHome() {
         for (Difficulty difficulty : Difficulty.values()) {
             for (PlayerColor color : PlayerColor.values()) {
-                passingOwnInnerArrowUsesRemainingStepsInHome(difficulty, color);
+                Board board = board(difficulty);
+                Token token = token(color);
+
+                BoardPosition arrow =
+                        ownArrow(board, BoardPath.COMMON_52, color);
+
+                // In HARD, the preceding route square is on COMMON_64.
+                BoardPosition before = difficulty == Difficulty.HARD
+                        ? ownArrow(board, BoardPath.COMMON_64, color)
+                        : new BoardPosition(
+                                arrow.pathId(), arrow.squareIndex() - 1);
+
+                token.enterCommonPath(before);
+
+                MovePath result =
+                        resolver.resolveForward(board, token, 3);
+
+                assertEquals(
+                        home(color, 1),
+                        result.getDestinationPosition());
+
+                assertEquals(
+                        List.of(arrow, home(color, 0), home(color, 1)),
+                        result.getTraversedPositions());
             }
         }
     }
 
-    private void passingOwnInnerArrowUsesRemainingStepsInHome(
-            Difficulty difficulty, PlayerColor color) {
-
-        Board board = board(difficulty);
-        Token token = token(color);
-
-        BoardPosition arrow =
-                ownArrow(board, BoardPath.COMMON_52, color);
-
-        // HARD approaches the inner arrow from its middle-path own arrow.
-        BoardPosition before = difficulty == Difficulty.HARD
-                ? ownArrow(board, BoardPath.COMMON_64, color)
-                : new BoardPosition(arrow.pathId(), arrow.squareIndex() - 1);
-
-        token.enterCommonPath(before);
-
-        MovePath result = resolver.resolveForward(board, token, 3);
-
-        assertEquals(home(color, 1), result.getDestinationPosition());
-
-        assertEquals(
-                List.of(arrow, home(color, 0), home(color, 1)),
-                result.getTraversedPositions());
-    }
-
     @Test
-    @DisplayName("FR-26: another color's arrow does not redirect the token")
     void passingForeignArrowKeepsCurrentPath() {
         for (Difficulty difficulty : Difficulty.values()) {
-            passingForeignArrowKeepsCurrentPath(difficulty);
+            Board board = board(difficulty);
+            Token token = token(PlayerColor.RED);
+
+            String path =
+                    board.getStartPosition(PlayerColor.RED).pathId();
+
+            PlayerColor foreign = difficulty == Difficulty.EASY
+                    ? PlayerColor.YELLOW : PlayerColor.GREEN;
+
+            BoardPosition arrow = ownArrow(board, path, foreign);
+
+            token.enterCommonPath(
+                    new BoardPosition(path, arrow.squareIndex() - 1));
+
+            MovePath result =
+                    resolver.resolveForward(board, token, 2);
+
+            BoardPosition expected =
+                    new BoardPosition(path, arrow.squareIndex() + 1);
+
+            assertEquals(expected, result.getDestinationPosition());
+            assertEquals(
+                    TokenState.COMMON_PATH,
+                    result.getDestinationState());
+
+            assertEquals(
+                    List.of(arrow, expected),
+                    result.getTraversedPositions());
         }
     }
 
-    private void passingForeignArrowKeepsCurrentPath(Difficulty difficulty) {
-        Board board = board(difficulty);
-        Token token = token(PlayerColor.RED);
-
-        String path = board.getStartPosition(PlayerColor.RED).pathId();
-
-        PlayerColor foreign = difficulty == Difficulty.EASY
-                ? PlayerColor.YELLOW : PlayerColor.GREEN;
-
-        BoardPosition arrow = ownArrow(board, path, foreign);
-
-        token.enterCommonPath(
-                new BoardPosition(path, arrow.squareIndex() - 1));
-
-        MovePath result = resolver.resolveForward(board, token, 2);
-
-        BoardPosition expected =
-                new BoardPosition(path, arrow.squareIndex() + 1);
-
-        assertEquals(expected, result.getDestinationPosition());
-        assertEquals(TokenState.COMMON_PATH, result.getDestinationState());
-
-        assertEquals(
-                List.of(arrow, expected),
-                result.getTraversedPositions());
-    }
-
     @Test
-    @DisplayName("FR-26: an own outer arrow leads to the next inner path")
     void ownOuterArrowLeadsInward() {
         for (Difficulty difficulty : new Difficulty[] {
                 Difficulty.MEDIUM, Difficulty.HARD}) {
 
-            ownOuterArrowLeadsInward(difficulty);
+            Board board = board(difficulty);
+            Token token = token(PlayerColor.RED);
+
+            String outer = difficulty == Difficulty.MEDIUM
+                    ? BoardPath.COMMON_64 : BoardPath.COMMON_72;
+
+            String inner = difficulty == Difficulty.MEDIUM
+                    ? BoardPath.COMMON_52 : BoardPath.COMMON_64;
+
+            token.enterCommonPath(
+                    ownArrow(board, outer, PlayerColor.RED));
+
+            MovePath result =
+                    resolver.resolveForward(board, token, 1);
+
+            BoardPosition expected = new BoardPosition(
+                    inner, difficulty == Difficulty.MEDIUM ? 0 : 56);
+
+            assertEquals(expected, result.getDestinationPosition());
+            assertEquals(
+                    List.of(expected),
+                    result.getTraversedPositions());
+
+            assertEquals(
+                    ownArrow(board, outer, PlayerColor.RED),
+                    token.getPosition());
+
+            assertEquals(
+                    TokenState.COMMON_PATH,
+                    result.getDestinationState());
+
+            assertEquals(1, result.getTraversedPositions().size());
         }
     }
 
-    private void ownOuterArrowLeadsInward(Difficulty difficulty) {
-        Board board = board(difficulty);
-        Token token = token(PlayerColor.RED);
-
-        String outer = difficulty == Difficulty.MEDIUM
-                ? BoardPath.COMMON_64 : BoardPath.COMMON_72;
-
-        String inner = difficulty == Difficulty.MEDIUM
-                ? BoardPath.COMMON_52 : BoardPath.COMMON_64;
-
-        token.enterCommonPath(
-                ownArrow(board, outer, PlayerColor.RED));
-
-        MovePath result = resolver.resolveForward(board, token, 1);
-
-        BoardPosition expected = new BoardPosition(
-                inner, difficulty == Difficulty.MEDIUM ? 0 : 56);
-
-        assertEquals(expected, result.getDestinationPosition());
-        assertEquals(List.of(expected), result.getTraversedPositions());
-
-        assertEquals(
-                ownArrow(board, outer, PlayerColor.RED),
-                token.getPosition());
-
-        assertEquals(TokenState.COMMON_PATH, result.getDestinationState());
-        assertEquals(1, result.getTraversedPositions().size());
-    }
-
     @Test
-    @DisplayName("FR-18: forward traversal wraps at the end of a common path")
     void commonPathWrapsWithoutEnteringAnotherPlayersHome() {
         Board board = board(Difficulty.EASY);
         Token token = token(PlayerColor.RED);
@@ -684,7 +810,6 @@ class RouteResolverFunctionalTest {
     }
 
     @Test
-    @DisplayName("FR-27/32: backward traversal is returned in movement order")
     void backwardTraversalPreservesOrderAndTokenState() {
         Board board = board(Difficulty.EASY);
         Token token = token(PlayerColor.RED);
@@ -720,12 +845,10 @@ class RouteResolverFunctionalTest {
         BoardPosition before = token.getPosition();
 
         for (int steps : new int[] {-1, Integer.MIN_VALUE}) {
-            assertThrows(
-                    RuntimeException.class,
+            assertRejected(
                     () -> resolver.resolveForward(board, token, steps));
 
-            assertThrows(
-                    RuntimeException.class,
+            assertRejected(
                     () -> resolver.resolveBackward(board, token, steps));
         }
 
@@ -738,31 +861,15 @@ class RouteResolverFunctionalTest {
         Board board = board(Difficulty.EASY);
         Token token = token(PlayerColor.RED);
 
-        assertThrows(
-                RuntimeException.class,
-                () -> resolver.resolveForward(board, token, 1));
-
-        assertThrows(
-                RuntimeException.class,
-                () -> resolver.resolveBackward(board, token, 1));
-
-        assertThrows(
-                RuntimeException.class,
-                () -> resolver.stepsToFinish(board, token));
+        assertRejected(() -> resolver.resolveForward(board, token, 1));
+        assertRejected(() -> resolver.resolveBackward(board, token, 1));
+        assertRejected(() -> resolver.stepsToFinish(board, token));
 
         token.finish();
 
-        assertThrows(
-                RuntimeException.class,
-                () -> resolver.resolveForward(board, token, 1));
-
-        assertThrows(
-                RuntimeException.class,
-                () -> resolver.resolveBackward(board, token, 1));
-
-        assertThrows(
-                RuntimeException.class,
-                () -> resolver.resolveCastleExit(board, token));
+        assertRejected(() -> resolver.resolveForward(board, token, 1));
+        assertRejected(() -> resolver.resolveBackward(board, token, 1));
+        assertRejected(() -> resolver.resolveCastleExit(board, token));
 
         assertTrue(token.isFinished());
     }
@@ -775,8 +882,7 @@ class RouteResolverFunctionalTest {
 
         token.enterCommonPath(board.getStartPosition(PlayerColor.RED));
 
-        assertThrows(
-                RuntimeException.class,
+        assertRejected(
                 () -> resolver.resolveCastleExit(board, token));
     }
 
@@ -789,17 +895,9 @@ class RouteResolverFunctionalTest {
         token.enterCommonPath(
                 new BoardPosition(BoardPath.COMMON_52, 99));
 
-        assertThrows(
-                RuntimeException.class,
-                () -> resolver.resolveForward(board, token, 1));
-
-        assertThrows(
-                RuntimeException.class,
-                () -> resolver.resolveBackward(board, token, 1));
-
-        assertThrows(
-                RuntimeException.class,
-                () -> resolver.stepsToFinish(board, token));
+        assertRejected(() -> resolver.resolveForward(board, token, 1));
+        assertRejected(() -> resolver.resolveBackward(board, token, 1));
+        assertRejected(() -> resolver.stepsToFinish(board, token));
     }
 
     @Test
@@ -808,36 +906,57 @@ class RouteResolverFunctionalTest {
         Board board = board(Difficulty.EASY);
         Token token = token(PlayerColor.RED);
 
-        assertThrows(
-                RuntimeException.class,
-                () -> resolver.resolveForward(null, token, 1));
+        assertMissingArgument(() -> resolver.resolveForward(null, token, 1));
+        assertMissingArgument(() -> resolver.resolveForward(board, null, 1));
+        assertMissingArgument(() -> resolver.resolveBackward(null, token, 1));
+        assertMissingArgument(() -> resolver.resolveBackward(board, null, 1));
+        assertMissingArgument(() -> resolver.resolveCastleExit(null, token));
+        assertMissingArgument(() -> resolver.resolveCastleExit(board, null));
+        assertMissingArgument(() -> resolver.stepsToFinish(null, token));
+        assertMissingArgument(() -> resolver.stepsToFinish(board, null));
+    }
 
-        assertThrows(
-                RuntimeException.class,
-                () -> resolver.resolveForward(board, null, 1));
+    private Board board(Difficulty difficulty) {
+        return TestBoards.create(difficulty);
+    }
 
-        assertThrows(
-                RuntimeException.class,
-                () -> resolver.resolveBackward(null, token, 1));
+    private Token token(PlayerColor color) {
+        return new Player("Player", color, 1).getTokens().get(0);
+    }
 
-        assertThrows(
-                RuntimeException.class,
-                () -> resolver.resolveBackward(board, null, 1));
+    private BoardPosition home(PlayerColor color, int index) {
+        return new BoardPosition(BoardPath.homeId(color), index);
+    }
 
-        assertThrows(
-                RuntimeException.class,
-                () -> resolver.resolveCastleExit(null, token));
+    private BoardPosition ownArrow(
+            Board board, String pathId, PlayerColor color) {
 
-        assertThrows(
-                RuntimeException.class,
-                () -> resolver.resolveCastleExit(board, null));
+        return board.getPath(pathId).getSquares().stream()
+                .filter(square ->
+                        square.getType() == SquareType.ARROW
+                                && square.getOwnerColor() == color)
+                .findFirst()
+                .orElseThrow()
+                .getPosition();
+    }
 
-        assertThrows(
-                RuntimeException.class,
-                () -> resolver.stepsToFinish(null, token));
+    private static void assertRejected(Executable action) {
+        RuntimeException failure =
+                assertThrows(RuntimeException.class, action);
 
-        assertThrows(
-                RuntimeException.class,
-                () -> resolver.stepsToFinish(board, null));
+        assertTrue(
+                failure instanceof IllegalArgumentException
+                        || failure instanceof IllegalStateException,
+                "Unexpected rejection type: "
+                        + failure.getClass().getSimpleName());
+    }
+
+    private static void assertMissingArgument(Executable action) {
+        RuntimeException failure =
+                assertThrows(RuntimeException.class, action);
+
+        assertTrue(
+                failure instanceof NullPointerException
+                        || failure instanceof IllegalArgumentException);
     }
 }
