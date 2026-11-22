@@ -94,3 +94,113 @@ public final class Main {
             gameView.setBoard(current.getBoard());
             gameView.setTokens(List.copyOf(tokens));
         };
+        GameStateListener gameListener = current -> {
+            gameView.setCurrentPlayer(current.getCurrentPlayer());
+            gameView.updateElapsedTime(current.getElapsedSeconds());
+            gameView.refreshGame();
+        };
+        GamePublication publication = new GamePublication(
+                controller, boardListener, gameListener);
+        controller.setStateChangedAction(publication::publish);
+
+        QuestionController eventController = new QuestionController(
+                landings,
+                eventHost,
+                () -> dice.roll(Difficulty.EASY).getRegularValue(),
+                controller::handleResolutionProduced,
+                controller::handleLandingResolution,
+                controller::handleSpecialSelection,
+                controller::handleEventError,
+                () -> {
+                    controller.abandonGame();
+                    publication.detach();
+                    setupView.clearValidationError();
+                    cards.show(screens, SETUP);
+                });
+        controller.setQuestionController(eventController);
+        controller.setGameView(gameView);
+
+        startView.setNewGameAction(() -> {
+            setupView.clearValidationError();
+            cards.show(screens, SETUP);
+        });
+        setupController.setOnGameStarted(() -> cards.show(screens, GAME));
+
+        JFrame frame = new JFrame("TIGGER - Ludo Game");
+        frame.setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
+        JScrollPane scrolling = new JScrollPane(screens);
+        scrolling.setBorder(null);
+        scrolling.setHorizontalScrollBarPolicy(
+                JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);
+        scrolling.setVerticalScrollBarPolicy(
+                JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED);
+        scrolling.getVerticalScrollBar().setUnitIncrement(20);
+        scrolling.getHorizontalScrollBar().setUnitIncrement(20);
+        frame.setContentPane(scrolling);
+        frame.addWindowListener(new WindowAdapter() {
+            @Override
+            public void windowClosing(WindowEvent event) {
+                eventController.reset();
+                publication.detach();
+                controller.setStateChangedAction(null);
+                controller.setGameView(null);
+            }
+        });
+        frame.pack();
+        Rectangle area = GraphicsEnvironment.getLocalGraphicsEnvironment()
+                .getMaximumWindowBounds();
+        Dimension preferred = frame.getSize();
+        int width = Math.min(preferred.width, area.width);
+        int height = Math.min(preferred.height, area.height);
+        frame.setSize(width, height);
+        frame.setLocation(
+                area.x + (area.width - width) / 2,
+                area.y + (area.height - height) / 2);
+        cards.show(screens, START);
+        frame.setVisible(true);
+    }
+
+    /** Creates a publisher for each game; subscriptions never cross games. */
+    private static final class GamePublication {
+        private final GameController controller;
+        private final GameStateListener boardListener;
+        private final GameStateListener gameListener;
+        private Game activeGame;
+        private GameStatePublisher publisher;
+
+        private GamePublication(GameController controller,
+                GameStateListener boardListener, GameStateListener gameListener) {
+            this.controller = java.util.Objects.requireNonNull(controller);
+            this.boardListener = java.util.Objects.requireNonNull(boardListener);
+            this.gameListener = java.util.Objects.requireNonNull(gameListener);
+            if (boardListener == gameListener) {
+                throw new IllegalArgumentException("Listeners must be distinct");
+            }
+        }
+
+        private void publish() {
+            Game next = controller.getGame();
+            if (next != activeGame) {
+                detach();
+                if (next != null) {
+                    activeGame = next;
+                    publisher = new GameStatePublisher();
+                    publisher.addListener(boardListener);
+                    publisher.addListener(gameListener);
+                }
+            }
+            if (publisher != null) {
+                publisher.publish(next);
+            }
+        }
+
+        private void detach() {
+            if (publisher != null) {
+                publisher.removeListener(boardListener);
+                publisher.removeListener(gameListener);
+            }
+            publisher = null;
+            activeGame = null;
+        }
+    }
+}

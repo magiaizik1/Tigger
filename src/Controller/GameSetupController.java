@@ -94,3 +94,23 @@ public class GameSetupController {
 
         return new GameSettings(
                 players,
+                setupView.getSelectedDifficulty());
+    }
+
+    public void setOnGameStarted(Runnable action) {
+        this.onGameStarted = action;
+    }
+
+    private void showError(
+            RuntimeException exception,
+            String defaultMessage) {
+
+        String message = exception.getMessage();
+
+        if (message == null || message.isBlank()) {
+            message = defaultMessage;
+        }
+
+        setupView.showValidationError(message);
+    }
+}

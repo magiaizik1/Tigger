@@ -94,4 +94,629 @@ public final class GameController {
         if (!isCurrentResolution(resolution) || resolution == lastProducedResolution) {
             return;
         }
-0⋮⋮⋮⋮
+        lastProducedResolution = resolution;
+        activePendingEvent = resolution.getPendingEvent();
+        // Keep normal actions locked while feedback or a chain is pending.
+        publishStateChange();
+        refreshGameView();
+    }
+
+    /** Invoked once the event view has acknowledged a terminal result. */
+    public void handleLandingResolution(LandingResolution resolution) {
+        requireViewThread();
+        if (!isCurrentResolution(resolution)
+                || resolution == lastAcknowledgedResolution) {
+            return;
+        }
+        handleResolutionProduced(resolution);
+        lastAcknowledgedResolution = resolution;
+        if (resolution.getStatus() == LandingStatus.NO_EVENT
+                || resolution.getStatus() == LandingStatus.CHAIN_COMPLETED) {
+            finishMovementEvents();
+        }
+        refreshGameView();
+    }
+
+    /** Called by QuestionController for an already registered special move. */
+    public void handleSpecialSelection(PendingEvent expectedEvent) {
+        requireViewThread();
+        if (isCurrentEvent(expectedEvent, PendingEventType.SPECIAL_TURN)
+                && lastProducedResolution != null
+                && lastProducedResolution.getPendingEvent() == expectedEvent) {
+            lastAcknowledgedResolution = lastProducedResolution;
+            refreshGameView();
+        }
+    }
+
+    /** Discards this game's controller state when the event UI aborts it. */
+    public void abandonGame() {
+        requireViewThread();
+        if (gameView != null) {
+            gameView.stopDisplayTimer();
+        }
+        if (landingResolver != null) {
+            landingResolver.reset();
+        }
+        game = null;
+        eventChainActive = false;
+        processingAction = false;
+        activePendingEvent = null;
+        lastProducedResolution = null;
+        lastAcknowledgedResolution = null;
+        boundSelectionGame = null;
+        boundSelectionRoll = null;
+        boundSelectionEvent = null;
+        bindNormalRollAction();
+        refreshGameView();
+    }
+
+    private boolean isCurrentResolution(LandingResolution resolution) {
+        return resolution != null && game != null && eventChainActive
+                && landingResolver != null
+                && landingResolver.isCurrentResolution(game, resolution);
+    }
+
+    /** Public API retained; special rolls are available after a completed chain. */
+    public void handleSpecialRoll(PendingEvent expectedEvent) {
+        requireViewThread();
+        if (expectedEvent != null
+                && !isCurrentEvent(expectedEvent, PendingEventType.SPECIAL_TURN)) {
+            return;
+        }
+        handleSpecialRoll();
+    }
+
+    public void handleSpecialRoll(Game expectedGame, PendingEvent expectedEvent) {
+        requireViewThread();
+        if (expectedGame != game) {
+            return;
+        }
+        handleSpecialRoll(expectedEvent);
+    }
+
+    public void handleEventError(RuntimeException failure) {
+        requireViewThread();
+        refreshGameView();
+        showError(failure, "Unable to process landing event.");
+    }
+
+    /** Preserves the original Iteration 1 constructor and tests. */
+    public GameController(Dice dice, BoardGenerator boardGenerator,
+                          MoveAvailability moveAvailability) {
+        this.dice = Objects.requireNonNull(dice, "dice is required");
+        this.boardGenerator = Objects.requireNonNull(
+                boardGenerator, "boardGenerator is required");
+        this.moveAvailability = Objects.requireNonNull(
+                moveAvailability, "moveAvailability is required");
+    }
+
+    /** Installs the real Iteration 2 services before a game is started. */
+    public void configureIteration2(MovementService movementService,
+                                    LandingResolver landingResolver,
+                                    QuestionService questionService) {
+        requireViewThread();
+        if (game != null) {
+            throw new IllegalStateException("Configure services before starting a game");
+        }
+        Objects.requireNonNull(movementService, "movementService is required");
+        Objects.requireNonNull(landingResolver, "landingResolver is required");
+        Objects.requireNonNull(questionService, "questionService is required");
+        if (this.moveAvailability != movementService) {
+            throw new IllegalArgumentException(
+                    "The controller and Game must use the same MovementService");
+        }
+        this.movementService = movementService;
+        this.landingResolver = landingResolver;
+        this.questionService = questionService;
+    }
+
+    /** Legacy view attachment; Iteration 2 event presentation belongs to QuestionController. */
+    public void setQuestionView(QuestionView questionView) {
+        requireViewThread();
+        this.questionView = questionView;
+    }
+
+    /** Optional notification of an acknowledged pending event, not a second event handler. */
+    public void setPendingEventAction(Consumer<PendingEvent> action) {
+        requireViewThread();
+        this.pendingEventAction = action;
+    }
+
+    /** Connects the game-state publisher without coupling Model to Swing. */
+    public void setStateChangedAction(Runnable action) {
+        requireViewThread();
+        this.stateChangedAction = action;
+    }
+
+    public Game getGame() {
+        return game;
+    }
+
+    /** Attaches the view and its callbacks. Passing null disconnects it. */
+    public void setGameView(GameView newView) {
+        if (gameView != null || newView != null) {
+            requireEventDispatchThread();
+        }
+        if (gameView == newView) {
+            refreshGameView();
+            return;
+        }
+        if (gameView != null) {
+            gameView.removeHierarchyListener(visibilityListener);
+            gameView.stopDisplayTimer();
+            gameView.setRollAction(null);
+            gameView.setTokenSelectionAction(null);
+            gameView.setRollEnabled(false);
+            gameView.setTokenSelectionEnabled(false);
+        }
+        gameView = newView;
+        boundSelectionGame = null;
+        boundSelectionRoll = null;
+        boundSelectionEvent = null;
+        if (gameView == null) {
+            return;
+        }
+        bindNormalRollAction();
+        gameView.addHierarchyListener(visibilityListener);
+        gameView.showDiceResult(game == null ? null : game.getCurrentRoll());
+        refreshGameView();
+        if (game != null && gameView.isShowing()) {
+            gameView.startDisplayTimer(game::getElapsedSeconds);
+        }
+    }
+
+    private void bindNormalRollAction() {
+        if (gameView == null) {
+            return;
+        }
+        Game expectedGame = game;
+        GameView expectedView = gameView;
+        gameView.setRollAction(() -> {
+            if (game == expectedGame && gameView == expectedView) {
+                handleDiceRoll();
+            }
+        });
+    }
+
+    private void bindSelectionAction() {
+        if (gameView == null || game == null) {
+            return;
+        }
+        Game expectedGame = game;
+        GameView expectedView = gameView;
+        DiceRollResult expectedRoll = game.getCurrentRoll();
+        PendingEvent expectedEvent = activePendingEvent;
+        if (boundSelectionGame == expectedGame && boundSelectionRoll == expectedRoll
+                && boundSelectionEvent == expectedEvent) {
+            return;
+        }
+        boundSelectionGame = expectedGame;
+        boundSelectionRoll = expectedRoll;
+        boundSelectionEvent = expectedEvent;
+        gameView.setTokenSelectionAction(tokenId -> {
+            if (game != expectedGame || gameView != expectedView
+                    || expectedRoll == null || game.getCurrentRoll() != expectedRoll
+                    || activePendingEvent != expectedEvent) {
+                return;
+            }
+            handleTokenSelection(tokenId);
+        });
+    }
+
+    /** Constructs a new game only after configuration and repository checks. */
+    public void startGame(GameSettings settings) {
+        requireViewThread();
+        Objects.requireNonNull(settings, "Game settings are required");
+        settings.validate();
+        if (movementService != null && questionController == null) {
+            throw new IllegalStateException("Attach QuestionController before starting Iteration 2");
+        }
+
+        List<Player> players = new ArrayList<>();
+        int firstTokenId = 1;
+        for (PlayerConfig config : settings.getPlayers()) {
+            Player player = new Player(config.getName(), config.getColor(), firstTokenId);
+            players.add(player);
+            firstTokenId += player.getTokens().size();
+        }
+        Board board = boardGenerator.createBoard(settings.getDifficulty());
+        if (board == null || board.getDifficulty() != settings.getDifficulty()) {
+            throw new IllegalStateException("Board must match selected difficulty");
+        }
+        // FR-49: validate only the question levels actually used by this board.
+        // StorageException propagates to GameSetupController for display.
+        if (questionService != null) {
+            questionService.validateRepositoryForGame(board);
+        }
+
+        Game newGame = new Game(players, board,
+                settings.getDifficulty(), moveAvailability);
+        if (gameView != null) {
+            gameView.stopDisplayTimer();
+        }
+        if (questionController != null) {
+            questionController.reset();
+        } else if (landingResolver != null) {
+            landingResolver.reset();
+        }
+        game = newGame;
+        eventChainActive = false;
+        lastProducedResolution = null;
+        lastAcknowledgedResolution = null;
+        processingAction = false;
+        activePendingEvent = null;
+        if (questionView != null) {
+            questionView.closeQuestion();
+        }
+        if (gameView != null) {
+            bindNormalRollAction();
+            gameView.showDiceResult(null);
+            refreshGameView();
+            gameView.showMessage("Game started. Roll the dice.");
+            if (gameView.isShowing()) {
+                gameView.startDisplayTimer(game::getElapsedSeconds);
+            }
+        }
+        publishStateChange();
+    }
+
+    /** Preserves the existing normal-roll entry point. */
+    public void handleDiceRoll() {
+        requireViewThread();
+        if (game == null || eventChainActive) {
+            return;
+        }
+        performRoll(game.getTurnManager().isSpecialTurnActive());
+    }
+
+    /** Handles a queued UltraBoost turn without changing the normal six count. */
+    public void handleSpecialRoll() {
+        requireViewThread();
+        if (game != null && !eventChainActive
+                && game.getTurnManager().isSpecialTurnActive()) {
+            performRoll(true);
+        }
+    }
+
+    private void performRoll(boolean special) {
+        requireViewThread();
+        if (game == null) {
+            showMessage("Start a game before rolling the dice.");
+            return;
+        }
+        if (processingAction) {
+            return;
+        }
+        TurnManager manager = game.getTurnManager();
+        if (eventChainActive || manager.isSpecialTurnActive() != special
+                || !manager.canRoll()) {
+            showMessage("This dice roll is not available right now.");
+            return;
+        }
+        processingAction = true;
+        try {
+            DiceRollResult result = special
+                    ? dice.rollSpecial(game.getDifficulty())
+                    : dice.roll(game.getDifficulty());
+            TurnOutcome outcome = manager.registerRoll(game, result);
+            if (gameView != null) {
+                gameView.showDiceResult(result);
+            }
+            refreshGameView();
+            showOutcome(outcome);
+            publishStateChange();
+            if (special && outcome == TurnOutcome.WAIT_FOR_SELECTION) {
+                // The special roll has legal moves. The resolver now owns
+                // the pending selection event and executes exactly one move.
+                eventChainActive = true;
+                lastProducedResolution = null;
+                lastAcknowledgedResolution = null;
+                activePendingEvent = null;
+                processLandingResolution(
+                        landingResolver.beginSpecialTurnSelection(game));
+            } else if (special && outcome == TurnOutcome.WAIT_FOR_EVENT) {
+                // No movement occurred, so no landing chain was opened.
+                // Finish the special roll once, preserving normal entitlement.
+                manager.completeSpecialTurn(game);
+                TurnOutcome next = manager.completeSpecialEvents(game);
+                refreshGameView();
+                showOutcome(next);
+                publishStateChange();
+            }
+        } catch (IllegalArgumentException | IllegalStateException exception) {
+            refreshGameView();
+            showError(exception, "Unable to process the dice roll.");
+        } finally {
+            processingAction = false;
+        }
+    }
+
+    /** Selects an existing legal Move; never constructs a fake movement path. */
+    public void handleTokenSelection(int tokenId) {
+        requireViewThread();
+        if (game == null) {
+            showMessage("Start a game before selecting a token.");
+            return;
+        }
+        if (processingAction) {
+            return;
+        }
+        processingAction = true;
+        try {
+            Token token = game.findTokenById(tokenId);
+            TurnManager manager = game.getTurnManager();
+            if (eventChainActive && (!manager.isSpecialTurnActive()
+                    || !isCurrentEvent(activePendingEvent, PendingEventType.SPECIAL_TURN)
+                    || !isPendingInputAcknowledged())) {
+                return;
+            }
+            if (!manager.canSelectToken(game, token)) {
+                showMessage("This token cannot be selected now.");
+                return;
+            }
+
+            // Retained only for Iteration 1 compatibility tests.
+            if (movementService == null) {
+                TurnOutcome outcome = manager.completeMockMove(game);
+                refreshGameView();
+                showOutcome(outcome);
+                publishStateChange();
+                return;
+            }
+
+            DiceRollResult currentRoll = game.getCurrentRoll();
+            Move chosenMove = movementService.getLegalMoves(game, currentRoll)
+                    .stream()
+                    .filter(move -> move.getToken() == token)
+                    .findFirst()
+                    .orElse(null);
+            if (chosenMove == null) {
+                showMessage("No legal move is available for this token.");
+                return;
+            }
+
+            if (manager.isSpecialTurnActive()) {
+                if (!isCurrentEvent(activePendingEvent, PendingEventType.SPECIAL_TURN)
+                        || !isPendingInputAcknowledged()) {
+                    return;
+                }
+                LandingResolution resolution = landingResolver.resolveSpecialTurnMove(
+                        game, activePendingEvent, chosenMove);
+                processLandingResolution(resolution);
+            } else {
+                MoveResult result = movementService.executeMove(game, chosenMove);
+                manager.registerCompletedMovement(game, result);
+                eventChainActive = true;
+                activePendingEvent = null;
+                lastProducedResolution = null;
+                lastAcknowledgedResolution = null;
+                publishStateChange();
+                refreshGameView();
+                processLandingResolution(landingResolver.resolveMovement(game, result));
+            }
+        } catch (IllegalArgumentException | IllegalStateException exception) {
+            refreshGameView();
+            showError(exception, "Unable to process token selection.");
+        } finally {
+            processingAction = false;
+        }
+    }
+
+    /** Synchronous public entry points retained from the agreed contract.
+     * UI callbacks must bind the originating game and event, not invoke these
+     * convenience methods at a later time. QuestionController's own callbacks
+     * use the same event-bound resolver overloads.
+     */
+    public void handleQuestionAnswer(int answerIndex) {
+        handleQuestionAnswer(game, activePendingEvent, answerIndex);
+    }
+
+    public void handleQuestionAnswer(Game expectedGame, PendingEvent expectedEvent,
+                                     int answerIndex) {
+        runEventAction(expectedGame, expectedEvent, PendingEventType.QUESTION,
+                () -> landingResolver.submitAnswer(expectedGame, expectedEvent, answerIndex));
+    }
+
+    public void handleOpponentSelection(int playerIndex) {
+        handleOpponentSelection(game, activePendingEvent, playerIndex);
+    }
+
+    public void handleOpponentSelection(Game expectedGame, PendingEvent expectedEvent,
+                                        int playerIndex) {
+        runEventAction(expectedGame, expectedEvent, PendingEventType.OPPONENT_SELECTION, () -> {
+            if (playerIndex < 0 || playerIndex >= expectedGame.getPlayers().size()) {
+                throw new IllegalArgumentException("Invalid opponent index");
+            }
+            return landingResolver.submitOpponentChoice(expectedGame, expectedEvent,
+                    expectedGame.getPlayers().get(playerIndex));
+        });
+    }
+
+    public void handleOpponentRoll() {
+        handleOpponentRoll(game, activePendingEvent);
+    }
+
+    public void handleOpponentRoll(Game expectedGame, PendingEvent expectedEvent) {
+        runEventAction(expectedGame, expectedEvent, PendingEventType.OPPONENT_ROLL, () -> {
+            // EASY is the existing regular-die-only procedure. No turn registration.
+            int roll = dice.roll(Difficulty.EASY).getRegularValue();
+            return landingResolver.submitOpponentRoll(expectedGame, expectedEvent, roll);
+        });
+    }
+
+    public void handleOpponentTokenSelection(int tokenId) {
+        handleOpponentTokenSelection(game, activePendingEvent, tokenId);
+    }
+
+    public void handleOpponentTokenSelection(Game expectedGame, PendingEvent expectedEvent,
+                                             int tokenId) {
+        runEventAction(expectedGame, expectedEvent, PendingEventType.OPPONENT_TOKEN_SELECTION, () -> {
+            Token token = expectedGame.findTokenById(tokenId);
+            if (token == null) {
+                throw new IllegalArgumentException("Unknown opponent token");
+            }
+            return landingResolver.submitOpponentTokenChoice(expectedGame, expectedEvent, token);
+        });
+    }
+
+    private boolean isCurrentEvent(PendingEvent event, PendingEventType type) {
+        return game != null && eventChainActive && landingResolver != null
+                && event != null && event == activePendingEvent
+                && landingResolver.getPendingEvent().orElse(null) == event
+                && event.getEventType() == type
+                && event.getActingPlayer() == game.getCurrentPlayer()
+                && event.getPhase() == PendingEventPhase.WAITING_FOR_INPUT;
+    }
+
+    private boolean isPendingInputAcknowledged() {
+        return lastProducedResolution != null
+                && lastProducedResolution == lastAcknowledgedResolution
+                && lastProducedResolution.getStatus() == LandingStatus.WAITING_FOR_INPUT
+                && lastProducedResolution.getPendingEvent() == activePendingEvent;
+    }
+
+    private void runEventAction(Game expectedGame, PendingEvent expectedEvent,
+                                PendingEventType type,
+                                java.util.function.Supplier<LandingResolution> action) {
+        requireViewThread();
+        if (processingAction || expectedGame != game
+                || !isCurrentEvent(expectedEvent, type)) {
+            showMessage("There is no pending event for this action.");
+            return;
+        }
+        processingAction = true;
+        try {
+            processLandingResolution(action.get());
+        } catch (RuntimeException exception) {
+            handleEventError(exception);
+        } finally {
+            processingAction = false;
+        }
+    }
+
+    /** Only QuestionController presents events and schedules CONTINUE_CHAIN. */
+    private void processLandingResolution(LandingResolution resolution) {
+        Objects.requireNonNull(resolution, "resolution is required");
+        if (!isCurrentResolution(resolution)) {
+            throw new IllegalStateException("The landing resolution is no longer current");
+        }
+        handleResolutionProduced(resolution);
+        questionController.present(game, resolution);
+    }
+
+    /** Only TurnManager determines the next player or remaining normal roll. */
+    private void finishMovementEvents() {
+        if (!eventChainActive) {
+            return;
+        }
+        TurnManager manager = game.getTurnManager();
+        // The resolver must consume SPECIAL_TURN and complete its movement
+        // before a terminal resolution is returned. Do not clear the roll a
+        // second time or advance the turn while an event is still in progress.
+        if (manager.isSpecialTurnActive()
+                || (landingResolver != null && landingResolver.hasPendingEvent())) {
+            throw new IllegalStateException("Landing chain ended before its special event was completed");
+        }
+        TurnOutcome outcome = manager.completeSpecialEvents(game);
+        eventChainActive = false;
+        activePendingEvent = null;
+        showOutcome(outcome);
+        publishStateChange();
+        refreshGameView();
+    }
+
+    /** Existing Iteration 1 rendering and state enablement. */
+    public void refreshGameView() {
+        requireViewThread();
+        if (gameView == null) {
+            return;
+        }
+        if (game == null) {
+            gameView.setRollEnabled(false);
+            gameView.setTokenSelectionEnabled(false);
+            return;
+        }
+        TurnManager manager = game.getTurnManager();
+        if (stateChangedAction == null) {
+            // Iteration 1 / standalone controller compatibility.
+            List<Token> tokens = new ArrayList<>();
+            for (Player player : game.getPlayers()) {
+                tokens.addAll(player.getTokens());
+            }
+            gameView.setBoard(game.getBoard());
+            gameView.setTokens(List.copyOf(tokens));
+            gameView.setCurrentPlayer(manager.getCurrentPlayer());
+            gameView.updateElapsedTime(game.getElapsedSeconds());
+            gameView.refreshGame();
+        }
+        bindSelectionAction();
+        // Apply the controller's additional UI gate after observer refresh.
+        gameView.setRollEnabled(!eventChainActive && manager.canRoll());
+        gameView.setTokenSelectionEnabled(
+                manager.getPhase() == TurnPhase.WAITING_FOR_SELECTION
+                && (!eventChainActive || (manager.isSpecialTurnActive()
+                    && isCurrentEvent(activePendingEvent, PendingEventType.SPECIAL_TURN)
+                    && isPendingInputAcknowledged())));
+    }
+
+    private void publishStateChange() {
+        if (stateChangedAction != null) {
+            stateChangedAction.run();
+        }
+        refreshGameView();
+    }
+
+    private void handleViewVisibilityChange(HierarchyEvent event) {
+        if ((event.getChangeFlags() & HierarchyEvent.SHOWING_CHANGED) == 0
+                || event.getSource() != gameView) {
+            return;
+        }
+        if (game != null && gameView.isShowing()) {
+            refreshGameView();
+            gameView.startDisplayTimer(game::getElapsedSeconds);
+        } else {
+            gameView.stopDisplayTimer();
+        }
+    }
+
+    private void showOutcome(TurnOutcome outcome) {
+        String message = switch (outcome) {
+            case WAIT_FOR_EVENT -> "Resolving the special turn.";
+            case WAIT_FOR_SELECTION ->
+                    "Select a token to move.";
+            case EXTRA_ROLL -> game.getTurnManager().isSpecialTurnActive()
+                    ? "Special UltraBoost turn available. Roll the dice."
+                    : "You have another roll. Roll the dice.";
+            case NEXT_PLAYER ->
+                    "The turn has passed to the next player.";
+            case THIRD_SIX_CANCELLED ->
+                    "Third consecutive six: the roll was cancelled.";
+            case MOCK_MOVE_COMPLETED ->
+                    "Simulated move completed. The turn has passed.";
+        };
+        showMessage(message);
+    }
+
+    private void showError(RuntimeException exception, String fallback) {
+        String message = exception.getMessage();
+        showMessage(message == null || message.isBlank() ? fallback : message);
+    }
+
+    private void showMessage(String message) {
+        if (gameView != null) {
+            gameView.showMessage(message);
+        }
+    }
+
+    private void requireViewThread() {
+        if (gameView != null || questionView != null || questionController != null) {
+            requireEventDispatchThread();
+        }
+    }
+
+    private static void requireEventDispatchThread() {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            throw new IllegalStateException("Game view actions must run on the Swing EDT");
+        }
+    }
+}
