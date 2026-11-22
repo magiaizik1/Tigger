@@ -149,15 +149,14 @@ public final class TurnManager {
             return TurnOutcome.WAIT_FOR_SELECTION;
         }
 
-        game.clearCurrentRoll();
-
-        // A special turn with no legal move is consumed without changing
-        // a pending normal extra roll or the normal sixes counter.
+        // The resolver must close the pending SPECIAL_TURN event first.
+        // Retain the roll for that operation and block further user input.
         if (specialTurnActive) {
-            phase = TurnPhase.RESOLVING;
-            completeSpecialTurn(game);
-            return completeSpecialEvents(game);
+            phase = TurnPhase.WAITING_FOR_EVENT;
+            return TurnOutcome.WAIT_FOR_EVENT;
         }
+
+        game.clearCurrentRoll();
 
         // FR-15: a normal six grants another roll even without a legal move.
         if (extraRollPending) {
@@ -376,7 +375,11 @@ public final class TurnManager {
      * Marks an active special turn as finished after its movement and
      * landing effects resolve. Does not itself advance the active player.
      *
-     * @param game current game, whose active roll must already be cleared
+     * For a special roll without a legal move, call only after the
+     * resolver has consumed the pending event. The retained roll is then
+     * cleared here. This method never advances the player.
+     *
+     * @param game current game
      */
     public void completeSpecialTurn(Game game) {
         Objects.requireNonNull(game, "game is required");
@@ -384,11 +387,14 @@ public final class TurnManager {
         if (!specialTurnActive
                 || (phase != TurnPhase.RESOLVING
                     && phase != TurnPhase.WAITING_FOR_EVENT)
-                || game.getCurrentRoll() != null) {
+                || (game.getCurrentRoll() != null
+                    && (phase != TurnPhase.WAITING_FOR_EVENT
+                        || !game.getCurrentRoll().isSpecialRoll()))) {
             throw new IllegalStateException(
                     "Cannot finish a special turn before resolving its movement");
         }
 
+        game.clearCurrentRoll();
         specialTurnActive = false;
     }
 

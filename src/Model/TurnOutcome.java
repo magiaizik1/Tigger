@@ -6,5 +6,6 @@ public enum TurnOutcome {
     EXTRA_ROLL,
     NEXT_PLAYER,
     THIRD_SIX_CANCELLED,
-    MOCK_MOVE_COMPLETED
+    MOCK_MOVE_COMPLETED,
+    WAIT_FOR_EVENT
 }
