@@ -56,6 +56,18 @@ import java.util.function.IntConsumer;
 public class BoardView extends JPanel implements GameStateListener {
 
     private Integer selectedTokenId;
+    private Game observedGame;
+    private final Model.BlockService blockService = new Model.BlockService();
+
+    /** Called by the controller only after accepting a selection. */
+    public void setSelectedToken(Integer tokenId) {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> setSelectedToken(tokenId));
+            return;
+        }
+        selectedTokenId = tokenId;
+        repaint();
+    }
 
     @Override
     public void onGameStateChanged(Game game) {
@@ -64,12 +76,12 @@ public class BoardView extends JPanel implements GameStateListener {
             SwingUtilities.invokeLater(() -> onGameStateChanged(game));
             return;
         }
+        observedGame = game;
         board = game.getBoard();
         tokens = game.getPlayers().stream().flatMap(p -> p.getTokens().stream()).toList();
-        if (currentPlayer != game.getCurrentPlayer()
-                || game.getTurnManager().getPhase() == Model.TurnPhase.WAITING_FOR_ROLL) {
-            selectedTokenId = null;
-        }
+        // A published state supersedes the previous accepted selection.
+        // The controller may explicitly select again for the new context.
+        selectedTokenId = null;
         setCurrentPlayer(game.getCurrentPlayer());
         tokenHitAreas.clear();
         refreshBoard();
@@ -125,6 +137,10 @@ public class BoardView extends JPanel implements GameStateListener {
             return;
         }
 
+        if (this.board != board) {
+            selectedTokenId = null;
+            observedGame = null;
+        }
         this.board = board;
         tokenHitAreas.clear();
         updateActivePlayerAnimation();
@@ -146,6 +162,11 @@ public class BoardView extends JPanel implements GameStateListener {
         }
 
         this.tokens = copy;
+        if (selectedTokenId != null && copy.stream().noneMatch(token ->
+                token != null && !token.isFinished()
+                        && token.getId() == selectedTokenId)) {
+            selectedTokenId = null;
+        }
         tokenHitAreas.clear();
         refreshBoard();
     }
@@ -161,6 +182,7 @@ public class BoardView extends JPanel implements GameStateListener {
 
         if (currentPlayer != player) {
             pulsePhase = 0;
+            selectedTokenId = null;
         }
 
         currentPlayer = player;
@@ -591,15 +613,10 @@ public class BoardView extends JPanel implements GameStateListener {
                 occupants.computeIfAbsent(displayedPosition(token), key -> new ArrayList<>()).add(token);
             }
         }
-        // Render the block as a presentation of the token count, without changing rules.
+        // Block status belongs to the Model; painting only chooses its outline.
         for (Map.Entry<BoardPosition, List<Token>> entry : occupants.entrySet()) {
-            Map<PlayerColor, Integer> counts = new EnumMap<>(PlayerColor.class);
-            for (Token token : entry.getValue()) {
-                if (!token.isFinished()) {
-                    counts.merge(token.getOwner().getColor(), 1, Integer::sum);
-                }
-            }
-            if (counts.values().stream().anyMatch(count -> count >= 2)) {
+            if (observedGame != null && observedGame.getBoard() == board
+                    && blockService.isDoubleBlock(observedGame, entry.getKey())) {
                 Point2D center = getSquareCenter(entry.getKey());
                 if (center != null) {
                     double size = cellSize() * 0.94;
@@ -979,8 +996,6 @@ public class BoardView extends JPanel implements GameStateListener {
                 : tokenHitAreas.entrySet()) {
 
             if (entry.getValue().contains(point)) {
-                selectedTokenId = entry.getKey();
-                repaint();
                 tokenSelectionHandler.accept(entry.getKey());
                 return;
             }
@@ -997,3 +1012,4 @@ public class BoardView extends JPanel implements GameStateListener {
         repaint();
     }
 }
+

@@ -4,6 +4,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /**
  * Validates and executes movement.
@@ -12,6 +14,9 @@ import java.util.Optional;
  * Landing-event progression belongs to LandingResolver.
  */
 public final class MovementService implements MoveAvailability {
+
+    private static final Logger LOGGER =
+            Logger.getLogger(MovementService.class.getName());
 
     private final RouteResolver routeResolver;
     private final BlockService blockService;
@@ -153,6 +158,18 @@ public final class MovementService implements MoveAvailability {
                     MoveFailureReason.SIX_REQUIRED);
         }
 
+        // Invalid caller-supplied coordinates are an expected rejection.
+        // Exceptions while calculating legal moves indicate broken model
+        // state and must not be disguised as an ordinary invalid path.
+        MovePath suppliedPath = move.getPath();
+        if (suppliedPath.getTraversedPositions().stream()
+                    .anyMatch(position -> !game.getBoard().containsPosition(position))
+                || suppliedPath.getDestinationPosition() != null
+                    && !game.getBoard().containsPosition(
+                            suppliedPath.getDestinationPosition())) {
+            return MoveValidation.failure(MoveFailureReason.INVALID_PATH);
+        }
+
         try {
             if (!token.isInCastle()) {
                 int steps = token.isOnHomePath()
@@ -191,9 +208,9 @@ public final class MovementService implements MoveAvailability {
 
         } catch (IllegalArgumentException
                 | IllegalStateException exception) {
-
-            return MoveValidation.failure(
-                    MoveFailureReason.INVALID_PATH);
+            LOGGER.log(Level.WARNING,
+                    "Unexpected failure while validating a move", exception);
+            throw exception;
         }
     }
 
@@ -259,8 +276,8 @@ public final class MovementService implements MoveAvailability {
                     "Step magnitude is too large");
         }
 
-        // Exact finish also applies to forward effects.
-        // Only sendToFinish bypasses the distance requirement.
+        // Preserve the existing exact-finish policy. The event-level policy
+        // for a forward-effect overshoot remains an open D1 decision.
         MovePath path = signedSteps < 0
                 ? routeResolver.resolveBackward(
                         game.getBoard(),

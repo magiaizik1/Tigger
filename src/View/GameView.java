@@ -40,8 +40,6 @@ import java.util.function.IntConsumer;
 import java.util.function.LongSupplier;
 
 /**
- * Presents the game screen and observes Iteration 2 state changes.
- *
  * Responsibilities:
  * - Display board, player identity, dice results and elapsed time.
  * - Play presentation-only dice animation.
@@ -54,6 +52,14 @@ public class GameView extends JPanel implements GameStateListener {
 
     private Game observedGame;
     private TurnPhase displayedPhase;
+    private Board displayedBoard;
+    private Player displayedPlayer;
+    private DiceRollResult observedRoll;
+    private boolean observedSpecialTurn;
+    private long animationGeneration;
+    private LongSupplier timeSource;
+    private long timeGeneration;
+    private String actionInstruction;
 
     /** Exposes the distinct board listener for registration by the composition root. */
     public BoardView getBoardView() {
@@ -68,8 +74,24 @@ public class GameView extends JPanel implements GameStateListener {
             return;
         }
         boolean newGame = observedGame != game;
+        TurnPhase phase = game.getTurnManager().getPhase();
+        boolean specialTurn = game.getTurnManager().isSpecialTurnActive();
+        if (newGame || displayedPhase != phase
+                || displayedPlayer != game.getCurrentPlayer()
+                || observedRoll != game.getCurrentRoll()
+                || observedSpecialTurn != specialTurn) {
+            cancelDiceAnimation();
+            actionInstruction = null;
+        }
         observedGame = game;
-        displayedPhase = game.getTurnManager().getPhase();
+        displayedBoard = game.getBoard();
+        displayedPlayer = game.getCurrentPlayer();
+        displayedPhase = phase;
+        observedRoll = game.getCurrentRoll();
+        observedSpecialTurn = specialTurn;
+        if (newGame) {
+            startDisplayTimer(game::getElapsedSeconds);
+        }
         displayedDifficulty = game.getDifficulty();
         difficultyLabel.setText("Difficulty: " + displayedDifficulty.name());
         // BoardView is registered separately and receives its own board update.
@@ -78,8 +100,10 @@ public class GameView extends JPanel implements GameStateListener {
         if (newGame || (game.getCurrentRoll() != null && game.getCurrentRoll() != displayedRoll)) {
             showDiceResult(game.getCurrentRoll());
         }
-        setRollEnabled(game.getTurnManager().canRoll());
-        setTokenSelectionEnabled(displayedPhase == TurnPhase.WAITING_FOR_SELECTION);
+        // Controller setters are the sole authority for action availability.
+        // A state notification must not override an intentional restriction
+        // or disable a controller-authorized special selection.
+        applyControlAvailability();
         refreshGame();
     }
 
@@ -256,10 +280,13 @@ public class GameView extends JPanel implements GameStateListener {
             long flags = event.getChangeFlags();
 
             if ((flags & (HierarchyEvent.SHOWING_CHANGED
-                    | HierarchyEvent.DISPLAYABILITY_CHANGED)) != 0
-                    && !isShowing()) {
-                stopDisplayTimer();
-                cancelDiceAnimation();
+                    | HierarchyEvent.DISPLAYABILITY_CHANGED)) != 0) {
+                if (!isShowing()) {
+                    pauseDisplayTimer();
+                    cancelDiceAnimation();
+                } else {
+                    resumeDisplayTimer();
+                }
             }
         });
     }
@@ -319,6 +346,16 @@ public class GameView extends JPanel implements GameStateListener {
             return;
         }
 
+        if (displayedBoard != board) {
+            cancelDiceAnimation();
+            stopDisplayTimer();
+            observedGame = null;
+            observedRoll = null;
+            displayedPhase = null;
+            displayedRoll = null;
+            actionInstruction = null;
+            displayedBoard = board;
+        }
         boardView.setBoard(board);
         displayedDifficulty = board == null
                 ? null : board.getDifficulty();
@@ -357,6 +394,11 @@ public class GameView extends JPanel implements GameStateListener {
             return;
         }
 
+        if (displayedPlayer != player) {
+            cancelDiceAnimation();
+            actionInstruction = null;
+        }
+        displayedPlayer = player;
         updatePlayerLabels(player);
         boardView.setCurrentPlayer(player);
     }
@@ -500,6 +542,9 @@ public class GameView extends JPanel implements GameStateListener {
         }
 
         rollAllowed = enabled;
+        if (!enabled) {
+            cancelDiceAnimation();
+        }
         applyControlAvailability();
     }
 
@@ -511,6 +556,20 @@ public class GameView extends JPanel implements GameStateListener {
         }
 
         selectionAllowed = enabled;
+        if (!enabled) {
+            boardView.setSelectedToken(null);
+        }
+        applyControlAvailability();
+    }
+
+    /** Controller-supplied text for questions, opponent choices or special rolls. */
+    public void setActionInstruction(String instruction) {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> setActionInstruction(instruction));
+            return;
+        }
+        actionInstruction = instruction == null || instruction.isBlank()
+                ? null : instruction;
         applyControlAvailability();
     }
 
@@ -532,6 +591,8 @@ public class GameView extends JPanel implements GameStateListener {
 
         if (diceAnimating) {
             instructionLabel.setText("Rolling the dice...");
+        } else if (actionInstruction != null) {
+            instructionLabel.setText(actionInstruction);
         } else if (selectionAllowed) {
             instructionLabel.setText(
                     "Next action: select one of your tokens.");
@@ -564,8 +625,32 @@ public class GameView extends JPanel implements GameStateListener {
         specialDieLabel.setText("Rolling...");
 
         final int[] frame = {0};
+        final long generation = animationGeneration;
+        final Game game = observedGame;
+        final Board board = displayedBoard;
+        final Player player = displayedPlayer;
+        final Runnable callback = rollAction;
+        final TurnPhase phase = game == null ? null
+                : game.getTurnManager().getPhase();
+        final DiceRollResult roll = game == null ? null : game.getCurrentRoll();
+        final boolean special = game != null
+                && game.getTurnManager().isSpecialTurnActive();
 
         diceAnimationTimer = new Timer(70, event -> {
+            if (generation != animationGeneration) {
+                ((Timer) event.getSource()).stop();
+                return;
+            }
+            if (observedGame != game || displayedBoard != board
+                    || displayedPlayer != player || rollAction != callback
+                    || !rollAllowed || !isShowing()
+                    || game != null && (game.getCurrentPlayer() != player
+                        || game.getTurnManager().getPhase() != phase
+                        || game.getCurrentRoll() != roll
+                        || game.getTurnManager().isSpecialTurnActive() != special)) {
+                cancelDiceAnimation();
+                return;
+            }
             frame[0]++;
 
             int offset = frame[0] % 2 == 0 ? 2 : -2;
@@ -580,17 +665,14 @@ public class GameView extends JPanel implements GameStateListener {
 
             if (frame[0] >= 9) {
                 ((Timer) event.getSource()).stop();
+                animationGeneration++;
                 diceAnimationTimer = null;
                 diceAnimating = false;
 
                 updateDiceLabels();
                 applyControlAvailability();
 
-                Runnable action = rollAction;
-
-                if (isShowing() && rollAllowed && action != null) {
-                    action.run();
-                }
+                callback.run();
             }
         });
 
@@ -601,6 +683,7 @@ public class GameView extends JPanel implements GameStateListener {
      * Cancels a pending preview without executing its roll callback.
      */
     private void cancelDiceAnimation() {
+        animationGeneration++;
         if (diceAnimationTimer != null) {
             diceAnimationTimer.stop();
             diceAnimationTimer = null;
@@ -626,11 +709,9 @@ public class GameView extends JPanel implements GameStateListener {
         }
 
         stopDisplayTimer();
+        timeSource = elapsedSeconds;
         updateElapsedTime(elapsedSeconds.getAsLong());
-
-        displayTimer = new Timer(1000,
-                event -> updateElapsedTime(elapsedSeconds.getAsLong()));
-        displayTimer.start();
+        resumeDisplayTimer();
     }
 
     public void stopDisplayTimer() {
@@ -639,10 +720,43 @@ public class GameView extends JPanel implements GameStateListener {
             return;
         }
 
+        pauseDisplayTimer();
+        timeSource = null;
+    }
+
+    private void pauseDisplayTimer() {
+        timeGeneration++;
         if (displayTimer != null) {
             displayTimer.stop();
             displayTimer = null;
         }
+    }
+
+    private void resumeDisplayTimer() {
+        if (!isShowing() || timeSource == null || displayTimer != null) {
+            return;
+        }
+        LongSupplier source = timeSource;
+        long generation = timeGeneration;
+        updateElapsedTime(source.getAsLong());
+        displayTimer = new Timer(1000, event -> {
+            if (generation == timeGeneration && source == timeSource && isShowing()) {
+                updateElapsedTime(source.getAsLong());
+            }
+        });
+        displayTimer.start();
+    }
+
+    /** Called by the controller when leaving a game permanently. */
+    public void endGameDisplay() {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(this::endGameDisplay);
+            return;
+        }
+        stopDisplayTimer();
+        setRollEnabled(false);
+        setTokenSelectionEnabled(false);
+        setActionInstruction(null);
     }
 
     public void refreshGame() {
@@ -738,3 +852,4 @@ public class GameView extends JPanel implements GameStateListener {
         }
     }
 }
+
