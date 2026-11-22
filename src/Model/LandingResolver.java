@@ -1,6 +1,7 @@
 package Model;
 
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Objects;
@@ -17,25 +18,27 @@ import java.util.Set;
  * Normal movement must be executed and registered with TurnManager
  * before calling resolveMovement().
  *
- * Input callbacks must retain the PendingEvent originally displayed.
- * Continuation callbacks must retain their original LandingResolution.
- * These identities allow stale and duplicate callbacks to be rejected.
+ * UI callbacks must retain the original PendingEvent or
+ * LandingResolution so stale and duplicate callbacks can be rejected.
  *
- * This class is confined to the game thread, normally the Swing EDT.
- * It does not access Swing components directly.
+ * Calls must be serialized on one game thread, normally the Swing EDT.
  */
 public final class LandingResolver {
 
     private final MovementService movementService;
     private final QuestionService questionService;
     private final SurpriseService surpriseService;
+    private final RouteResolver routeResolver;
+    private final BlockService blockService;
 
     /*
-     * Results are tracked by object identity, not value equality.
-     * Two distinct moves may legitimately have identical contents.
+     * Identity is intentional: two different moves can have equal values.
      */
     private final Set<MoveResult> acceptedMovements =
             Collections.newSetFromMap(new IdentityHashMap<>());
+
+    private final Set<ChainState> deterministicStates =
+            new HashSet<>();
 
     private Game boundGame;
     private Player actingPlayer;
@@ -55,6 +58,21 @@ public final class LandingResolver {
             QuestionService questionService,
             SurpriseService surpriseService) {
 
+        this(
+                movementService,
+                questionService,
+                surpriseService,
+                new RouteResolver(),
+                new BlockService());
+    }
+
+    public LandingResolver(
+            MovementService movementService,
+            QuestionService questionService,
+            SurpriseService surpriseService,
+            RouteResolver routeResolver,
+            BlockService blockService) {
+
         this.movementService = Objects.requireNonNull(
                 movementService,
                 "Movement service is required.");
@@ -66,16 +84,21 @@ public final class LandingResolver {
         this.surpriseService = Objects.requireNonNull(
                 surpriseService,
                 "Surprise service is required.");
+
+        this.routeResolver = Objects.requireNonNull(
+                routeResolver,
+                "Route resolver is required.");
+
+        this.blockService = Objects.requireNonNull(
+                blockService,
+                "Block service is required.");
     }
 
     /**
-     * Resolves the landing of a completed normal move.
+     * Resolves a normal movement already executed and registered.
      *
-     * The controller must first execute the move and call
-     * TurnManager.registerCompletedMovement().
-     *
-     * The supplied move is not executed again or included in the returned
-     * effect-movement list.
+     * The supplied normal move is not executed again or included
+     * in the returned effect-movement list.
      */
     public LandingResolution resolveMovement(
             Game game,
@@ -114,11 +137,7 @@ public final class LandingResolver {
     }
 
     /**
-     * Processes the next landing after an effect movement.
-     *
-     * The caller can display answer feedback and movement results before
-     * invoking this method. The exact resolution is required so an old
-     * callback cannot continue a newer chain.
+     * Processes one queued landing after feedback has been presented.
      */
     public LandingResolution continueChain(
             Game game,
@@ -144,7 +163,7 @@ public final class LandingResolver {
                     "The landing token changed before continuation.");
         }
 
-        // Consume the continuation before processing another landing.
+        // Consume this continuation before processing another landing.
         currentResolution = null;
         nextLandingToken = null;
         nextLandingLocation = null;
@@ -153,10 +172,9 @@ public final class LandingResolver {
     }
 
     /**
-     * Evaluates one answer and applies its movement effect.
+     * Evaluates an answer and applies its movement effect.
      *
-     * Invalid input or rejected movement leaves the event waiting.
-     * MovementService must preserve game state when rejecting a move.
+     * MovementService must preserve state when rejecting movement.
      */
     public LandingResolution submitAnswer(
             Game game,
@@ -182,7 +200,8 @@ public final class LandingResolver {
 
         validateEffectResult(game, moved, token);
 
-        // Complete only after the effect has executed successfully.
+        // Close the event only after successful effect execution.
+        deterministicStates.clear();
         completeEvent(event);
 
         return afterMovement(
@@ -194,9 +213,6 @@ public final class LandingResolver {
                 List.of());
     }
 
-    /**
-     * Accepts the opponent selection for MOVE_OPPONENT_BACK.
-     */
     public LandingResolution submitOpponentChoice(
             Game game,
             PendingEvent expectedEvent,
@@ -221,6 +237,8 @@ public final class LandingResolver {
                 null);
 
         event.selectOpponent(opponent);
+
+        deterministicStates.clear();
         completeEvent(event);
 
         return waitFor(
@@ -231,10 +249,9 @@ public final class LandingResolver {
     }
 
     /**
-     * Records the regular die value used by the opponent-movement effect.
+     * Records the die value used by the opponent-movement effect.
      *
-     * This roll must not be passed to TurnManager.registerRoll():
-     * it does not affect the active player's consecutive-six counter.
+     * This roll must not be registered with TurnManager.
      */
     public LandingResolution submitOpponentRoll(
             Game game,
@@ -245,6 +262,13 @@ public final class LandingResolver {
                 game,
                 expectedEvent,
                 PendingEventType.OPPONENT_ROLL);
+
+        if (backwardCandidates(
+                game,
+                event.getSelectedOpponent()).isEmpty()) {
+
+            return recoverOpponentSelection(game, event);
+        }
 
         if (regularRoll < 1 || regularRoll > 6) {
             throw new IllegalArgumentException(
@@ -260,6 +284,8 @@ public final class LandingResolver {
                 regularRoll);
 
         event.setOpponentRoll(regularRoll);
+
+        deterministicStates.clear();
         completeEvent(event);
 
         return waitFor(
@@ -270,10 +296,8 @@ public final class LandingResolver {
     }
 
     /**
-     * Moves the selected opponent token through SurpriseService.
-     *
-     * SurpriseService calculates ceil(regularRoll / 2), and
-     * MovementService applies route, blocking and capture rules.
+     * SurpriseService calculates the backward distance.
+     * MovementService applies route, block and capture rules.
      */
     public LandingResolution submitOpponentTokenChoice(
             Game game,
@@ -289,6 +313,10 @@ public final class LandingResolver {
                 game,
                 event.getSelectedOpponent());
 
+        if (candidates.isEmpty()) {
+            return recoverOpponentSelection(game, event);
+        }
+
         if (!candidates.contains(token)) {
             throw new IllegalArgumentException(
                     "Choose an eligible token of that opponent.");
@@ -303,7 +331,8 @@ public final class LandingResolver {
                         event.getOpponentRoll()),
                 "Opponent movement result is required.");
 
-        if (surprise.getType() != SurpriseType.MOVE_OPPONENT_BACK
+        if (surprise.getType()
+                != SurpriseType.MOVE_OPPONENT_BACK
                 || surprise.requiresInput()) {
 
             throw new IllegalStateException(
@@ -313,6 +342,8 @@ public final class LandingResolver {
         MoveResult moved = surprise.getMovementResult();
 
         validateEffectResult(game, moved, token);
+
+        deterministicStates.clear();
         completeEvent(event);
 
         return afterMovement(
@@ -325,13 +356,14 @@ public final class LandingResolver {
     }
 
     /**
-     * Opens token selection after a special roll has returned
-     * WAIT_FOR_SELECTION from TurnManager.registerRoll().
+     * Opens selection after a registered special roll returns
+     * WAIT_FOR_SELECTION.
      *
-     * A special roll without a legal move is already completed by
-     * TurnManager. Do not open a resolver event for that case.
+     * TurnManager already completes special rolls with no legal move.
+     * Do not open a pending event for that case.
      */
-    public LandingResolution beginSpecialTurnSelection(Game game) {
+    public LandingResolution beginSpecialTurnSelection(
+            Game game) {
 
         requireIdle(game);
 
@@ -339,7 +371,8 @@ public final class LandingResolver {
         DiceRollResult roll = game.getCurrentRoll();
 
         if (!turns.isSpecialTurnActive()
-                || turns.getPhase() != TurnPhase.WAITING_FOR_SELECTION
+                || turns.getPhase()
+                        != TurnPhase.WAITING_FOR_SELECTION
                 || roll == null
                 || !roll.isSpecialRoll()) {
 
@@ -357,8 +390,8 @@ public final class LandingResolver {
         }
 
         /*
-         * PendingEvent requires a source token. This token provides event
-         * context; the player may select any legal active-player move.
+         * PendingEvent needs a source token for context.
+         * The actual selection may be any legal active-player move.
          */
         Token contextToken = Objects.requireNonNull(
                 legalMoves.get(0)).getToken();
@@ -374,12 +407,13 @@ public final class LandingResolver {
                 null);
 
         startChain(game, true);
+
         eventEncountered = true;
         pendingEvent = event;
 
         /*
-         * Keep WAITING_FOR_SELECTION so MovementService can validate the
-         * selected move. Question and opponent events use WAITING_FOR_EVENT.
+         * Keep WAITING_FOR_SELECTION because MovementService
+         * validates the selected move in that phase.
          */
         return publish(
                 LandingStatus.WAITING_FOR_INPUT,
@@ -393,7 +427,7 @@ public final class LandingResolver {
     /**
      * Executes and registers a selected special move exactly once.
      *
-     * The controller must not execute the move before calling this method.
+     * The controller must not execute the move beforehand.
      */
     public LandingResolution resolveSpecialTurnMove(
             Game game,
@@ -421,9 +455,8 @@ public final class LandingResolver {
                     "This is not an active-player special move.");
         }
 
-        MoveValidation validation = movementService.validateMove(
-                game,
-                move);
+        MoveValidation validation =
+                movementService.validateMove(game, move);
 
         if (!validation.isValid()) {
             throw new IllegalArgumentException(
@@ -433,9 +466,8 @@ public final class LandingResolver {
 
         TokenLocation before = TokenLocation.of(token);
 
-        MoveResult moved = movementService.executeMove(
-                game,
-                move);
+        MoveResult moved =
+                movementService.executeMove(game, move);
 
         validateEffectResult(game, moved, token);
 
@@ -443,6 +475,7 @@ public final class LandingResolver {
                 game,
                 moved);
 
+        deterministicStates.clear();
         completeEvent(event);
 
         return afterMovement(
@@ -454,6 +487,210 @@ public final class LandingResolver {
                 List.of());
     }
 
+    public boolean isCurrentResolution(
+            Game game,
+            LandingResolution resolution) {
+
+        return game != null
+                && boundGame == game
+                && resolution != null
+                && currentResolution == resolution;
+    }
+
+    /**
+     * Returns the latest result for display recovery.
+     * Callers must never re-execute a completed effect.
+     */
+    public Optional<LandingResolution> getCurrentResolution(
+            Game game) {
+
+        requireSameGameIfBound(game);
+
+        return boundGame == game
+                ? Optional.ofNullable(currentResolution)
+                : Optional.empty();
+    }
+
+    /**
+     * Original I2-R11 entry point retained for synchronous callers.
+     *
+     * Prefer resolveMovement: a token alone cannot identify a replayed move.
+     */
+    @Deprecated
+    public LandingResolution resolveLanding(
+            Game game,
+            Token token) {
+
+        requireIdle(game);
+        requireGameToken(game, token);
+
+        TurnManager turns = game.getTurnManager();
+
+        if (turns.getPhase() != TurnPhase.RESOLVING
+                || turns.isSpecialTurnActive()
+                || game.getCurrentRoll() != null
+                || !game.getCurrentPlayer().ownsToken(token)) {
+
+            throw new IllegalStateException(
+                    "Register a completed normal move first.");
+        }
+
+        startChain(game, false);
+
+        return processLanding(game, token);
+    }
+
+    /*
+     * Compatibility overloads are for synchronous calls only.
+     * UI callbacks must pass the event originally displayed.
+     */
+
+    @Deprecated
+    public LandingResolution submitAnswer(
+            Game game,
+            int answerIndex) {
+
+        return submitAnswer(
+                game,
+                pendingEvent,
+                answerIndex);
+    }
+
+    @Deprecated
+    public LandingResolution submitOpponentChoice(
+            Game game,
+            Player opponent) {
+
+        return submitOpponentChoice(
+                game,
+                pendingEvent,
+                opponent);
+    }
+
+    @Deprecated
+    public LandingResolution submitOpponentRoll(
+            Game game,
+            int regularRoll) {
+
+        return submitOpponentRoll(
+                game,
+                pendingEvent,
+                regularRoll);
+    }
+
+    @Deprecated
+    public LandingResolution submitOpponentTokenChoice(
+            Game game,
+            Token token) {
+
+        return submitOpponentTokenChoice(
+                game,
+                pendingEvent,
+                token);
+    }
+
+    @Deprecated
+    public LandingResolution resolveSpecialTurnMove(
+            Game game,
+            Move move) {
+
+        return resolveSpecialTurnMove(
+                game,
+                pendingEvent,
+                move);
+    }
+
+    /**
+     * D2 recovery: reselect an opponent or finish without movement.
+     *
+     * A previous opponent roll is discarded when reselection is necessary.
+     */
+    public LandingResolution recoverOpponentSelection(
+            Game game,
+            PendingEvent expected) {
+
+        requireActiveGame(game);
+
+        if (expected == null
+                || expected != pendingEvent
+                || expected.getPhase()
+                        != PendingEventPhase.WAITING_FOR_INPUT
+                || (expected.getEventType()
+                        != PendingEventType.OPPONENT_SELECTION
+                    && expected.getEventType()
+                        != PendingEventType.OPPONENT_ROLL
+                    && expected.getEventType()
+                        != PendingEventType.OPPONENT_TOKEN_SELECTION)) {
+
+            throw new IllegalStateException(
+                    "No current opponent-selection event.");
+        }
+
+        if (game.getTurnManager().getPhase()
+                != TurnPhase.WAITING_FOR_EVENT) {
+
+            throw new IllegalStateException(
+                    "The turn is not waiting for opponent input.");
+        }
+
+        List<Player> opponents = getEligibleOpponents(game);
+
+        if (expected.getEventType()
+                == PendingEventType.OPPONENT_SELECTION
+                && !opponents.isEmpty()) {
+
+            return publish(
+                    LandingStatus.WAITING_FOR_INPUT,
+                    expected,
+                    List.of(),
+                    null,
+                    List.of("Choose an available opponent."));
+        }
+
+        if (expected.getEventType()
+                != PendingEventType.OPPONENT_SELECTION
+                && !backwardCandidates(
+                        game,
+                        expected.getSelectedOpponent()).isEmpty()) {
+
+            throw new IllegalStateException(
+                    "The selected opponent still has candidates.");
+        }
+
+        Token source = expected.getSourceToken();
+
+        expected.cancelWithoutEffect();
+
+        pendingEvent = null;
+        deterministicStates.clear();
+
+        if (opponents.isEmpty()) {
+
+            return finishChain(
+                    game,
+                    List.of(),
+                    null,
+                    List.of(
+                            "No opponent has an eligible token. "
+                                    + "The surprise ends without movement."));
+        }
+
+        PendingEvent next = new PendingEvent(
+                PendingEventType.OPPONENT_SELECTION,
+                actingPlayer,
+                source,
+                null,
+                null,
+                null);
+
+        return waitFor(
+                game,
+                next,
+                List.of(
+                        "The selected opponent has no eligible tokens. "
+                                + "Choose another opponent."));
+    }
+
     public boolean hasPendingEvent() {
         return pendingEvent != null;
     }
@@ -463,31 +700,26 @@ public final class LandingResolver {
     }
 
     /**
-     * Includes both input-waiting events and queued landing continuations.
+     * Includes waiting events and queued landing continuations.
      */
     public boolean hasActiveChain() {
         return chainActive;
     }
 
-    /**
-     * Returns an immutable snapshot of opponents with backward candidates.
-     */
     public List<Player> getEligibleOpponents(Game game) {
 
         requireSameGameIfBound(game);
 
         Player active = game.getCurrentPlayer();
 
-        return game.getPlayers().stream()
+        return game.getPlayers()
+                .stream()
                 .filter(player -> player != active)
                 .filter(player ->
                         !backwardCandidates(game, player).isEmpty())
                 .toList();
     }
 
-    /**
-     * Returns candidates for the currently displayed token-selection event.
-     */
     public List<Token> getEligibleOpponentTokens(
             Game game,
             PendingEvent expectedEvent) {
@@ -502,12 +734,26 @@ public final class LandingResolver {
                 event.getSelectedOpponent());
     }
 
+    public List<Token> getEligibleOpponentTokens(
+            Game game,
+            Player opponent) {
+
+        requireSameGameIfBound(game);
+
+        if (opponent == null
+                || !game.getPlayers().contains(opponent)
+                || opponent == game.getCurrentPlayer()) {
+
+            return List.of();
+        }
+
+        return backwardCandidates(game, opponent);
+    }
+
     /**
      * Discards resolver state when leaving a game.
      *
-     * This method does not modify tokens or TurnManager. Old callbacks
-     * become invalid because their event and resolution identities are
-     * no longer current.
+     * This does not modify tokens or TurnManager.
      */
     public void reset() {
 
@@ -525,6 +771,7 @@ public final class LandingResolver {
         specialMovementChain = false;
 
         acceptedMovements.clear();
+        deterministicStates.clear();
     }
 
     private LandingResolution processLanding(
@@ -540,6 +787,19 @@ public final class LandingResolver {
                     List.of(),
                     null,
                     List.of());
+        }
+
+        if (!deterministicStates.add(snapshot(game, token))) {
+
+            eventEncountered = true;
+
+            return finishChain(
+                    game,
+                    List.of(),
+                    null,
+                    List.of(
+                            "A deterministic event cycle was detected. "
+                                    + "The chain has ended."));
         }
 
         Square square = game.getBoard().getSquare(
@@ -572,15 +832,13 @@ public final class LandingResolver {
         Optional<Question> question;
 
         try {
+
             question = questionService.selectQuestion(
                     square.getQuestionDifficulty());
 
         } catch (StorageException failure) {
 
-            /*
-             * FR-33: a bank failure during an active game ends the question
-             * event without applying a bonus or penalty.
-             */
+            // FR-33: no answer means no question bonus or penalty.
             return finishChain(
                     game,
                     List.of(),
@@ -592,6 +850,7 @@ public final class LandingResolver {
         }
 
         if (question.isEmpty()) {
+
             return finishChain(
                     game,
                     List.of(),
@@ -603,7 +862,7 @@ public final class LandingResolver {
         }
 
         /*
-         * D2 assumption: the active player answers, even when an opponent's
+         * D2 assumption: the active player answers even when an opponent's
          * token caused the landing. The effect applies to the source token.
          */
         PendingEvent event = new PendingEvent(
@@ -629,6 +888,9 @@ public final class LandingResolver {
         SurpriseType type = Objects.requireNonNull(
                 surpriseService.drawSurprise());
 
+        // A fresh random draw starts a new deterministic segment.
+        deterministicStates.clear();
+
         TokenLocation before = TokenLocation.of(token);
 
         SurpriseResult result = Objects.requireNonNull(
@@ -642,7 +904,8 @@ public final class LandingResolver {
                     "Surprise type does not match its result.");
         }
 
-        List<String> notices = List.of(surpriseNotice(type));
+        List<String> notices = List.of(
+                surpriseNotice(type));
 
         return switch (type) {
 
@@ -673,6 +936,7 @@ public final class LandingResolver {
                 requireNonMovementResult(result, true);
 
                 if (getEligibleOpponents(game).isEmpty()) {
+
                     yield finishChain(
                             game,
                             List.of(),
@@ -718,9 +982,8 @@ public final class LandingResolver {
                 requireNonMovementResult(result, true);
 
                 /*
-                 * Queue entitlement instead of starting another turn here.
-                 * After this chain ends, the controller calls
-                 * completeSpecialEvents() once to activate the queued turn.
+                 * Queue entitlement. GameController activates it through
+                 * completeSpecialEvents after the chain is acknowledged.
                  */
                 game.getTurnManager().scheduleSpecialTurn();
 
@@ -745,7 +1008,7 @@ public final class LandingResolver {
                 || token.isInCastle()
                 || token.isFinished()) {
 
-            // Staying on the same square must not trigger its event again.
+            // No displacement must not trigger the same square again.
             return finishChain(
                     game,
                     List.of(moved),
@@ -756,10 +1019,6 @@ public final class LandingResolver {
         nextLandingToken = token;
         nextLandingLocation = TokenLocation.of(token);
 
-        /*
-         * Return control to the controller before the next landing.
-         * This preserves the opportunity to display answer feedback.
-         */
         return publish(
                 LandingStatus.CONTINUE_CHAIN,
                 null,
@@ -811,8 +1070,8 @@ public final class LandingResolver {
         specialMovementChain = false;
 
         /*
-         * The controller owns the single completeSpecialEvents() call
-         * after receiving this terminal resolution.
+         * QuestionController sends one terminal callback.
+         * GameController then calls completeSpecialEvents once.
          */
         return publish(
                 status,
@@ -849,6 +1108,8 @@ public final class LandingResolver {
         chainActive = true;
         eventEncountered = false;
         specialMovementChain = special;
+
+        deterministicStates.clear();
 
         pendingEvent = null;
         currentResolution = null;
@@ -1015,25 +1276,37 @@ public final class LandingResolver {
     }
 
     /**
-     * Filters candidates without modifying the board.
+     * Eligibility is read-only. A candidate must be able to take
+     * at least one backward step.
      *
-     * Route restrictions and blocking remain MovementService concerns.
-     * A blocked effect may legally result in no displacement, according
-     * to the forced-movement policy agreed by the team.
+     * Actual movement and captures remain in MovementService.
      */
-    private static List<Token> backwardCandidates(
+    private List<Token> backwardCandidates(
             Game game,
             Player opponent) {
 
-        return opponent.getTokens().stream()
+        return opponent.getTokens()
+                .stream()
                 .filter(token ->
                         token.isOnCommonPath()
                                 || token.isOnHomePath())
-                .filter(token ->
-                        !Objects.equals(
-                                token.getPosition(),
-                                game.getBoard().getStartPosition(
-                                        opponent.getColor())))
+                .filter(token -> {
+
+                    MovePath firstStep =
+                            routeResolver.resolveBackward(
+                                    game.getBoard(),
+                                    token,
+                                    1);
+
+                    return firstStep.getDestinationPosition() != null
+                            && !Objects.equals(
+                                    token.getPosition(),
+                                    firstStep.getDestinationPosition())
+                            && blockService.findFirstBlock(
+                                    game,
+                                    opponent,
+                                    firstStep).isEmpty();
+                })
                 .toList();
     }
 
@@ -1061,10 +1334,61 @@ public final class LandingResolver {
         };
     }
 
-    /**
-     * Immutable location snapshot used to detect displacement between
-     * effect execution and subsequent landing processing.
-     */
+    private record TokenSnapshot(
+            int id,
+            PlayerColor owner,
+            TokenState state,
+            BoardPosition position) {
+    }
+
+    private record ChainState(
+            List<TokenSnapshot> tokens,
+            PlayerColor actor,
+            int sourceId,
+            TurnPhase phase,
+            int sixes,
+            boolean extraRoll,
+            boolean specialActive,
+            boolean specialPending,
+            Integer regular,
+            Integer multiplier,
+            boolean specialRoll) {
+    }
+
+    private ChainState snapshot(
+            Game game,
+            Token source) {
+
+        List<TokenSnapshot> tokens =
+                game.getPlayers()
+                        .stream()
+                        .flatMap(player ->
+                                player.getTokens().stream())
+                        .map(token ->
+                                new TokenSnapshot(
+                                        token.getId(),
+                                        token.getOwner().getColor(),
+                                        token.getState(),
+                                        token.getPosition()))
+                        .toList();
+
+        TurnManager turns = game.getTurnManager();
+        DiceRollResult roll = game.getCurrentRoll();
+
+        return new ChainState(
+                tokens,
+                actingPlayer.getColor(),
+                source.getId(),
+                turns.getPhase(),
+                turns.getConsecutiveSixes(),
+                turns.hasExtraRoll(),
+                turns.isSpecialTurnActive(),
+                turns.isSpecialTurnPending(),
+                roll == null ? null : roll.getRegularValue(),
+                roll == null ? null : roll.getMultiplierValue(),
+                roll != null && roll.isSpecialRoll());
+    }
+
     private record TokenLocation(
             TokenState state,
             BoardPosition position) {
