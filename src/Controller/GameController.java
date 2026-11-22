@@ -94,3 +94,4 @@ public final class GameController {
         if (!isCurrentResolution(resolution) || resolution == lastProducedResolution) {
             return;
         }
+0⋮⋮⋮⋮
