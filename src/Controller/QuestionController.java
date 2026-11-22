@@ -10,13 +10,13 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
-import java.util.function.IntSupplier;
 import java.util.function.Supplier;
+import java.util.function.IntSupplier;
 
-import javax.swing.BorderFactory;
-import javax.swing.JButton;
 import javax.swing.JPanel;
+import javax.swing.JButton;
 import javax.swing.JTextArea;
+import javax.swing.BorderFactory;
 import javax.swing.SwingUtilities;
 
 import Model.*;
@@ -24,33 +24,35 @@ import View.OpponentSelectionView;
 import View.QuestionView;
 
 /**
- * Coordinates one game's landing-event interface on the Swing EDT.
+ * Displays and coordinates one game's landing-event interface on the EDT.
  *
- * opponentRoll is an injected model operation, for example:
- * () -> dice.roll(Difficulty.EASY).getRegularValue()
+ * opponentRoll is an injected MODEL operation, for example:
+ * () -> dice.roll(Difficulty.EASY).getRegularValue().
+ * It must not register a turn.
  *
- * That operation must not register a turn.
- *
- * This controller is the single owner of continueChain().
- * GameController executes normal moves, registers special rolls
+ * This controller is the SINGLE owner of continueChain().
+ * GameController executes normal movement, performs special rolls
  * and completes turns.
  *
  * Callback contracts:
  *
- * onStateChanged:
- *   Idempotent view/Observer refresh of the current model snapshot.
- *   It must not move tokens, continue chains or complete turns.
+ * - onStateChanged:
+ *   Idempotent view/Observer refresh only. Publish the current model
+ *   snapshot, not additive processing of getMoveResults().
+ *   Never move a token, continue the chain or complete a turn here.
+ *   Retrying a failed refresh is safe only because this callback
+ *   is idempotent.
  *
- * onChainCompleted:
- *   One terminal notification after feedback/notices are acknowledged.
- *   GameController calls completeSpecialEvents exactly once.
+ * - onChainCompleted:
+ *   One terminal notification, after feedback/notices have been
+ *   acknowledged. Call TurnManager.completeSpecialEvents exactly once.
  *
- * onSpecialSelection:
- *   Idempotently enables token selection for an already registered
- *   special roll. It must not roll the dice.
+ * - onSpecialSelection:
+ *   Idempotently enable legal token selection for an already registered
+ *   special roll. This callback must not roll the dice.
  *
- * onAbortGame:
- *   Idempotently discards the game and returns to setup.
+ * - onAbortGame:
+ *   Idempotently leave/discard the game and return to setup.
  */
 public final class QuestionController {
 
@@ -87,39 +89,25 @@ public final class QuestionController {
         this.host = Objects.requireNonNull(host);
         this.opponentRoll = Objects.requireNonNull(opponentRoll);
 
-        this.onStateChanged =
-                Objects.requireNonNull(onStateChanged);
-
-        this.onChainCompleted =
-                Objects.requireNonNull(onChainCompleted);
-
-        this.onSpecialSelection =
-                Objects.requireNonNull(onSpecialSelection);
-
-        this.onError =
-                Objects.requireNonNull(onError);
-
-        this.onAbortGame =
-                Objects.requireNonNull(onAbortGame);
+        this.onStateChanged = Objects.requireNonNull(onStateChanged);
+        this.onChainCompleted = Objects.requireNonNull(onChainCompleted);
+        this.onSpecialSelection = Objects.requireNonNull(onSpecialSelection);
+        this.onError = Objects.requireNonNull(onError);
+        this.onAbortGame = Objects.requireNonNull(onAbortGame);
     }
 
-    public void present(
-            Game game,
-            LandingResolution resolution) {
-
+    public void present(Game game, LandingResolution resolution) {
         requireEdt();
 
         Objects.requireNonNull(game);
         Objects.requireNonNull(resolution);
 
         if (this.game != null && this.game != game) {
-            throw new IllegalStateException(
-                    "Reset between games.");
+            throw new IllegalStateException("Reset between games.");
         }
 
         if (!resolver.isCurrentResolution(game, resolution)) {
-            throw new IllegalStateException(
-                    "Stale landing resolution.");
+            throw new IllegalStateException("Stale landing resolution.");
         }
 
         if (displayed == resolution) {
@@ -127,7 +115,6 @@ public final class QuestionController {
         }
 
         this.game = game;
-
         accept(resolution, null);
     }
 
@@ -136,8 +123,7 @@ public final class QuestionController {
             QuestionView question) {
 
         if (!resolver.isCurrentResolution(game, resolution)) {
-            throw new IllegalStateException(
-                    "Stale landing resolution.");
+            throw new IllegalStateException("Stale landing resolution.");
         }
 
         displayed = resolution;
@@ -147,43 +133,36 @@ public final class QuestionController {
         publishAndRender(resolution);
     }
 
-    private void publishAndRender(
-            LandingResolution resolution) {
-
+    private void publishAndRender(LandingResolution resolution) {
         if (!isCurrent(resolution)) {
             return;
         }
 
         try {
-
-            // Publish before waiting for feedback acknowledgement.
+            // Publish immediately, including while feedback is still visible.
             onStateChanged.accept(resolution);
 
         } catch (RuntimeException failure) {
-
             report(failure);
 
             if (isCurrent(resolution)) {
                 showRecovery(
-                        "The game state changed, "
-                                + "but its display could not be updated.",
+                        "The game state changed, but its display could not be updated.",
                         () -> publishAndRender(resolution));
             }
 
             return;
         }
 
-        // The callback may reset the game or replace its resolution.
+        // The callback may close/reset the game or replace the resolution.
         if (!isCurrent(resolution)) {
             return;
         }
 
         try {
-
             renderFeedbackOrState(resolution);
 
         } catch (RuntimeException failure) {
-
             report(failure);
 
             if (isCurrent(resolution)) {
@@ -195,20 +174,15 @@ public final class QuestionController {
         }
     }
 
-    private void renderFeedbackOrState(
-            LandingResolution resolution) {
-
+    private void renderFeedbackOrState(LandingResolution resolution) {
         if (!isCurrent(resolution)) {
             return;
         }
 
         if (resolution.getAnswerResult() != null) {
-
-            boolean correct =
-                    resolution.getAnswerResult().isCorrect();
+            boolean correct = resolution.getAnswerResult().isCorrect();
 
             if (feedbackView != null) {
-
                 feedbackView.showFeedback(correct);
 
                 feedbackView.showContinue(
@@ -217,8 +191,7 @@ public final class QuestionController {
                 install(feedbackView);
 
             } else {
-
-                // Recovery may no longer have the original question view.
+                // A recovered answer may no longer have its original view.
                 showAction(
                         correct ? "Correct answer" : "Incorrect answer",
                         "Continue",
@@ -226,64 +199,50 @@ public final class QuestionController {
             }
 
         } else {
-
             acknowledge(resolution);
         }
     }
 
-    private void acknowledge(
-            LandingResolution resolution) {
-
+    private void acknowledge(LandingResolution resolution) {
         if (!isCurrent(resolution)) {
             return;
         }
 
         if (!resolution.getNotices().isEmpty()) {
-
             showAction(
                     String.join("\n", resolution.getNotices()),
                     "Continue",
                     () -> displayState(resolution));
 
         } else {
-
             displayState(resolution);
         }
     }
 
-    private void displayState(
-            LandingResolution resolution) {
-
+    private void displayState(LandingResolution resolution) {
         if (!isCurrent(resolution)) {
             return;
         }
 
         switch (resolution.getStatus()) {
-
             case CONTINUE_CHAIN ->
                     scheduleContinuation(resolution);
 
             case WAITING_FOR_INPUT ->
-                    displayWaiting(
-                            resolution.getPendingEvent());
+                    displayWaiting(resolution.getPendingEvent());
 
             case NO_EVENT, CHAIN_COMPLETED ->
                     completeChain(resolution);
         }
     }
 
-    private void scheduleContinuation(
-            LandingResolution resolution) {
-
+    private void scheduleContinuation(LandingResolution resolution) {
         Game bound = game;
         long expected = ++generation;
 
-        install(
-                new EventPanel(
-                        "Resolving the next landing..."));
+        install(new EventPanel("Resolving the next landing..."));
 
         SwingUtilities.invokeLater(() -> {
-
             if (expected != generation
                     || bound != game
                     || !isCurrent(resolution)) {
@@ -292,92 +251,70 @@ public final class QuestionController {
             }
 
             try {
-
                 LandingResolution next =
-                        resolver.continueChain(
-                                bound,
-                                resolution);
+                        resolver.continueChain(bound, resolution);
 
                 accept(next, null);
 
             } catch (RuntimeException failure) {
-
                 recoverTransition(failure, resolution);
             }
         });
     }
 
     private void displayWaiting(PendingEvent event) {
-
         if (!isCurrent(event)) {
             return;
         }
 
         switch (event.getEventType()) {
-
             case QUESTION ->
                     showQuestion(event);
 
             case OPPONENT_SELECTION -> {
-
                 List<Player> choices =
                         resolver.getEligibleOpponents(game);
 
                 if (choices.isEmpty()) {
-
                     runInput(
                             event,
-                            () -> resolver.recoverOpponentSelection(
-                                    game,
-                                    event),
+                            () -> resolver.recoverOpponentSelection(game, event),
                             null);
 
                     return;
                 }
 
-                install(
-                        new OpponentSelectionView(
-                                "Choose an opponent",
-                                choices,
-                                player ->
-                                        player.getName()
-                                                + " ("
-                                                + player.getColor()
-                                                + ")",
-                                player -> runInput(
-                                        event,
-                                        () -> resolver.submitOpponentChoice(
-                                                game,
-                                                event,
-                                                player),
-                                        null),
-                                guarded(() -> runInput(
-                                        event,
-                                        () -> resolver.recoverOpponentSelection(
-                                                game,
-                                                event),
-                                        null))));
+                install(new OpponentSelectionView(
+                        "Choose an opponent",
+                        choices,
+                        player -> player.getName()
+                                + " (" + player.getColor() + ")",
+                        player -> runInput(
+                                event,
+                                () -> resolver.submitOpponentChoice(
+                                        game, event, player),
+                                null),
+                        guarded(() -> runInput(
+                                event,
+                                () -> resolver.recoverOpponentSelection(
+                                        game, event),
+                                null))));
             }
 
             case OPPONENT_ROLL -> {
-
                 if (resolver.getEligibleOpponentTokens(
-                        game,
-                        event.getSelectedOpponent()).isEmpty()) {
+                        game, event.getSelectedOpponent()).isEmpty()) {
 
                     runInput(
                             event,
-                            () -> resolver.recoverOpponentSelection(
-                                    game,
-                                    event),
+                            () -> resolver.recoverOpponentSelection(game, event),
                             null);
 
                     return;
                 }
 
                 showAction(
-                        "Roll a regular die for the opponent's "
-                                + "backward movement.",
+                        "Roll a regular die for the opponent's backward movement.",
                         "Roll",
                         () -> runInput(
                                 event,
@@ -389,70 +326,50 @@ public final class QuestionController {
             }
 
             case OPPONENT_TOKEN_SELECTION -> {
-
                 List<Token> choices =
-                        resolver.getEligibleOpponentTokens(
-                                game,
-                                event);
+                        resolver.getEligibleOpponentTokens(game, event);
 
                 if (choices.isEmpty()) {
-
                     runInput(
                             event,
-                            () -> resolver.recoverOpponentSelection(
-                                    game,
-                                    event),
+                            () -> resolver.recoverOpponentSelection(game, event),
                             null);
 
                     return;
                 }
 
-                install(
-                        new OpponentSelectionView(
-                                "Roll: "
-                                        + event.getOpponentRoll()
-                                        + " — choose an opponent token",
-                                choices,
-                                token ->
-                                        "Token "
-                                                + token.getId()
-                                                + " ("
-                                                + token.getOwner().getName()
-                                                + ")",
-                                token -> runInput(
-                                        event,
-                                        () -> resolver.submitOpponentTokenChoice(
-                                                game,
-                                                event,
-                                                token),
-                                        null),
-                                guarded(() -> runInput(
-                                        event,
-                                        () -> resolver.recoverOpponentSelection(
-                                                game,
-                                                event),
-                                        null))));
+                install(new OpponentSelectionView(
+                        "Roll: " + event.getOpponentRoll()
+                                + " — choose an opponent token",
+                        choices,
+                        token -> "Token " + token.getId()
+                                + " (" + token.getOwner().getName() + ")",
+                        token -> runInput(
+                                event,
+                                () -> resolver.submitOpponentTokenChoice(
+                                        game, event, token),
+                                null),
+                        guarded(() -> runInput(
+                                event,
+                                () -> resolver.recoverOpponentSelection(
+                                        game, event),
+                                null))));
             }
 
             case SPECIAL_TURN -> {
-
-                install(
-                        new EventPanel(
-                                "Choose a legal token on the board "
-                                        + "for the special UltraBoost move."));
+                install(new EventPanel(
+                        "Choose a legal token on the board "
+                                + "for the special UltraBoost move."));
 
                 try {
-
                     onSpecialSelection.accept(event);
 
                 } catch (RuntimeException failure) {
-
                     report(failure);
 
                     if (isCurrent(event)) {
                         showRecovery(
-                                "Special token selection "
-                                        + "could not be displayed.",
+                                "Special token selection could not be displayed.",
                                 () -> displayWaiting(event));
                     }
                 }
@@ -461,15 +378,11 @@ public final class QuestionController {
     }
 
     private void showQuestion(PendingEvent event) {
-
         QuestionView[] holder = new QuestionView[1];
 
         holder[0] = new QuestionView(index -> runInput(
                 event,
-                () -> resolver.submitAnswer(
-                        game,
-                        event,
-                        index),
+                () -> resolver.submitAnswer(game, event, index),
                 holder[0]));
 
         holder[0].showQuestion(
@@ -497,58 +410,38 @@ public final class QuestionController {
         LandingResolution result;
 
         try {
-
             result = action.get();
 
         } catch (RuntimeException failure) {
-
             report(failure);
 
-            if (bound != game
-                    || expectedGeneration != generation) {
-
+            if (bound != game || expectedGeneration != generation) {
                 return;
             }
 
-            /*
-             * Offer input again only if both observable game state
-             * and event state stayed unchanged.
-             */
-            if (isCurrent(event)
-                    && before.equals(snapshotInput(event))) {
-
+            // Retry input only if observable game AND event state are unchanged.
+            if (isCurrent(event) && before.equals(snapshotInput(event))) {
                 showRecovery(
-                        "The input was rejected "
-                                + "without changing the game.",
+                        "The input was rejected without changing the game.",
                         () -> displayWaiting(event));
 
             } else {
-
-                recoverTransition(
-                        failure,
-                        beforeResult,
-                        false);
+                recoverTransition(failure, beforeResult, false);
             }
 
             return;
         }
 
-        if (bound != game
-                || expectedGeneration != generation) {
-
+        if (bound != game || expectedGeneration != generation) {
             return;
         }
 
-        // The effect completed. Later recovery must be display-only.
+        // An effect has completed. Any later recovery is display-only.
         try {
-
             accept(result, question);
 
         } catch (RuntimeException failure) {
-
-            recoverTransition(
-                    failure,
-                    beforeResult);
+            recoverTransition(failure, beforeResult);
         }
     }
 
@@ -556,10 +449,7 @@ public final class QuestionController {
             RuntimeException failure,
             LandingResolution previous) {
 
-        recoverTransition(
-                failure,
-                previous,
-                true);
+        recoverTransition(failure, previous, true);
     }
 
     private void recoverTransition(
@@ -576,32 +466,24 @@ public final class QuestionController {
         }
 
         LandingResolution latest =
-                resolver.getCurrentResolution(game)
-                        .orElse(null);
+                resolver.getCurrentResolution(game).orElse(null);
 
         if (latest != null && latest != previous) {
-
-            // Resume presentation, never the completed model operation.
+            // Resume presentation without invoking the completed operation again.
             showRecovery(
-                    "The effect completed, "
-                            + "but presentation was interrupted.",
+                    "The effect completed, but presentation was interrupted.",
                     () -> accept(latest, null));
 
         } else if (latest == previous
                 && previous != null
-                && previous.getStatus()
-                        == LandingStatus.CONTINUE_CHAIN) {
+                && previous.getStatus() == LandingStatus.CONTINUE_CHAIN) {
 
-            /*
-             * Retry rechecks continuation identity and token state.
-             * It does not repeat the movement that produced the result.
-             */
+            // Recheck identity/state on retry; do not repeat the previous movement.
             showRecovery(
                     "The next landing could not be processed.",
                     () -> displayState(previous));
 
         } else {
-
             showRecovery(
                     "The operation could not be completed safely. "
                             + "End this game to avoid repeating an effect.",
@@ -609,25 +491,18 @@ public final class QuestionController {
         }
     }
 
-    private void completeChain(
-            LandingResolution resolution) {
-
+    private void completeChain(LandingResolution resolution) {
         if (!completed.add(resolution)) {
             return;
         }
 
-        /*
-         * Consume before calling out. A callback may advance the turn
-         * successfully and then fail while refreshing the display.
-         */
+        // Consume first: the callback may advance the turn and then throw.
         long expected = generation;
 
         try {
-
             onChainCompleted.accept(resolution);
 
         } catch (RuntimeException failure) {
-
             report(failure);
 
             if (expected == generation && game != null) {
@@ -641,42 +516,30 @@ public final class QuestionController {
             return;
         }
 
-        if (expected == generation
-                && displayed == resolution) {
-
+        if (expected == generation && displayed == resolution) {
             clearHost();
         }
     }
 
-    private boolean isCurrent(
-            LandingResolution resolution) {
-
+    private boolean isCurrent(LandingResolution resolution) {
         return game != null
                 && displayed == resolution
-                && resolver.isCurrentResolution(
-                        game,
-                        resolution);
+                && resolver.isCurrentResolution(game, resolution);
     }
 
     private boolean isCurrent(PendingEvent event) {
-
         return game != null
                 && event != null
-                && game.getCurrentPlayer()
-                        == event.getActingPlayer()
-                && resolver.getPendingEvent().orElse(null)
-                        == event
-                && event.getPhase()
-                        == PendingEventPhase.WAITING_FOR_INPUT;
+                && game.getCurrentPlayer() == event.getActingPlayer()
+                && resolver.getPendingEvent().orElse(null) == event
+                && event.getPhase() == PendingEventPhase.WAITING_FOR_INPUT;
     }
 
     private Runnable guarded(Runnable action) {
-
         Game bound = game;
         long expected = generation;
 
         return () -> {
-
             if (bound == null
                     || bound != game
                     || expected != generation) {
@@ -685,14 +548,10 @@ public final class QuestionController {
             }
 
             try {
-
                 action.run();
 
             } catch (RuntimeException failure) {
-
-                recoverTransition(
-                        failure,
-                        displayed);
+                recoverTransition(failure, displayed);
             }
         };
     }
@@ -703,10 +562,7 @@ public final class QuestionController {
             Runnable action) {
 
         EventPanel panel = new EventPanel(message);
-
-        panel.addAction(
-                label,
-                guarded(action));
+        panel.addAction(label, guarded(action));
 
         install(panel);
     }
@@ -733,45 +589,54 @@ public final class QuestionController {
     }
 
     private void abortGame() {
-
         reset();
+        returnToStart();
+    }
+
+    /**
+     * Retries navigation only.
+     * Effects belonging to the discarded game are never replayed.
+     */
+    private void returnToStart() {
+        long expected = generation;
 
         try {
-
             onAbortGame.run();
 
         } catch (RuntimeException failure) {
-
             report(failure);
 
+            // Error reporting may reset the controller or start another game.
+            if (expected != generation || game != null) {
+                return;
+            }
+
             EventPanel panel = new EventPanel(
-                    "The game was discarded. "
-                            + "Return to the start screen.");
+                    "The game was discarded. Return to the start screen.");
 
-            panel.addAction(
-                    "Return to start",
-                    () -> {
-
-                        try {
-                            onAbortGame.run();
-
-                        } catch (RuntimeException retryFailure) {
-                            report(retryFailure);
-                        }
-                    });
+            panel.addAction("Return to start", () -> {
+                if (expected == generation && game == null) {
+                    // Rebuild recovery controls after every failed attempt.
+                    returnToStart();
+                }
+            });
 
             install(panel);
+            return;
+        }
+
+        if (expected == generation && game == null) {
+            // Invalidate callbacks belonging to the navigation recovery screen.
+            generation++;
+            clearHost();
         }
     }
 
     private void report(RuntimeException failure) {
-
         try {
-
             onError.accept(failure);
 
         } catch (RuntimeException reportingFailure) {
-
             if (reportingFailure != failure) {
                 failure.addSuppressed(reportingFailure);
             }
@@ -779,7 +644,6 @@ public final class QuestionController {
     }
 
     private void install(JPanel panel) {
-
         host.removeAll();
         host.setBackground(BACKGROUND);
         host.setLayout(new BorderLayout());
@@ -789,14 +653,12 @@ public final class QuestionController {
     }
 
     private void clearHost() {
-
         host.removeAll();
         host.revalidate();
         host.repaint();
     }
 
     public void reset() {
-
         requireEdt();
 
         generation++;
@@ -832,23 +694,17 @@ public final class QuestionController {
     }
 
     private InputStamp snapshotInput(PendingEvent event) {
-
         TurnManager turns = game.getTurnManager();
 
-        List<TokenStamp> tokens =
+        return new InputStamp(
                 game.getPlayers()
                         .stream()
-                        .flatMap(player ->
-                                player.getTokens().stream())
-                        .map(token ->
-                                new TokenStamp(
-                                        token.getId(),
-                                        token.getState(),
-                                        token.getPosition()))
-                        .toList();
-
-        return new InputStamp(
-                tokens,
+                        .flatMap(player -> player.getTokens().stream())
+                        .map(token -> new TokenStamp(
+                                token.getId(),
+                                token.getState(),
+                                token.getPosition()))
+                        .toList(),
                 game.getCurrentPlayer(),
                 turns.getPhase(),
                 game.getCurrentRoll(),
@@ -861,27 +717,14 @@ public final class QuestionController {
                 event.getOpponentRoll());
     }
 
-    private static final Color BACKGROUND =
-            new Color(22, 28, 46);
+    private static final Color BACKGROUND = new Color(22, 28, 46);
+    private static final Color CARD = new Color(35, 44, 65);
+    private static final Color TEXT = new Color(250, 245, 232);
+    private static final Color MUTED = new Color(185, 195, 213);
+    private static final Color GOLD = new Color(238, 185, 94);
+    private static final Color BORDER = new Color(139, 111, 66);
 
-    private static final Color CARD =
-            new Color(35, 44, 65);
-
-    private static final Color TEXT =
-            new Color(250, 245, 232);
-
-    private static final Color MUTED =
-            new Color(185, 195, 213);
-
-    private static final Color GOLD =
-            new Color(238, 185, 94);
-
-    private static final Color BORDER =
-            new Color(139, 111, 66);
-
-    /**
-     * Private presentation detail matching the existing event palette.
-     */
+    /** Presentation detail matching the existing event-view palette. */
     private static final class EventPanel extends JPanel {
 
         private static final long serialVersionUID = 1L;
@@ -890,19 +733,16 @@ public final class QuestionController {
                 new JPanel(new GridLayout(0, 1, 6, 6));
 
         EventPanel(String value) {
-
             super(new BorderLayout(0, 12));
 
             setBackground(CARD);
 
-            setBorder(
-                    BorderFactory.createCompoundBorder(
-                            BorderFactory.createLineBorder(BORDER),
-                            BorderFactory.createEmptyBorder(
-                                    12, 14, 12, 14)));
+            setBorder(BorderFactory.createCompoundBorder(
+                    BorderFactory.createLineBorder(BORDER),
+                    BorderFactory.createEmptyBorder(12, 14, 12, 14)));
 
-            JTextArea text = new JTextArea(
-                    Objects.requireNonNull(value));
+            JTextArea text =
+                    new JTextArea(Objects.requireNonNull(value));
 
             text.setEditable(false);
             text.setLineWrap(true);
@@ -910,12 +750,7 @@ public final class QuestionController {
             text.setFocusable(false);
             text.setOpaque(false);
             text.setForeground(TEXT);
-
-            text.setFont(
-                    new Font(
-                            Font.SANS_SERIF,
-                            Font.BOLD,
-                            16));
+            text.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 16));
 
             add(text, BorderLayout.CENTER);
 
@@ -923,48 +758,30 @@ public final class QuestionController {
             add(actions, BorderLayout.SOUTH);
         }
 
-        void addAction(
-                String label,
-                Runnable action) {
-
+        void addAction(String label, Runnable action) {
             Objects.requireNonNull(action);
 
             JButton button = new JButton(label);
 
             button.setOpaque(true);
             button.setBackground(GOLD);
+            button.setForeground(new Color(55, 32, 17));
+            button.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 14));
 
-            button.setForeground(
-                    new Color(55, 32, 17));
-
-            button.setFont(
-                    new Font(
-                            Font.SANS_SERIF,
-                            Font.BOLD,
-                            14));
-
-            button.setBorder(
-                    BorderFactory.createCompoundBorder(
-                            BorderFactory.createLineBorder(BORDER),
-                            BorderFactory.createEmptyBorder(
-                                    10, 14, 10, 14)));
+            button.setBorder(BorderFactory.createCompoundBorder(
+                    BorderFactory.createLineBorder(BORDER),
+                    BorderFactory.createEmptyBorder(10, 14, 10, 14)));
 
             button.addActionListener(event -> {
-
                 if (!button.isEnabled()) {
                     return;
                 }
 
-                for (java.awt.Component component
-                        : actions.getComponents()) {
-
+                // Lock every action before invoking external code.
+                for (java.awt.Component component : actions.getComponents()) {
                     if (component instanceof JButton other) {
-
                         other.setEnabled(false);
-
-                        other.setBackground(
-                                new Color(65, 74, 94));
-
+                        other.setBackground(new Color(65, 74, 94));
                         other.setForeground(MUTED);
                     }
                 }
@@ -977,10 +794,8 @@ public final class QuestionController {
     }
 
     private static void requireEdt() {
-
         if (!SwingUtilities.isEventDispatchThread()) {
-            throw new IllegalStateException(
-                    "Use the Swing EDT.");
+            throw new IllegalStateException("Use the Swing EDT.");
         }
     }
 }
