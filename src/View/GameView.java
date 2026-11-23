@@ -1,6 +1,9 @@
 package View;
 
 import Model.Board;
+import Model.Game;
+import Model.GameStateListener;
+import Model.TurnPhase;
 import Model.DiceRollResult;
 import Model.Difficulty;
 import Model.Player;
@@ -37,8 +40,6 @@ import java.util.function.IntConsumer;
 import java.util.function.LongSupplier;
 
 /**
- * Presents the Iteration 1 game screen.
- *
  * Responsibilities:
  * - Display board, player identity, dice results and elapsed time.
  * - Play presentation-only dice animation.
@@ -47,7 +48,65 @@ import java.util.function.LongSupplier;
  * Game rules and random roll generation remain in the model.
  * Construct and access this component on the Swing EDT.
  */
-public class GameView extends JPanel {
+public class GameView extends JPanel implements GameStateListener {
+
+    private Game observedGame;
+    private TurnPhase displayedPhase;
+    private Board displayedBoard;
+    private Player displayedPlayer;
+    private DiceRollResult observedRoll;
+    private boolean observedSpecialTurn;
+    private long animationGeneration;
+    private LongSupplier timeSource;
+    private long timeGeneration;
+    private String actionInstruction;
+
+    /** Exposes the distinct board listener for registration by the composition root. */
+    public BoardView getBoardView() {
+        return boardView;
+    }
+
+    @Override
+    public void onGameStateChanged(Game game) {
+        java.util.Objects.requireNonNull(game, "game is required");
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> onGameStateChanged(game));
+            return;
+        }
+        boolean newGame = observedGame != game;
+        TurnPhase phase = game.getTurnManager().getPhase();
+        boolean specialTurn = game.getTurnManager().isSpecialTurnActive();
+        if (newGame || displayedPhase != phase
+                || displayedPlayer != game.getCurrentPlayer()
+                || observedRoll != game.getCurrentRoll()
+                || observedSpecialTurn != specialTurn) {
+            cancelDiceAnimation();
+            actionInstruction = null;
+        }
+        observedGame = game;
+        displayedBoard = game.getBoard();
+        displayedPlayer = game.getCurrentPlayer();
+        displayedPhase = phase;
+        observedRoll = game.getCurrentRoll();
+        observedSpecialTurn = specialTurn;
+        if (newGame) {
+            startDisplayTimer(game::getElapsedSeconds);
+        }
+        displayedDifficulty = game.getDifficulty();
+        difficultyLabel.setText("Difficulty: " + displayedDifficulty.name());
+        // BoardView is registered separately and receives its own board update.
+        updatePlayerLabels(game.getCurrentPlayer());
+        updateElapsedTime(game.getElapsedSeconds());
+        if (newGame || (game.getCurrentRoll() != null && game.getCurrentRoll() != displayedRoll)) {
+            showDiceResult(game.getCurrentRoll());
+        }
+        // Controller setters are the sole authority for action availability.
+        // A state notification must not override an intentional restriction
+        // or disable a controller-authorized special selection.
+        applyControlAvailability();
+        refreshGame();
+    }
+
 
     private static final Color BACKGROUND = new Color(22, 28, 46);
     private static final Color CARD = new Color(35, 44, 65);
@@ -197,8 +256,7 @@ public class GameView extends JPanel {
         statusCard.add(messages, BorderLayout.CENTER);
 
         JLabel simulationLabel = createLabel(
-                "Iteration 1: token selection is simulated; "
-                        + "tokens do not move.",
+                "Gold outline: selected token / double block.",
                 11, Font.PLAIN, MUTED);
 
         JPanel actions = transparentPanel(new BorderLayout(0, 8));
@@ -222,10 +280,13 @@ public class GameView extends JPanel {
             long flags = event.getChangeFlags();
 
             if ((flags & (HierarchyEvent.SHOWING_CHANGED
-                    | HierarchyEvent.DISPLAYABILITY_CHANGED)) != 0
-                    && !isShowing()) {
-                stopDisplayTimer();
-                cancelDiceAnimation();
+                    | HierarchyEvent.DISPLAYABILITY_CHANGED)) != 0) {
+                if (!isShowing()) {
+                    pauseDisplayTimer();
+                    cancelDiceAnimation();
+                } else {
+                    resumeDisplayTimer();
+                }
             }
         });
     }
@@ -285,6 +346,16 @@ public class GameView extends JPanel {
             return;
         }
 
+        if (displayedBoard != board) {
+            cancelDiceAnimation();
+            stopDisplayTimer();
+            observedGame = null;
+            observedRoll = null;
+            displayedPhase = null;
+            displayedRoll = null;
+            actionInstruction = null;
+            displayedBoard = board;
+        }
         boardView.setBoard(board);
         displayedDifficulty = board == null
                 ? null : board.getDifficulty();
@@ -323,6 +394,16 @@ public class GameView extends JPanel {
             return;
         }
 
+        if (displayedPlayer != player) {
+            cancelDiceAnimation();
+            actionInstruction = null;
+        }
+        displayedPlayer = player;
+        updatePlayerLabels(player);
+        boardView.setCurrentPlayer(player);
+    }
+
+    private void updatePlayerLabels(Player player) {
         Color accent = player == null
                 ? GOLD : playerAccent(player.getColor());
 
@@ -342,7 +423,6 @@ public class GameView extends JPanel {
                 BorderFactory.createMatteBorder(0, 5, 0, 0, accent),
                 BorderFactory.createEmptyBorder(10, 12, 10, 12)));
 
-        boardView.setCurrentPlayer(player);
     }
 
     /**
@@ -365,7 +445,8 @@ public class GameView extends JPanel {
                 ? displayedDifficulty : displayedRoll.getDifficulty();
 
         specialDieLabel.setVisible(
-                difficulty != null && difficulty != Difficulty.EASY);
+                difficulty != null && (difficulty != Difficulty.EASY
+                        || displayedRoll != null && displayedRoll.isSpecialRoll()));
 
         if (displayedRoll == null) {
             regularDieLabel.setText("Regular die: -");
@@ -380,7 +461,7 @@ public class GameView extends JPanel {
             Integer multiplier = displayedRoll.getMultiplierValue();
 
             specialDieLabel.setText(
-                    specialDieName(difficulty) + ": "
+                    (displayedRoll.isSpecialRoll() ? "UltraBoost" : specialDieName(difficulty)) + ": "
                             + (multiplier == null ? "-" : multiplier));
 
             stepsLabel.setText(
@@ -461,6 +542,9 @@ public class GameView extends JPanel {
         }
 
         rollAllowed = enabled;
+        if (!enabled) {
+            cancelDiceAnimation();
+        }
         applyControlAvailability();
     }
 
@@ -472,6 +556,20 @@ public class GameView extends JPanel {
         }
 
         selectionAllowed = enabled;
+        if (!enabled) {
+            boardView.setSelectedToken(null);
+        }
+        applyControlAvailability();
+    }
+
+    /** Controller-supplied text for questions, opponent choices or special rolls. */
+    public void setActionInstruction(String instruction) {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> setActionInstruction(instruction));
+            return;
+        }
+        actionInstruction = instruction == null || instruction.isBlank()
+                ? null : instruction;
         applyControlAvailability();
     }
 
@@ -493,11 +591,17 @@ public class GameView extends JPanel {
 
         if (diceAnimating) {
             instructionLabel.setText("Rolling the dice...");
+        } else if (actionInstruction != null) {
+            instructionLabel.setText(actionInstruction);
         } else if (selectionAllowed) {
             instructionLabel.setText(
                     "Next action: select one of your tokens.");
         } else if (canRoll) {
             instructionLabel.setText("Next action: roll the dice.");
+        } else if (displayedPhase == TurnPhase.WAITING_FOR_EVENT) {
+            instructionLabel.setText("Waiting for a question or surprise action.");
+        } else if (displayedPhase == TurnPhase.RESOLVING) {
+            instructionLabel.setText("Resolving movement and landing effects...");
         } else {
             instructionLabel.setText(
                     "No player action is currently available.");
@@ -521,8 +625,32 @@ public class GameView extends JPanel {
         specialDieLabel.setText("Rolling...");
 
         final int[] frame = {0};
+        final long generation = animationGeneration;
+        final Game game = observedGame;
+        final Board board = displayedBoard;
+        final Player player = displayedPlayer;
+        final Runnable callback = rollAction;
+        final TurnPhase phase = game == null ? null
+                : game.getTurnManager().getPhase();
+        final DiceRollResult roll = game == null ? null : game.getCurrentRoll();
+        final boolean special = game != null
+                && game.getTurnManager().isSpecialTurnActive();
 
         diceAnimationTimer = new Timer(70, event -> {
+            if (generation != animationGeneration) {
+                ((Timer) event.getSource()).stop();
+                return;
+            }
+            if (observedGame != game || displayedBoard != board
+                    || displayedPlayer != player || rollAction != callback
+                    || !rollAllowed || !isShowing()
+                    || game != null && (game.getCurrentPlayer() != player
+                        || game.getTurnManager().getPhase() != phase
+                        || game.getCurrentRoll() != roll
+                        || game.getTurnManager().isSpecialTurnActive() != special)) {
+                cancelDiceAnimation();
+                return;
+            }
             frame[0]++;
 
             int offset = frame[0] % 2 == 0 ? 2 : -2;
@@ -537,17 +665,14 @@ public class GameView extends JPanel {
 
             if (frame[0] >= 9) {
                 ((Timer) event.getSource()).stop();
+                animationGeneration++;
                 diceAnimationTimer = null;
                 diceAnimating = false;
 
                 updateDiceLabels();
                 applyControlAvailability();
 
-                Runnable action = rollAction;
-
-                if (isShowing() && rollAllowed && action != null) {
-                    action.run();
-                }
+                callback.run();
             }
         });
 
@@ -558,6 +683,7 @@ public class GameView extends JPanel {
      * Cancels a pending preview without executing its roll callback.
      */
     private void cancelDiceAnimation() {
+        animationGeneration++;
         if (diceAnimationTimer != null) {
             diceAnimationTimer.stop();
             diceAnimationTimer = null;
@@ -583,11 +709,9 @@ public class GameView extends JPanel {
         }
 
         stopDisplayTimer();
+        timeSource = elapsedSeconds;
         updateElapsedTime(elapsedSeconds.getAsLong());
-
-        displayTimer = new Timer(1000,
-                event -> updateElapsedTime(elapsedSeconds.getAsLong()));
-        displayTimer.start();
+        resumeDisplayTimer();
     }
 
     public void stopDisplayTimer() {
@@ -596,10 +720,43 @@ public class GameView extends JPanel {
             return;
         }
 
+        pauseDisplayTimer();
+        timeSource = null;
+    }
+
+    private void pauseDisplayTimer() {
+        timeGeneration++;
         if (displayTimer != null) {
             displayTimer.stop();
             displayTimer = null;
         }
+    }
+
+    private void resumeDisplayTimer() {
+        if (!isShowing() || timeSource == null || displayTimer != null) {
+            return;
+        }
+        LongSupplier source = timeSource;
+        long generation = timeGeneration;
+        updateElapsedTime(source.getAsLong());
+        displayTimer = new Timer(1000, event -> {
+            if (generation == timeGeneration && source == timeSource && isShowing()) {
+                updateElapsedTime(source.getAsLong());
+            }
+        });
+        displayTimer.start();
+    }
+
+    /** Called by the controller when leaving a game permanently. */
+    public void endGameDisplay() {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(this::endGameDisplay);
+            return;
+        }
+        stopDisplayTimer();
+        setRollEnabled(false);
+        setTokenSelectionEnabled(false);
+        setActionInstruction(null);
     }
 
     public void refreshGame() {
@@ -695,3 +852,4 @@ public class GameView extends JPanel {
         }
     }
 }
+
