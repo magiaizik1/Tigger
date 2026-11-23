@@ -237,9 +237,6 @@ class GameViewFunctionalTest {
 
                 rollButton(view).doClick(0);
 
-                for (JButton button : components(view, JButton.class)) {
-                    button.doClick(0);
-                }
             });
 
             assertTrue(
@@ -295,9 +292,6 @@ class GameViewFunctionalTest {
 
                 rollButton(view).doClick(0);
 
-                for (JButton button : components(view, JButton.class)) {
-                    button.doClick(0);
-                }
             });
 
             assertTrue(
@@ -661,6 +655,227 @@ class GameViewFunctionalTest {
         });
     }
 
+
+    /**
+     * I2-M4: forwarding a clicked token ID is NOT proof that the user can
+     * see which token is selected. This test measures the whole public
+     * presentation (board pixels plus visible captions/messages).
+     *
+     * The older GameView has no selection indication and should fail here.
+     * Do not replace this assertion with a callback-only assertion.
+     */
+    @Test
+    void selectedTokenIsVisiblyIndicatedAndChangesWhenAnotherIsSelected()
+            throws Exception {
+
+        SwingUtilities.invokeAndWait(() -> {
+            Board model = TestBoards.create(Difficulty.EASY);
+            Player player = new Player("Red", PlayerColor.RED, 1);
+            Token first = player.getTokens().get(0);
+            Token second = player.getTokens().get(1);
+
+            first.enterCommonPath(
+                    TestBoards.pos(BoardPath.COMMON_52, 41));
+            second.enterCommonPath(
+                    TestBoards.pos(BoardPath.COMMON_52, 46));
+
+            GameView view = new GameView();
+            view.setBoard(model);
+            view.setTokens(List.of(first, second));
+            view.setCurrentPlayer(player);
+            view.setTokenSelectionEnabled(true);
+
+            AtomicInteger lastId = new AtomicInteger(-1);
+            AtomicInteger calls = new AtomicInteger();
+            view.setTokenSelectionAction(id -> {
+                lastId.set(id);
+                calls.incrementAndGet();
+            });
+
+            BoardView board = components(view, BoardView.class).get(0);
+            Point firstPoint = tokenPointFor(model, player, first);
+            Point secondPoint = tokenPointFor(model, player, second);
+
+            VisibleState none = visibleState(view);
+
+            click(board, firstPoint);
+            assertEquals(first.getId(), lastId.get());
+            assertEquals(1, calls.get());
+
+            VisibleState selectingFirst = visibleState(view);
+            assertTrue(
+                    visiblyDifferent(none, selectingFirst),
+                    "Selecting a token must change the visible GameView "
+                            + "presentation, not just invoke its callback");
+
+            view.refreshGame();
+            VisibleState refreshed = visibleState(view);
+            assertFalse(
+                    visiblyDifferent(selectingFirst, refreshed),
+                    "A routine refresh should preserve the displayed selection");
+
+            click(board, secondPoint);
+            assertEquals(second.getId(), lastId.get());
+            assertEquals(2, calls.get());
+
+            VisibleState selectingSecond = visibleState(view);
+            assertTrue(
+                    visiblyDifferent(selectingFirst, selectingSecond),
+                    "Changing token selection must update the visible indicator");
+        });
+    }
+
+    /**
+     * New games and state resets must not display stale turn identity,
+     * token targets, dice values or feedback from an earlier game.
+     */
+    @Test
+    void clearingGamePresentationRemovesStaleValuesAndTokenTargets()
+            throws Exception {
+
+        SwingUtilities.invokeAndWait(() -> {
+            GameView view = new GameView();
+            Board model = TestBoards.create(Difficulty.EASY);
+            Player player = new Player("Red", PlayerColor.RED, 1);
+            Token token = player.getTokens().get(0);
+
+            view.setBoard(model);
+            view.setCurrentPlayer(player);
+            view.setTokens(List.of(token));
+            view.showDiceResult(
+                    new DiceRollResult(Difficulty.EASY, 4, null));
+            view.showMessage("Previous round");
+            view.setTokenSelectionEnabled(true);
+
+            AtomicInteger selected = new AtomicInteger(-1);
+            view.setTokenSelectionAction(selected::set);
+            BoardView board = components(view, BoardView.class).get(0);
+            Point point = tokenPoint(board, selected);
+            assertEquals(token.getId(), selected.get());
+
+            view.setBoard(null);
+            view.setTokens(List.of());
+            view.setCurrentPlayer(null);
+            view.showDiceResult(null);
+            view.showMessage(null);
+            view.refreshGame();
+            paint(board);
+
+            selected.set(-1);
+            click(board, point);
+
+            assertEquals(-1, selected.get());
+            assertTrue(labels(view).contains("Waiting for players"));
+            assertTrue(labels(view).contains("Color: -"));
+            assertTrue(labels(view).contains("Regular die: -"));
+            assertTrue(labels(view).contains("Common: - Home: -"));
+            assertTrue(labels(view).contains("Difficulty: -"));
+            assertTrue(
+                    components(view, JTextArea.class).stream()
+                            .noneMatch(area -> area.getText().contains(
+                                    "Previous round")));
+        });
+    }
+
+    @Test
+    void gameViewCopiesTokenListBeforeTheCallerMutatesIt()
+            throws Exception {
+
+        SwingUtilities.invokeAndWait(() -> {
+            GameView view = new GameView();
+            Board model = TestBoards.create(Difficulty.EASY);
+            Player player = new Player("Red", PlayerColor.RED, 1);
+            List<Token> supplied = new ArrayList<>(player.getTokens());
+
+            view.setBoard(model);
+            view.setTokens(supplied);
+            supplied.clear();
+
+            AtomicInteger selected = new AtomicInteger(-1);
+            view.setTokenSelectionAction(selected::set);
+            view.setTokenSelectionEnabled(true);
+
+            BoardView board = components(view, BoardView.class).get(0);
+            tokenPoint(board, selected);
+            assertNotNull(player.getTokenById(selected.get()));
+        });
+    }
+
+    @Test
+    void tokenInputAndRollRemainIndependentDuringControllerStateChanges()
+            throws Exception {
+
+        SwingUtilities.invokeAndWait(() -> {
+            GameView view = new GameView();
+            AtomicInteger calls = new AtomicInteger();
+            view.setRollAction(calls::incrementAndGet);
+
+            BoardView board = components(view, BoardView.class).get(0);
+            view.setTokenSelectionEnabled(true);
+            view.setRollEnabled(false);
+            view.refreshGame();
+            assertTrue(board.isEnabled());
+            assertFalse(rollButton(view).isEnabled());
+
+            view.setRollEnabled(true);
+            view.setTokenSelectionEnabled(false);
+            view.refreshGame();
+            assertFalse(board.isEnabled());
+            assertTrue(rollButton(view).isEnabled());
+
+            view.setRollEnabled(false);
+            view.setTokenSelectionEnabled(false);
+            view.refreshGame();
+            assertFalse(board.isEnabled());
+            assertFalse(rollButton(view).isEnabled());
+            assertEquals(0, calls.get());
+        });
+    }
+
+    // -- Publicly observable presentation snapshot, with no private fields. --
+
+    private record VisibleState(int[] pixels, List<String> texts) {
+    }
+
+    private static VisibleState visibleState(GameView view) {
+        BoardView board = components(view, BoardView.class).get(0);
+        board.setSize(640, 640);
+        BufferedImage image = new BufferedImage(
+                640, 640, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D graphics = image.createGraphics();
+        try {
+            board.paint(graphics);
+        } finally {
+            graphics.dispose();
+        }
+
+        int[] pixels = image.getRGB(
+                0, 0, 640, 640, null, 0, 640);
+        List<String> texts = new ArrayList<>(labels(view));
+        for (JTextArea area : components(view, JTextArea.class)) {
+            texts.add(area.getText());
+        }
+        return new VisibleState(pixels, List.copyOf(texts));
+    }
+
+    private static boolean visiblyDifferent(VisibleState a, VisibleState b) {
+        return !java.util.Arrays.equals(a.pixels(), b.pixels())
+                || !a.texts().equals(b.texts());
+    }
+
+    private static Point tokenPointFor(
+            Board model, Player owner, Token token) {
+        BoardView probe = new BoardView();
+        probe.setBoard(model);
+        probe.setCurrentPlayer(owner);
+        probe.setTokens(List.of(token));
+        AtomicInteger selected = new AtomicInteger(-1);
+        probe.setTokenSelectionHandler(selected::set);
+        Point found = tokenPoint(probe, selected);
+        assertEquals(token.getId(), selected.get());
+        return found;
+    }
+
     private static void paint(BoardView board) {
         board.setSize(640, 640);
 
@@ -695,6 +910,7 @@ class GameViewFunctionalTest {
 
         for (int y = 4; y < 640; y += 8) {
             for (int x = 4; x < 640; x += 8) {
+                selected.set(-1);
                 click(board, new Point(x, y));
 
                 if (selected.get() >= 0) {
