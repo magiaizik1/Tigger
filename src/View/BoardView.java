@@ -615,8 +615,7 @@ public class BoardView extends JPanel implements GameStateListener {
         }
         // Block status belongs to the Model; painting only chooses its outline.
         for (Map.Entry<BoardPosition, List<Token>> entry : occupants.entrySet()) {
-            if (observedGame != null && observedGame.getBoard() == board
-                    && blockService.isDoubleBlock(observedGame, entry.getKey())) {
+            if (hasDoubleBlockIndicator(entry.getKey(), entry.getValue())) {
                 Point2D center = getSquareCenter(entry.getKey());
                 if (center != null) {
                     double size = cellSize() * 0.94;
@@ -710,6 +709,31 @@ public class BoardView extends JPanel implements GameStateListener {
                 tokenHitAreas.put(token.getId(), circle);
             }
         }
+    }
+
+    /**
+     * Uses the Model when a game has been published. Setter-based updates
+     * also support standalone boards, so their indicator uses only the active
+     * tokens supplied for display. This fallback never determines move legality.
+     */
+    private boolean hasDoubleBlockIndicator(
+            BoardPosition position, List<Token> occupants) {
+
+        if (observedGame != null && observedGame.getBoard() == board) {
+            return blockService.isDoubleBlock(observedGame, position);
+        }
+
+        Map<Player, Integer> activeCounts = new HashMap<>();
+        for (Token token : occupants) {
+            if ((token.isOnCommonPath() || token.isOnHomePath())
+                    && position.equals(token.getPosition())) {
+                int count = activeCounts.merge(token.getOwner(), 1, Integer::sum);
+                if (count >= 2) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**
@@ -1012,4 +1036,5 @@ public class BoardView extends JPanel implements GameStateListener {
         repaint();
     }
 }
+
 
