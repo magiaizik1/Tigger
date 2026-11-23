@@ -631,4 +631,67 @@ void gameAcceptsThreePlayers() {
         assertTrue(token.isOnCommonPath());
         assertEquals(originalPosition, token.getPosition());
     }
+
+    // ==== Iteration 2 additions: 
+
+    @Test
+    void playerHasNoSkippedTurnsWhenCreated() {
+        Player player = new Player("Adi", PlayerColor.RED, 0);
+
+        assertFalse(player.consumeSkippedTurn());
+        assertFalse(player.consumeSkippedTurn());
+    }
+
+    @Test
+    void playerConsumesExactlyOneSkipPerCall() {
+        Player player = new Player("Adi", PlayerColor.RED, 0);
+
+        player.addSkippedTurn();
+        player.addSkippedTurn();
+        player.addSkippedTurn();
+
+        assertTrue(player.consumeSkippedTurn());
+        assertTrue(player.consumeSkippedTurn());
+        assertTrue(player.consumeSkippedTurn());
+        assertFalse(player.consumeSkippedTurn());
+    }
+
+    @Test
+    void skippedTurnsBelongToSpecificPlayer() {
+        Player first = new Player("First", PlayerColor.RED, 0);
+        Player second = new Player("Second", PlayerColor.BLUE, 4);
+
+        first.addSkippedTurn();
+
+        assertFalse(second.consumeSkippedTurn());
+        assertTrue(first.consumeSkippedTurn());
+        assertFalse(first.consumeSkippedTurn());
+    }
+
+    @Test
+    void skippingTurnsDoesNotChangeTokensOrFinishedState() {
+        Player player = new Player("Adi", PlayerColor.RED, 0);
+        List<Token> original = List.copyOf(player.getTokens());
+
+        player.addSkippedTurn();
+
+        assertTrue(player.consumeSkippedTurn());
+        assertEquals(original, player.getTokens());
+        assertFalse(player.isFinished());
+        assertFalse(player.hasTokenOutsideCastle());
+    }
+
+    @Test
+    void skippedTurnCounterRejectsOverflowWithoutChangingValue() throws Exception {
+        Player player = new Player("Adi", PlayerColor.RED, 0);
+
+        java.lang.reflect.Field count =
+                Player.class.getDeclaredField("skippedTurnCount");
+
+        count.setAccessible(true);
+        count.setInt(player, Integer.MAX_VALUE);
+
+        assertThrows(IllegalStateException.class, player::addSkippedTurn);
+        assertEquals(Integer.MAX_VALUE, count.getInt(player));
+    }
 }
