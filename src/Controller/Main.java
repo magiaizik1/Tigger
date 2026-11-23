@@ -8,8 +8,6 @@ import java.awt.GraphicsEnvironment;
 import java.awt.Rectangle;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Random;
 import javax.swing.JFrame;
 import javax.swing.JPanel;
@@ -27,11 +25,9 @@ import Model.GameStateListener;
 import Model.GameStatePublisher;
 import Model.LandingResolver;
 import Model.MovementService;
-import Model.Player;
 import Model.QuestionService;
 import Model.RouteResolver;
 import Model.SurpriseService;
-import Model.Token;
 import View.GameSetupView;
 import View.GameView;
 import View.StartView;
@@ -70,7 +66,6 @@ public final class Main {
         GameView gameView = new GameView();
         GameSetupController setupController =
                 new GameSetupController(setupView, controller);
-
         CardLayout cards = new CardLayout();
         JPanel screens = new JPanel(cards);
         screens.add(startView, START);
@@ -84,23 +79,9 @@ public final class Main {
         gameScreen.add(eventHost, BorderLayout.SOUTH);
         screens.add(gameScreen, GAME);
 
-        // Two independent Observer subscriptions: board content and game status.
-        // GameView delegates board presentation to its existing BoardView.
-        GameStateListener boardListener = current -> {
-            List<Token> tokens = new ArrayList<>();
-            for (Player player : current.getPlayers()) {
-                tokens.addAll(player.getTokens());
-            }
-            gameView.setBoard(current.getBoard());
-            gameView.setTokens(List.copyOf(tokens));
-        };
-        GameStateListener gameListener = current -> {
-            gameView.setCurrentPlayer(current.getCurrentPlayer());
-            gameView.updateElapsedTime(current.getElapsedSeconds());
-            gameView.refreshGame();
-        };
+        // Register the actual views as two independent observers.
         GamePublication publication = new GamePublication(
-                controller, boardListener, gameListener);
+                controller, gameView.getBoardView(), gameView);
         controller.setStateChangedAction(publication::publish);
 
         QuestionController eventController = new QuestionController(
@@ -113,7 +94,6 @@ public final class Main {
                 controller::handleEventError,
                 () -> {
                     controller.abandonGame();
-                    publication.detach();
                     setupView.clearValidationError();
                     cards.show(screens, SETUP);
                 });
@@ -179,6 +159,9 @@ public final class Main {
         }
 
         private void publish() {
+            if (!SwingUtilities.isEventDispatchThread()) {
+                throw new IllegalStateException("Game publication must run on EDT");
+            }
             Game next = controller.getGame();
             if (next != activeGame) {
                 detach();
