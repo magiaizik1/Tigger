@@ -532,7 +532,24 @@ public class GameView extends JPanel implements GameStateListener {
             return;
         }
 
-        boardView.setTokenSelectionHandler(handler);
+        if (handler == null) {
+            boardView.setTokenSelectionHandler(null);
+            boardView.setSelectedToken(null);
+            return;
+        }
+
+        boardView.setTokenSelectionHandler(tokenId -> {
+            boardView.setSelectedToken(tokenId);
+            handler.accept(tokenId);
+        });
+    }
+
+    public void setSelectedToken(Integer tokenId) {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> setSelectedToken(tokenId));
+            return;
+        }
+        boardView.setSelectedToken(tokenId);
     }
 
     public void setRollEnabled(boolean enabled) {

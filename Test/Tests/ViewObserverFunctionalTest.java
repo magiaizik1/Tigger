@@ -156,6 +156,7 @@ class ViewObserverFunctionalTest {
 
         BoardView board = onEdt(BoardView::new);
         GameView gameView = onEdt(GameView::new);
+        BoardView embedded = onEdt(() -> findBoard(gameView));
 
         GameStateListener boardListener = assertInstanceOf(
                 GameStateListener.class,
@@ -166,6 +167,11 @@ class ViewObserverFunctionalTest {
                 GameStateListener.class,
                 gameView,
                 "I2-M4 real listener required");
+
+        GameStateListener embeddedBoardListener = assertInstanceOf(
+                GameStateListener.class,
+                embedded,
+                "I2-M3 embedded BoardView real listener required");
 
         GameStatePublisher publisher = new GameStatePublisher();
 
@@ -223,14 +229,12 @@ class ViewObserverFunctionalTest {
 
             publisher.addListener(boardListener);
             publisher.addListener(gameListener);
+            publisher.addListener(embeddedBoardListener);
             publisher.publish(current);
 
             gameView.setTokenSelectionEnabled(true);
             return null;
         });
-
-        BoardView embedded =
-                onEdt(() -> findBoard(gameView));
 
         assertEquals(
                 Set.of(mover.getId(), victim.getId()),
@@ -333,6 +337,7 @@ class ViewObserverFunctionalTest {
         onEdt(() -> {
             publisher.removeListener(boardListener);
             publisher.removeListener(gameListener);
+            publisher.removeListener(embeddedBoardListener);
             publisher.publish(replacement);
             return null;
         });
@@ -378,6 +383,52 @@ class ViewObserverFunctionalTest {
         assertFalse(
                 onEdt(() -> labelTexts(gameView))
                         .contains("Replacement's turn"));
+    }
+
+    @Test
+    void removingOneListenerStopsItsUpdatesWithoutAffectingRemainingListeners()
+            throws Exception {
+
+        BoardView board = onEdt(BoardView::new);
+        GameView gameView = onEdt(GameView::new);
+        BoardView embedded = onEdt(() -> findBoard(gameView));
+
+        GameStatePublisher publisher = new GameStatePublisher();
+
+        Game first = game("First", PlayerColor.RED, 101);
+        Game second = game("Second", PlayerColor.GREEN, 201);
+
+        AtomicInteger standaloneSelected = new AtomicInteger(-1);
+        AtomicInteger embeddedSelected = new AtomicInteger(-1);
+
+        onEdt(() -> {
+            board.setTokenSelectionHandler(standaloneSelected::set);
+            gameView.setTokenSelectionAction(embeddedSelected::set);
+            publisher.addListener(board);
+            publisher.addListener(gameView);
+            publisher.addListener(embedded);
+            publisher.publish(first);
+            gameView.setTokenSelectionEnabled(true);
+            return null;
+        });
+
+        assertEquals(Set.of(101), onEdt(() -> selectableIds(board, standaloneSelected)));
+        assertEquals(Set.of(101), onEdt(() -> selectableIds(embedded, embeddedSelected)));
+        assertTrue(onEdt(() -> labelTexts(gameView)).contains("First's turn"));
+
+        onEdt(() -> {
+            publisher.removeListener(board);
+            publisher.publish(second);
+            return null;
+        });
+
+        // Standalone board was removed and retains the old state.
+        assertEquals(Set.of(101), onEdt(() -> selectableIds(board, standaloneSelected)));
+
+        // Remaining listeners continue receiving the new game state.
+        assertEquals(Set.of(201), onEdt(() -> selectableIds(embedded, embeddedSelected)));
+        assertTrue(onEdt(() -> labelTexts(gameView)).contains("Second's turn"));
+        assertFalse(onEdt(() -> labelTexts(gameView)).contains("First's turn"));
     }
 
     private static java.awt.Point probePoint(
