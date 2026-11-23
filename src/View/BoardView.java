@@ -76,12 +76,22 @@ public class BoardView extends JPanel implements GameStateListener {
             SwingUtilities.invokeLater(() -> onGameStateChanged(game));
             return;
         }
+        boolean gameChanged = observedGame != game;
         observedGame = game;
         board = game.getBoard();
-        tokens = game.getPlayers().stream().flatMap(p -> p.getTokens().stream()).toList();
-        // A published state supersedes the previous accepted selection.
-        // The controller may explicitly select again for the new context.
-        selectedTokenId = null;
+        tokens = game.getPlayers().stream()
+                .flatMap(player -> player.getTokens().stream())
+                .toList();
+
+        // Re-publishing the same game must not erase a still-valid selection.
+        // A new game (even one reusing token IDs), a finished/removed token,
+        // or a change of active player invalidates the previous highlight.
+        if (gameChanged || (selectedTokenId != null
+                && tokens.stream().noneMatch(token ->
+                        token != null && !token.isFinished()
+                        && token.getId() == selectedTokenId))) {
+            selectedTokenId = null;
+        }
         setCurrentPlayer(game.getCurrentPlayer());
         tokenHitAreas.clear();
         refreshBoard();

@@ -539,11 +539,19 @@ public class GameView extends JPanel implements GameStateListener {
         }
 
         boardView.setTokenSelectionHandler(tokenId -> {
-            boardView.setSelectedToken(tokenId);
+            // Immediate visual feedback is provisional. If the controller
+            // rejects this click, it must call setSelectedToken(null).
+            // Keep the highlight assignment before the callback so a
+            // synchronous rejection can clear it without being overwritten.
+            setSelectedToken(tokenId);
             handler.accept(tokenId);
         });
     }
 
+    /**
+     * Updates or clears the selection highlight. The controller is
+     * responsible for clearing provisional feedback after a rejected move.
+     */
     public void setSelectedToken(Integer tokenId) {
         if (!SwingUtilities.isEventDispatchThread()) {
             SwingUtilities.invokeLater(() -> setSelectedToken(tokenId));

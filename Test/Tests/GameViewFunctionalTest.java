@@ -726,6 +726,143 @@ class GameViewFunctionalTest {
     }
 
     /**
+     * A redundant publication of the same game should not lose a valid
+     * selection. Compare the board pixels rather than a callback count.
+     */
+    @Test
+    void validSelectionRemainsVisibleAfterRepeatedStatePublication()
+            throws Exception {
+
+        SwingUtilities.invokeAndWait(() -> {
+            Board boardModel = TestBoards.create(Difficulty.EASY);
+            Player red = new Player("Red", PlayerColor.RED, 1);
+            Player blue = new Player("Blue", PlayerColor.BLUE, 5);
+            Token token = red.getTokens().get(0);
+            token.enterCommonPath(
+                    TestBoards.pos(BoardPath.COMMON_52, 41));
+
+            Game game = new Game(List.of(red, blue), boardModel,
+                    Difficulty.EASY, (current, roll) -> true);
+            GameView view = new GameView();
+            BoardView boardView = view.getBoardView();
+            GameStatePublisher publisher = new GameStatePublisher();
+            publisher.addListener(boardView);
+            publisher.addListener(view);
+            publisher.publish(game);
+
+            AtomicInteger selectedId = new AtomicInteger(-1);
+            view.setTokenSelectionAction(selectedId::set);
+            view.setTokenSelectionEnabled(true);
+
+            Point tokenPoint = tokenPointFor(boardModel, red, token);
+            int[] beforeSelection = visibleState(view).pixels();
+            click(boardView, tokenPoint);
+            assertEquals(token.getId(), selectedId.get());
+            int[] selectedPixels = visibleState(view).pixels();
+            assertFalse(java.util.Arrays.equals(
+                    beforeSelection, selectedPixels),
+                    "Selection must be visible before the repeated publication");
+
+            publisher.publish(game); // No game or current-player change.
+            int[] refreshedPixels = visibleState(view).pixels();
+            assertTrue(java.util.Arrays.equals(
+                    selectedPixels, refreshedPixels),
+                    "Publishing unchanged game state must preserve selection");
+        });
+    }
+
+    /**
+     * Controller-driven cancellation must remove the visible highlight.
+     * Disabling selection must also remove it without changing the model.
+     */
+    @Test
+    void selectionHighlightIsClearedWhenSelectionIsCancelled()
+            throws Exception {
+
+        SwingUtilities.invokeAndWait(() -> {
+            Board boardModel = TestBoards.create(Difficulty.EASY);
+            Player red = new Player("Red", PlayerColor.RED, 1);
+            Token token = red.getTokens().get(0);
+            token.enterCommonPath(
+                    TestBoards.pos(BoardPath.COMMON_52, 41));
+
+            GameView view = new GameView();
+            view.setBoard(boardModel);
+            view.setTokens(List.of(token));
+            view.setCurrentPlayer(red);
+            view.setTokenSelectionAction(id -> { });
+            view.setTokenSelectionEnabled(true);
+
+            BoardView boardView = view.getBoardView();
+            Point tokenPoint = tokenPointFor(boardModel, red, token);
+            int[] unselectedPixels = visibleState(view).pixels();
+
+            click(boardView, tokenPoint);
+            int[] selectedPixels = visibleState(view).pixels();
+            assertFalse(java.util.Arrays.equals(
+                    unselectedPixels, selectedPixels),
+                    "Clicking the token must visibly select it");
+
+            // Simulates the controller rejecting the provisional selection.
+            view.setSelectedToken(null);
+            assertTrue(java.util.Arrays.equals(
+                    unselectedPixels, visibleState(view).pixels()),
+                    "Explicit rejection must remove the selection outline");
+
+            click(boardView, tokenPoint);
+            assertFalse(java.util.Arrays.equals(
+                    unselectedPixels, visibleState(view).pixels()));
+            view.setTokenSelectionEnabled(false);
+            assertTrue(java.util.Arrays.equals(
+                    unselectedPixels, visibleState(view).pixels()),
+                    "Disabling selection must clear any previous highlight");
+        });
+    }
+
+    /** A new game must clear selection even if a token ID is reused. */
+    @Test
+    void selectionHighlightDoesNotLeakIntoReplacementGame()
+            throws Exception {
+
+        SwingUtilities.invokeAndWait(() -> {
+            Board boardModel = TestBoards.create(Difficulty.EASY);
+            Player red = new Player("Red", PlayerColor.RED, 1);
+            Player blue = new Player("Blue", PlayerColor.BLUE, 5);
+            Token oldToken = red.getTokens().get(0);
+            oldToken.enterCommonPath(
+                    TestBoards.pos(BoardPath.COMMON_52, 41));
+
+            Game firstGame = new Game(List.of(red, blue), boardModel,
+                    Difficulty.EASY, (current, roll) -> true);
+            GameView view = new GameView();
+            GameStatePublisher publisher = new GameStatePublisher();
+            BoardView embedded = view.getBoardView();
+            publisher.addListener(embedded);
+            publisher.addListener(view);
+            publisher.publish(firstGame);
+            view.setTokenSelectionAction(id -> { });
+            view.setTokenSelectionEnabled(true);
+            click(embedded, tokenPointFor(boardModel, red, oldToken));
+
+            // Reuse the same ID to catch stale selection carried over by ID.
+            Player nextRed = new Player("NextRed", PlayerColor.RED, 1);
+            Player nextBlue = new Player("NextBlue", PlayerColor.BLUE, 5);
+            Token nextToken = nextRed.getTokens().get(0);
+            nextToken.enterCommonPath(
+                    TestBoards.pos(BoardPath.COMMON_52, 41));
+            Game nextGame = new Game(List.of(nextRed, nextBlue), boardModel,
+                    Difficulty.EASY, (current, roll) -> true);
+            publisher.publish(nextGame);
+            int[] replacementPixels = visibleState(view).pixels();
+            view.setSelectedToken(nextToken.getId());
+            int[] explicitlySelectedPixels = visibleState(view).pixels();
+            assertFalse(java.util.Arrays.equals(
+                    replacementPixels, explicitlySelectedPixels),
+                    "The replacement game must not inherit the old highlight");
+        });
+    }
+
+    /**
      * New games and state resets must not display stale turn identity,
      * token targets, dice values or feedback from an earlier game.
      */
