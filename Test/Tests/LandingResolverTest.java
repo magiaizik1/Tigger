@@ -33,19 +33,37 @@ class LandingResolverTest {
             resolver = new LandingResolver(movement, questionsService, surpriseService);
         }
 
+        MoveResult completedMove;
+
         void putOn(SquareType type) {
+            DiceRollResult roll = new DiceRollResult(Difficulty.MEDIUM, 1, 2);
             for (BoardPath path : board.getCommonPaths()) {
                 for (Square square : path.getSquares()) {
-                    if (square.getType() == type) {
-                        token.enterCommonPath(square.getPosition());
+                    token.enterCommonPath(square.getPosition());
+                    Move move = movement.getLegalMoves(game, roll).stream()
+                            .filter(m -> m.getToken() == token)
+                            .filter(m -> m.getPath().getDestinationPosition() != null)
+                            .filter(m -> board.getSquare(m.getPath().getDestinationPosition())
+                                    .getType() == type)
+                            .findFirst().orElse(null);
+                    if (move != null) {
+                        assertEquals(TurnOutcome.WAIT_FOR_SELECTION,
+                                game.getTurnManager().registerRoll(game, roll));
+                        completedMove = movement.executeMove(game, move);
+                        game.getTurnManager().registerCompletedMovement(game, completedMove);
+                        assertEquals(TurnPhase.RESOLVING, game.getTurnManager().getPhase());
                         return;
                     }
                 }
             }
-            fail("Board should contain a " + type + " square in MEDIUM");
+            fail("No legal movement to a " + type + " square in MEDIUM");
         }
-    }
 
+        LandingResolution resolve() {
+            return resolver.resolveMovement(game, completedMove);
+        }
+
+    }
     private static List<Question> questionBank() {
         List<Question> bank = new ArrayList<>();
         int id = 1;
@@ -63,7 +81,7 @@ class LandingResolverTest {
         Fixture f = new Fixture();
         f.putOn(SquareType.NORMAL);
         BoardPosition before = f.token.getPosition();
-        LandingResolution outcome = f.resolver.resolveLanding(f.game, f.token);
+        LandingResolution outcome = f.resolve();
         assertEquals(LandingStatus.NO_EVENT, outcome.getStatus());
         assertFalse(f.resolver.hasPendingEvent());
         assertEquals(before, f.token.getPosition());
@@ -75,7 +93,7 @@ class LandingResolverTest {
         f.putOn(SquareType.QUESTION);
         Square square = f.board.getSquare(f.token.getPosition());
         BoardPosition before = f.token.getPosition();
-        LandingResolution outcome = f.resolver.resolveLanding(f.game, f.token);
+        LandingResolution outcome = f.resolve();
         assertEquals(LandingStatus.WAITING_FOR_INPUT, outcome.getStatus());
         assertTrue(f.resolver.hasPendingEvent());
         PendingEvent event = outcome.getPendingEvent();
@@ -89,7 +107,7 @@ class LandingResolverTest {
     void validQuestionAnswerResolvesEventAndCannotBeSubmittedTwice() {
         Fixture f = new Fixture();
         f.putOn(SquareType.QUESTION);
-        LandingResolution waiting = f.resolver.resolveLanding(f.game, f.token);
+        LandingResolution waiting = f.resolve();
         assertEquals(LandingStatus.WAITING_FOR_INPUT, waiting.getStatus());
         int correctIndex = waiting.getPendingEvent().getQuestion().getCorrectOptionIndex();
         LandingResolution done = f.resolver.submitAnswer(f.game, correctIndex);
@@ -105,7 +123,7 @@ class LandingResolverTest {
     void wrongAnswerReturnsIncorrectFeedbackAndNegativeDelta() {
         Fixture f = new Fixture();
         f.putOn(SquareType.QUESTION);
-        PendingEvent event = f.resolver.resolveLanding(f.game, f.token).getPendingEvent();
+        PendingEvent event = f.resolve().getPendingEvent();
         int wrong = (event.getQuestion().getCorrectOptionIndex() + 1) % 4;
         LandingResolution done = f.resolver.submitAnswer(f.game, wrong);
         assertFalse(done.getAnswerResult().isCorrect());
@@ -113,17 +131,15 @@ class LandingResolverTest {
             case EASY -> 1; case MEDIUM -> 2; case HARD -> 3;
         }, done.getAnswerResult().getMovementDelta());
     }
-
     @Test
     void answerWithoutQuestionAndInvalidAnswerCannotMutateGame() {
         Fixture f = new Fixture();
-        f.putOn(SquareType.NORMAL);
         BoardPosition before = f.token.getPosition();
         assertThrows(RuntimeException.class, () -> f.resolver.submitAnswer(f.game, 0));
         assertEquals(before, f.token.getPosition());
 
         f.putOn(SquareType.QUESTION);
-        f.resolver.resolveLanding(f.game, f.token);
+        f.resolve();
         for (int invalid : new int[]{-1, 4, 999}) {
             BoardPosition current = f.token.getPosition();
             assertThrows(RuntimeException.class, () -> f.resolver.submitAnswer(f.game, invalid));
@@ -136,11 +152,11 @@ class LandingResolverTest {
     void repeatedLandingRequestDoesNotReplaceAnOpenQuestion() {
         Fixture f = new Fixture();
         f.putOn(SquareType.QUESTION);
-        LandingResolution first = f.resolver.resolveLanding(f.game, f.token);
+        LandingResolution first = f.resolve();
         Question opened = first.getPendingEvent().getQuestion();
         // Implementation may reject duplicate invocation or return the same pending event.
         try {
-            LandingResolution second = f.resolver.resolveLanding(f.game, f.token);
+            LandingResolution second = f.resolve();
             if (second.getPendingEvent() != null) {
                 assertSame(opened, second.getPendingEvent().getQuestion());
             }
@@ -149,14 +165,14 @@ class LandingResolverTest {
         }
         assertTrue(f.resolver.hasPendingEvent());
         assertEquals(PendingEventType.QUESTION, first.getPendingEvent().getEventType());
+        assertSame(first.getPendingEvent(), f.resolver.getPendingEvent().orElseThrow());
     }
-
     @Test
     void resetDropsPendingEventAndDoesNotMoveAnyToken() {
         Fixture f = new Fixture();
         f.putOn(SquareType.QUESTION);
         BoardPosition before = f.token.getPosition();
-        f.resolver.resolveLanding(f.game, f.token);
+        f.resolve();
         assertTrue(f.resolver.hasPendingEvent());
         f.resolver.reset();
         assertFalse(f.resolver.hasPendingEvent());
@@ -169,7 +185,7 @@ class LandingResolverTest {
         Fixture f = new Fixture(List.of());
         f.putOn(SquareType.QUESTION);
         BoardPosition before = f.token.getPosition();
-        LandingResolution result = f.resolver.resolveLanding(f.game, f.token);
+        LandingResolution result = f.resolve();
         assertFalse(f.resolver.hasPendingEvent());
         assertNotEquals(LandingStatus.WAITING_FOR_INPUT, result.getStatus());
         assertEquals(before, f.token.getPosition());
@@ -188,9 +204,30 @@ class LandingResolverTest {
     }
 
     @Test
+    void unregisteredMovementCannotStartLandingEvent() {
+        Fixture f = new Fixture();
+        f.token.enterCommonPath(f.board.getStartPosition(PlayerColor.RED));
+        DiceRollResult roll = new DiceRollResult(Difficulty.MEDIUM, 1, 2);
+        assertEquals(TurnOutcome.WAIT_FOR_SELECTION,
+                f.game.getTurnManager().registerRoll(f.game, roll));
+        Move move = f.movement.getLegalMoves(f.game, roll).stream()
+                .filter(m -> m.getToken() == f.token).findFirst().orElseThrow();
+        MoveResult result = f.movement.executeMove(f.game, move);
+        BoardPosition before = f.token.getPosition();
+        assertThrows(IllegalStateException.class,
+                () -> f.resolver.resolveMovement(f.game, result));
+        assertThrows(IllegalStateException.class,
+                () -> f.resolver.resolveLanding(f.game, f.token));
+        assertEquals(before, f.token.getPosition());
+        assertFalse(f.resolver.hasPendingEvent());
+        assertEquals(TurnPhase.WAITING_FOR_SELECTION, f.game.getTurnManager().getPhase());
+    }
+
+    @Test
     void nullGameAndTokenCannotOpenAnEvent() {
         Fixture f = new Fixture();
         assertThrows(RuntimeException.class, () -> f.resolver.resolveLanding(null, f.token));
         assertThrows(RuntimeException.class, () -> f.resolver.resolveLanding(f.game, null));
     }
 }
+
