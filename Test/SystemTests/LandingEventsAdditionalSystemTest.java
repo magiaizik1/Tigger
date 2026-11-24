@@ -1,0 +1,191 @@
+package SystemTests;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static SystemTests.SystemTestSupport.*;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import Model.*;
+import View.GameSetupView;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+
+/** Roni - additional system scenarios driven through the real event UI. */
+@Tag("system")
+@Tag("iteration2")
+class LandingEventsAdditionalSystemTest {
+
+    /** FR-28, FR-31/32: first correct answer lands on a SECOND question. */
+    @Test
+    void correctQuestionAnswerCanOpenAnotherQuestionBeforeTurnHandover() {
+        Board board = eventBoard(Difficulty.MEDIUM, Difficulty.EASY);
+        Square second = board.getCommonPaths().stream()
+            .flatMap(p -> p.getSquares().stream())
+            .filter(s -> s.getType() == SquareType.QUESTION
+                && s.getQuestionDifficulty() == Difficulty.EASY
+                && !s.getPosition().equals(pos(Difficulty.MEDIUM, 44)))
+            .findFirst().orElseThrow();
+        board = swap(board, second.getPosition(), pos(Difficulty.MEDIUM, 45));
+
+        try (Fixture f = new Fixture(Difficulty.MEDIUM, board)) {
+            f.start(); f.common(f.redToken(), 43);
+            f.roll(1, 2); f.select(f.redToken());
+            assertTrue(f.hasQuestion());
+            f.assertPosition(f.redToken(), 44);
+
+            f.click("B"); // +1, onto the second question at 45
+            f.acknowledge();
+            assertTrue(f.hasQuestion(), "The follow-up question must be shown before changing turn");
+            f.assertPosition(f.redToken(), 45);
+            f.assertRedTurn();
+            assertEquals(Difficulty.EASY,
+                f.landings.getPendingEvent().orElseThrow().getQuestion().getDifficulty());
+
+            f.click("B"); // second +1, to ordinary square 46
+            f.acknowledge();
+            assertFalse(f.hasQuestion());
+            f.assertPosition(f.redToken(), 46);
+            f.assertBlueTurn();
+            f.assertHealthy();
+        }
+    }
+
+    /** FR-28: a backward surprise can land on a question and open the question UI. */
+    @Test
+    void backwardSurpriseCanOpenQuestionBeforeTurnHandover() {
+        Board board = eventBoard(Difficulty.MEDIUM, Difficulty.EASY);
+        board = swap(board, pos(Difficulty.MEDIUM, 44), pos(Difficulty.MEDIUM, 46));
+        try (Fixture f = new Fixture(Difficulty.MEDIUM, board)) {
+            f.start(); f.common(f.redToken(), 48);
+            f.surprise(30); // move back three from 49 to question at 46
+            f.roll(1, 2); f.select(f.redToken());
+            f.acknowledge();
+            assertTrue(f.hasQuestion(), "A question reached by a surprise must not be skipped");
+            f.assertPosition(f.redToken(), 46);
+            f.assertRedTurn();
+
+            f.click("B");
+            f.acknowledge();
+            f.assertPosition(f.redToken(), 47);
+            f.assertBlueTurn();
+            f.assertHealthy();
+        }
+    }
+
+    /**
+     * FR-27: check both sides of every weighted random interval, using actual
+     * landing processing. Inputs are indices of a nextInt(100) draw, not percentages.
+     * The six intervals are [0..9], [10..19], [20..29], [30..59], [60..89], [90..99].
+     */
+    @ParameterizedTest
+    @CsvSource({
+        "0,FINISH", "9,FINISH",
+        "10,OPPONENT", "19,OPPONENT",
+        "20,CASTLE", "29,CASTLE",
+        "30,BACK", "59,BACK",
+        "60,SKIP", "89,SKIP",
+        "90,SPECIAL", "99,SPECIAL"
+    })
+    void surpriseLotteryBoundarySelectsCorrectSystemEffect(int draw, String expected) {
+        try (Fixture f = new Fixture(Difficulty.MEDIUM,
+                eventBoard(Difficulty.MEDIUM, Difficulty.EASY))) {
+            f.start(3);
+            f.common(f.redToken(), 48);
+            if ("OPPONENT".equals(expected)) {
+                f.common(f.blueToken(), 60); // a legal opponent for this branch
+            }
+            f.surprise(draw);
+            f.roll(1, 2); f.select(f.redToken());
+            f.acknowledge();
+
+            switch (expected) {
+                case "FINISH" -> {
+                    assertTrue(f.redToken().isFinished());
+                    assertNull(f.redToken().getPosition());
+                    f.assertBlueTurn();
+                }
+                case "OPPONENT" -> {
+                    assertEquals(PendingEventType.OPPONENT_SELECTION,
+                        f.landings.getPendingEvent().orElseThrow().getEventType());
+                    f.assertRedTurn();
+                    f.assertPosition(f.redToken(), 49);
+                }
+                case "CASTLE" -> {
+                    assertTrue(f.redToken().isInCastle());
+                    assertNull(f.redToken().getPosition());
+                    f.assertBlueTurn();
+                }
+                case "BACK" -> {
+                    f.assertPosition(f.redToken(), 46);
+                    f.assertBlueTurn();
+                }
+                case "SKIP" -> {
+                    f.assertPosition(f.redToken(), 49);
+                    f.assertBlueTurn();
+                    // All other tokens are in castle; RED's next turn is skipped.
+                    f.roll(1, 2);
+                    assertEquals(PlayerColor.GREEN, f.game().getCurrentPlayer().getColor());
+                    f.roll(1, 2);
+                    f.assertBlueTurn();
+                }
+                case "SPECIAL" -> {
+                    assertTrue(f.game().getTurnManager().isSpecialTurnActive());
+                    f.assertPosition(f.redToken(), 49);
+                    f.assertRedTurn();
+                }
+                default -> fail("Unexpected test scenario: " + expected);
+            }
+            f.assertHealthy();
+        }
+    }
+
+    /** FR-29, FR-49: invalid rows must block the actual setup UI, not just throw in a unit test. */
+    @ParameterizedTest
+    @CsvSource({
+        "MEDIUM,DUPLICATE_ID", "MEDIUM,INVALID_ANSWER", "MEDIUM,BLANK_OPTION",
+        "MEDIUM,UNKNOWN_DIFFICULTY", "MEDIUM,BLANK_QUESTION",
+        "HARD,DUPLICATE_ID", "HARD,INVALID_ANSWER", "HARD,BLANK_OPTION",
+        "HARD,UNKNOWN_DIFFICULTY", "HARD,BLANK_QUESTION"
+    })
+    void malformedRepositoryRowBlocksSetupUntilFixed(Difficulty level, String kind) throws Exception {
+        try (Fixture f = new Fixture(level)) {
+            List<String> lines = new ArrayList<>(Files.readAllLines(f.bank, StandardCharsets.UTF_8));
+            if ("DUPLICATE_ID".equals(kind)) {
+                lines.set(1, lines.get(0));
+            } else {
+                String[] fields = lines.get(0).split("\\t", -1);
+                assertEquals(8, fields.length, "The baseline TSV fixture itself must be valid");
+                switch (kind) {
+                    case "INVALID_ANSWER" -> fields[2] = "4"; // legal indices are 0..3
+                    case "BLANK_OPTION" -> fields[7] = "";
+                    case "UNKNOWN_DIFFICULTY" -> fields[1] = "NOT_A_LEVEL";
+                    case "BLANK_QUESTION" -> fields[3] = "";
+                    default -> fail("Unknown TSV corruption: " + kind);
+                }
+                lines.set(0, String.join("\t", Arrays.asList(fields)));
+            }
+            Files.write(f.bank, lines, StandardCharsets.UTF_8);
+
+            AtomicInteger visits = new AtomicInteger();
+            GameSetupView setup = setup(f, 2, visits);
+            startButton(setup);
+            assertNull(f.game(), "FR-49 prohibits starting with an invalid required question bank");
+            assertEquals(0, visits.get());
+            assertTrue(hasVisibleError(setup), "An actionable error should be visible on setup");
+
+            // Recovery: repair ONLY the disposable test bank and retry the same setup.
+            f.writeBank(30, EnumSet.allOf(Difficulty.class));
+            startButton(setup);
+            assertNotNull(f.game());
+            assertEquals(1, visits.get());
+            f.assertHealthy();
+        }
+    }
+}
