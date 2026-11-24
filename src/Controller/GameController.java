@@ -69,6 +69,7 @@ public final class GameController {
     private boolean eventChainActive;
     private LandingResolution lastProducedResolution;
     private LandingResolution lastPublishedResolution;
+    private LandingResolution lastNotifiedResolution;
     private LandingResolution lastAcknowledgedResolution;
 
     // The selection callback is bound to the game, roll and event that enabled it.
@@ -103,7 +104,12 @@ public final class GameController {
         }
         // Failure propagates to QuestionController, which presents a safe,
         // display-only retry. No movement or chain continuation is repeated.
-        publishStateChange();
+        if (lastNotifiedResolution != resolution) {
+            if (stateChangedAction != null) {
+                stateChangedAction.run();
+            }
+            lastNotifiedResolution = resolution;
+        }
         refreshGameView();
         lastPublishedResolution = resolution;
     }
@@ -120,8 +126,9 @@ public final class GameController {
         if (resolution.getStatus() == LandingStatus.NO_EVENT
                 || resolution.getStatus() == LandingStatus.CHAIN_COMPLETED) {
             finishMovementEvents();
+        } else {
+            refreshGameView();
         }
-        refreshGameView();
     }
 
     /** Called by QuestionController for an already registered special move. */
@@ -150,12 +157,13 @@ public final class GameController {
         activePendingEvent = null;
         lastProducedResolution = null;
         lastPublishedResolution = null;
+        lastNotifiedResolution = null;
         lastAcknowledgedResolution = null;
         boundSelectionGame = null;
         boundSelectionRoll = null;
         boundSelectionEvent = null;
         bindNormalRollAction();
-        refreshGameView();
+        publishStateChange();
     }
 
     private boolean isCurrentResolution(LandingResolution resolution) {
@@ -307,6 +315,7 @@ public final class GameController {
                     || activePendingEvent != expectedEvent) {
                 return;
             }
+            expectedView.getBoardView().setSelectedToken(null);
             handleTokenSelection(tokenId);
         });
     }
@@ -351,6 +360,7 @@ public final class GameController {
         eventChainActive = false;
         lastProducedResolution = null;
         lastPublishedResolution = null;
+        lastNotifiedResolution = null;
         lastAcknowledgedResolution = null;
         processingAction = false;
         activePendingEvent = null;
@@ -414,6 +424,7 @@ public final class GameController {
                 eventChainActive = true;
                 lastProducedResolution = null;
                 lastPublishedResolution = null;
+                lastNotifiedResolution = null;
                 lastAcknowledgedResolution = null;
                 activePendingEvent = null;
                 LandingResolution pending =
@@ -548,6 +559,7 @@ public final class GameController {
                 activePendingEvent = null;
                 lastProducedResolution = null;
                 lastPublishedResolution = null;
+                lastNotifiedResolution = null;
                 lastAcknowledgedResolution = null;
                 // The model transition must reach the resolver before any
                 // display operation. QuestionController publishes the resulting
@@ -681,9 +693,17 @@ public final class GameController {
         TurnOutcome outcome = manager.completeSpecialEvents(game);
         eventChainActive = false;
         activePendingEvent = null;
-        showOutcome(outcome);
-        publishStateChange();
-        refreshGameView();
+        // The turn is already complete; display errors must not repeat it.
+        try {
+            showOutcome(outcome);
+        } catch (RuntimeException displayFailure) {
+            reportDisplayFailure(displayFailure);
+        }
+        try {
+            publishStateChange();
+        } catch (RuntimeException displayFailure) {
+            reportDisplayFailure(displayFailure);
+        }
     }
 
     /** Existing Iteration 1 rendering and state enablement. */

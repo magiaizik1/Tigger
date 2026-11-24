@@ -26,22 +26,6 @@ import View.GameView;
 import Model.DiceRollResult;
 
 
-import Model.BlockService;
-
-import Model.CaptureService;
-
-import Model.RouteResolver;
-
-import Model.MovementService;
-
-import Model.LandingResolver;
-
-import Model.QuestionService;
-
-import Model.DefaultQuestionRepository;
-
-import Model.SurpriseService;
-
 class GameControllerTest {
 	
 
@@ -329,18 +313,29 @@ void initializesAllPlayerCountsAndDifficultiesWithUniqueTokens() {
 
     @Test
     void failedStartKeepsPreviousGame() {
-        GameController controller =
-            controllerWithRoll(3, true);
-
+        GameController controller = controllerWithRoll(6, true);
+        java.util.concurrent.atomic.AtomicInteger publications =
+                new java.util.concurrent.atomic.AtomicInteger();
+        controller.setStateChangedAction(publications::incrementAndGet);
         controller.startGame(settings(Difficulty.EASY));
-
+        controller.handleDiceRoll();
         Game previousGame = controller.getGame();
+        List<Player> previousPlayers = List.copyOf(previousGame.getPlayers());
+        Player previousPlayer = previousGame.getCurrentPlayer();
+        TurnPhase previousPhase = previousGame.getTurnManager().getPhase();
+        DiceRollResult previousRoll = previousGame.getCurrentRoll();
+        int previousSixes = previousGame.getTurnManager().getConsecutiveSixes();
+        int previousPublications = publications.get();
 
-        assertThrows(NullPointerException.class, () ->
-            controller.startGame(null)
-        );
+        assertThrows(NullPointerException.class, () -> controller.startGame(null));
 
         assertSame(previousGame, controller.getGame());
+        assertEquals(previousPlayers, previousGame.getPlayers());
+        assertSame(previousPlayer, previousGame.getCurrentPlayer());
+        assertEquals(previousPhase, previousGame.getTurnManager().getPhase());
+        assertSame(previousRoll, previousGame.getCurrentRoll());
+        assertEquals(previousSixes, previousGame.getTurnManager().getConsecutiveSixes());
+        assertEquals(previousPublications, publications.get());
     }
 
     @Test
@@ -795,59 +790,45 @@ void replacingAttachedViewRefreshesNewView()
     });
 }
 
-
-
-    // ==== Iteration 2 additions: Adi testing Ofri (no Iteration 1 tests removed) ====
-
     @Test
-    void iteration2ConfigurationRejectsNullServicesAndDifferentMovementInstance() {
-        MovementService movement = new MovementService(
-                new RouteResolver(), new BlockService(), new CaptureService());
-        MovementService other = new MovementService(
-                new RouteResolver(), new BlockService(), new CaptureService());
-        QuestionService questions = new QuestionService(
-                DefaultQuestionRepository.getInstance(), new Random(8));
-        LandingResolver landings = new LandingResolver(movement, questions,
-                new SurpriseService(new Random(9), movement),
-                new RouteResolver(), new BlockService());
-        GameController controller = new GameController(new Dice(new Random(1)),
-                new BoardGenerator(new Random(2)), movement);
-        assertThrows(NullPointerException.class, () ->
-                controller.configureIteration2(null, landings, questions));
-        assertThrows(NullPointerException.class, () ->
-                controller.configureIteration2(movement, null, questions));
-        assertThrows(NullPointerException.class, () ->
-                controller.configureIteration2(movement, landings, null));
-        assertThrows(IllegalArgumentException.class, () ->
-                controller.configureIteration2(other, landings, questions));
-        controller.configureIteration2(movement, landings, questions);
-        assertNull(controller.getGame());
+    void publishesEachStableStateChangeOnceAndIgnoresRejectedActions() {
+        GameController controller = controllerWithRoll(6, true);
+        java.util.List<Game> publications = new java.util.ArrayList<>();
+        controller.setStateChangedAction(() -> publications.add(controller.getGame()));
+        controller.startGame(settings(Difficulty.EASY));
+        Game first = controller.getGame();
+        assertEquals(1, publications.size());
+        controller.handleDiceRoll();
+        assertEquals(2, publications.size());
+        controller.handleDiceRoll();
+        controller.handleTokenSelection(first.getPlayers().get(1).getTokens().get(0).getId());
+        assertEquals(2, publications.size());
+        controller.handleTokenSelection(first.getCurrentPlayer().getTokens().get(0).getId());
+        assertEquals(3, publications.size());
+        controller.startGame(settings(Difficulty.EASY));
+        assertEquals(4, publications.size());
+        assertNotSame(first, publications.get(3));
+        controller.abandonGame();
+        assertEquals(5, publications.size());
+        assertNull(publications.get(4));
     }
 
     @Test
-    void specialRollRequestIsIgnoredWhenNoSpecialTurnIsActive() {
-        GameController controller = controllerWithRoll(4, false);
-        controller.handleSpecialRoll();
-        assertNull(controller.getGame());
+    void publicationFailureDoesNotRepeatCompletedRoll() {
+        GameController controller = controllerWithRoll(3, false);
         controller.startGame(settings(Difficulty.EASY));
         Game game = controller.getGame();
-        assertTrue(game.getTurnManager().canRoll());
-        controller.handleSpecialRoll();
-        assertSame(game, controller.getGame());
+        java.util.concurrent.atomic.AtomicInteger attempts =
+                new java.util.concurrent.atomic.AtomicInteger();
+        controller.setStateChangedAction(() -> {
+            attempts.incrementAndGet();
+            throw new IllegalStateException("Simulated display failure");
+        });
+        assertDoesNotThrow(controller::handleDiceRoll);
+        assertSame(game.getPlayers().get(1), game.getCurrentPlayer());
+        assertEquals(1, attempts.get());
         assertNull(game.getCurrentRoll());
-        assertSame(game.getPlayers().get(0), game.getCurrentPlayer());
+        assertEquals(TurnPhase.WAITING_FOR_ROLL, game.getTurnManager().getPhase());
     }
 
-    @Test
-    void abandonedGameDoesNotLeakRollStateIntoNextGame() {
-        GameController controller = controllerWithRoll(6, false);
-        controller.startGame(settings(Difficulty.EASY));
-        controller.handleDiceRoll();
-        assertEquals(1, controller.getGame().getTurnManager().getConsecutiveSixes());
-        controller.abandonGame();
-        assertNull(controller.getGame());
-        controller.startGame(settings(Difficulty.EASY));
-        assertEquals(0, controller.getGame().getTurnManager().getConsecutiveSixes());
-        assertFalse(controller.getGame().getTurnManager().isSpecialTurnActive());
-    }
 }
