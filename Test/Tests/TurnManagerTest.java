@@ -3,6 +3,14 @@ package Tests;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import Model.Move;
+import Model.MoveKind;
+import Model.MovePath;
+import Model.MoveResult;
+import Model.RollKind;
+import Model.TokenState;
+
+
 import java.util.List;
 import java.util.Random;
 
@@ -803,5 +811,317 @@ void resetRestoresTurnState() {
             }
             assertSame(players.get(0), manager.getCurrentPlayer());
         }
+    }
+
+    // ==== Iteration 2 additions: Adi testing Ofri ====
+
+    private DiceRollResult special(int value) {
+        return new DiceRollResult(Difficulty.EASY, value, 2, RollKind.SPECIAL);
+    }
+
+    // Simulates a completed, already-validated move to isolate TurnManager.
+    private void registerCompletedMove(Game game) {
+        TurnManager manager = game.getTurnManager();
+        Token token = game.getCurrentPlayer().getTokens().get(0);
+        BoardPosition destination = new BoardPosition("COMMON_52", 40);
+
+        token.enterCommonPath(destination);
+
+        Move move = new Move(token,
+                new MovePath(List.of(destination), destination,
+                        TokenState.COMMON_PATH), MoveKind.NORMAL);
+
+        manager.registerCompletedMovement(game,
+                new MoveResult(move, List.of(), TokenState.COMMON_PATH, destination));
+    }
+
+    @Test
+    void specialRollTypeIsRejectedBeforeSpecialTurnStarts() {
+        Game game = game(false);
+        TurnManager manager = game.getTurnManager();
+
+        assertThrows(IllegalStateException.class, () ->
+                manager.registerRoll(game, special(6)));
+        assertEquals(0, manager.getConsecutiveSixes());
+        assertNull(game.getCurrentRoll());
+        assertTrue(manager.canRoll());
+        assertFalse(manager.isSpecialTurnActive());
+    }
+
+    @Test
+    void specialEventActionsRejectWrongPhases() {
+        Game game = game(true);
+        TurnManager manager = game.getTurnManager();
+
+        assertThrows(IllegalStateException.class, manager::beginSpecialEvent);
+        assertThrows(IllegalStateException.class, manager::scheduleSpecialTurn);
+        assertThrows(IllegalStateException.class, manager::beginSpecialTurn);
+        assertThrows(IllegalStateException.class, () -> manager.completeSpecialEvents(game));
+        assertThrows(IllegalStateException.class, () -> manager.completeSpecialTurn(game));
+        assertTrue(manager.canRoll());
+        assertFalse(manager.isSpecialTurnPending());
+    }
+
+    @Test
+    void specialTurnWithLegalMoveWaitsForMovementResolution() {
+        Game legalGame = game(true);
+        TurnManager m = legalGame.getTurnManager();
+
+        assertEquals(TurnOutcome.WAIT_FOR_SELECTION, m.registerRoll(legalGame, roll(6)));
+
+        registerCompletedMove(legalGame);
+        m.beginSpecialEvent();
+        m.scheduleSpecialTurn();
+
+        assertEquals(TurnOutcome.EXTRA_ROLL, m.completeSpecialEvents(legalGame));
+        assertTrue(m.isSpecialTurnActive());
+        assertThrows(IllegalStateException.class, () -> m.registerRoll(legalGame, roll(2)));
+        assertEquals(TurnPhase.WAITING_FOR_ROLL, m.getPhase());
+
+        // The existing token is on the board, so a legal selection is available.
+        assertEquals(TurnOutcome.WAIT_FOR_SELECTION,
+                m.registerRoll(legalGame, special(2)));
+        assertEquals(1, m.getConsecutiveSixes());
+        assertThrows(IllegalStateException.class, () -> m.completeMockMove(legalGame));
+        assertThrows(IllegalStateException.class, () -> m.completeSpecialTurn(legalGame));
+
+        registerCompletedMove(legalGame);
+        m.beginSpecialEvent();
+
+        assertThrows(IllegalStateException.class, () -> m.completeSpecialEvents(legalGame));
+
+        m.completeSpecialTurn(legalGame);
+        assertFalse(m.isSpecialTurnActive());
+
+        // The normal six earned before the special roll still permits another roll.
+        assertEquals(TurnOutcome.EXTRA_ROLL, m.completeSpecialEvents(legalGame));
+        assertSame(legalGame.getPlayers().get(0), m.getCurrentPlayer());
+        assertTrue(m.canRoll());
+    }
+
+    @Test
+    void specialRollWithoutLegalMoveKeepsResultUntilEventIsClosed() {
+        Player first = new Player("First", PlayerColor.RED, 0);
+        Player second = new Player("Second", PlayerColor.BLUE, 4);
+
+        Game game = new Game(List.of(first, second),
+                TestBoards.create(Difficulty.EASY), Difficulty.EASY,
+                (current, diceRoll) -> !diceRoll.isSpecialRoll());
+
+        TurnManager manager = game.getTurnManager();
+
+        assertEquals(TurnOutcome.WAIT_FOR_SELECTION,
+                manager.registerRoll(game, roll(6)));
+
+        registerCompletedMove(game);
+        manager.scheduleSpecialTurn();
+
+        assertEquals(TurnOutcome.EXTRA_ROLL,
+                manager.completeSpecialEvents(game));
+        assertEquals(TurnOutcome.WAIT_FOR_EVENT,
+                manager.registerRoll(game, special(4)));
+        assertEquals(TurnPhase.WAITING_FOR_EVENT, manager.getPhase());
+        assertTrue(manager.isSpecialTurnActive());
+        assertNotNull(game.getCurrentRoll());
+        assertTrue(game.getCurrentRoll().isSpecialRoll());
+        assertFalse(manager.canRoll());
+
+        assertThrows(IllegalStateException.class, () ->
+                manager.completeSpecialEvents(game));
+
+        manager.completeSpecialTurn(game);
+
+        assertNull(game.getCurrentRoll());
+        assertEquals(TurnOutcome.EXTRA_ROLL,
+                manager.completeSpecialEvents(game));
+        assertEquals(1, manager.getConsecutiveSixes());
+        assertSame(first, manager.getCurrentPlayer());
+        assertTrue(manager.canRoll());
+    }
+
+    @Test
+    void queuedSpecialTurnsAreConsumedOneAtATimeBeforeNormalExtraRoll() {
+        Game game = game(true);
+        TurnManager manager = game.getTurnManager();
+        Player first = game.getCurrentPlayer();
+
+        assertEquals(TurnOutcome.WAIT_FOR_SELECTION, manager.registerRoll(game, roll(6)));
+
+        registerCompletedMove(game);
+        manager.scheduleSpecialTurn();
+        manager.scheduleSpecialTurn();
+
+        assertTrue(manager.isSpecialTurnPending());
+        assertEquals(TurnOutcome.EXTRA_ROLL, manager.completeSpecialEvents(game));
+        assertTrue(manager.isSpecialTurnActive());
+        assertTrue(manager.isSpecialTurnPending());
+
+        for (int i = 0; i < 2; i++) {
+            assertEquals(TurnOutcome.WAIT_FOR_SELECTION,
+                    manager.registerRoll(game, special(2)));
+            assertEquals(1, manager.getConsecutiveSixes());
+
+            registerCompletedMove(game);
+            manager.completeSpecialTurn(game);
+
+            assertEquals(TurnOutcome.EXTRA_ROLL,
+                    manager.completeSpecialEvents(game));
+            assertSame(first, manager.getCurrentPlayer());
+            assertEquals(i == 0, manager.isSpecialTurnActive());
+        }
+
+        assertFalse(manager.isSpecialTurnPending());
+        assertTrue(manager.canRoll());
+        assertEquals(1, manager.getConsecutiveSixes());
+    }
+
+    @Test
+    void aSpecialSixDoesNotIncrementNormalSixCount() {
+        Game game = game(true);
+        TurnManager manager = game.getTurnManager();
+
+        assertEquals(TurnOutcome.WAIT_FOR_SELECTION,
+                manager.registerRoll(game, roll(6)));
+
+        registerCompletedMove(game);
+        manager.scheduleSpecialTurn();
+
+        assertEquals(TurnOutcome.EXTRA_ROLL, manager.completeSpecialEvents(game));
+        assertEquals(TurnOutcome.WAIT_FOR_SELECTION,
+                manager.registerRoll(game, special(6)));
+        assertEquals(1, manager.getConsecutiveSixes());
+        assertTrue(manager.isSpecialTurnActive());
+        assertFalse(manager.canRoll());
+    }
+
+    @Test
+    void skipTargetMustBelongToTurnManagerAndBeNonNull() {
+        Game game = game(false);
+        TurnManager manager = game.getTurnManager();
+        Player outsider = new Player("Outsider", PlayerColor.GREEN, 8);
+
+        assertThrows(NullPointerException.class, () -> manager.scheduleSkipNextTurn(null));
+        assertThrows(IllegalArgumentException.class, () ->
+                manager.scheduleSkipNextTurn(outsider));
+        assertSame(game.getPlayers().get(0), manager.getCurrentPlayer());
+    }
+
+    @Test
+    void skippingNextPlayerConsumesOnlyOnePendingSkipEachPass() {
+        Game game = game(false);
+        TurnManager manager = game.getTurnManager();
+        Player second = game.getPlayers().get(1);
+
+        manager.scheduleSkipNextTurn(second);
+        manager.scheduleSkipNextTurn(second);
+        manager.advanceToNextPlayer();
+
+        assertSame(game.getPlayers().get(0), manager.getCurrentPlayer());
+        assertTrue(second.consumeSkippedTurn());
+        assertFalse(second.consumeSkippedTurn());
+    }
+
+    @Test
+    void allPlayersOwingSkipsEventuallyGetsAnEligibleTurn() {
+        Game game = game(false);
+        TurnManager manager = game.getTurnManager();
+        Player first = game.getPlayers().get(0);
+        Player second = game.getPlayers().get(1);
+
+        manager.scheduleSkipNextTurn(first);
+        manager.scheduleSkipNextTurn(second);
+        manager.advanceToNextPlayer();
+
+        assertSame(second, manager.getCurrentPlayer());
+        assertFalse(first.consumeSkippedTurn());
+        assertFalse(second.consumeSkippedTurn());
+        assertTrue(manager.canRoll());
+    }
+
+    @Test
+    void schedulingSkipForCurrentPlayerCancelsPendingNormalExtraRoll() {
+        Game game = game(true);
+        TurnManager manager = game.getTurnManager();
+        Player first = game.getCurrentPlayer();
+
+        assertEquals(TurnOutcome.WAIT_FOR_SELECTION,
+                manager.registerRoll(game, roll(6)));
+        assertTrue(manager.hasExtraRoll());
+
+        manager.scheduleSkipNextTurn(first);
+        assertFalse(manager.hasExtraRoll());
+
+        registerCompletedMove(game);
+
+        assertEquals(TurnOutcome.NEXT_PLAYER,
+                manager.completeSpecialEvents(game));
+        assertSame(game.getPlayers().get(1), manager.getCurrentPlayer());
+
+        manager.advanceToNextPlayer();
+
+        assertSame(game.getPlayers().get(1), manager.getCurrentPlayer());
+        assertFalse(first.consumeSkippedTurn());
+    }
+
+    @Test
+    void resettingTurnStateClearsSpecialQueueButPreservesPlayerSkips() {
+        Game game = game(true);
+        TurnManager manager = game.getTurnManager();
+
+        assertEquals(TurnOutcome.WAIT_FOR_SELECTION,
+                manager.registerRoll(game, roll(6)));
+
+        registerCompletedMove(game);
+        manager.scheduleSpecialTurn();
+        manager.scheduleSkipNextTurn(game.getPlayers().get(1));
+
+        assertTrue(manager.isSpecialTurnPending());
+
+        manager.resetTurnState();
+
+        assertFalse(manager.isSpecialTurnPending());
+        assertFalse(manager.isSpecialTurnActive());
+        assertEquals(0, manager.getConsecutiveSixes());
+        assertTrue(manager.canRoll());
+        assertTrue(game.getPlayers().get(1).consumeSkippedTurn());
+    }
+
+    @Test
+    void completedMovementRejectsForeignTokenAndWrongPhaseWithoutMutation() {
+        Game game = game(true);
+        TurnManager manager = game.getTurnManager();
+        Token own = game.getPlayers().get(0).getTokens().get(0);
+        Token other = game.getPlayers().get(1).getTokens().get(0);
+
+        BoardPosition pos = new BoardPosition("COMMON_52", 40);
+        MovePath path = new MovePath(List.of(pos), pos, TokenState.COMMON_PATH);
+        MoveResult wrong = new MoveResult(new Move(other, path, MoveKind.NORMAL),
+                List.of(), TokenState.COMMON_PATH, pos);
+
+        assertThrows(IllegalStateException.class, () ->
+                manager.registerCompletedMovement(game, wrong));
+
+        assertEquals(TurnOutcome.WAIT_FOR_SELECTION, manager.registerRoll(game, roll(6)));
+
+        assertThrows(IllegalArgumentException.class, () ->
+                manager.registerCompletedMovement(game, wrong));
+
+        assertEquals(TurnPhase.WAITING_FOR_SELECTION, manager.getPhase());
+        assertNotNull(game.getCurrentRoll());
+        assertTrue(manager.canSelectToken(game, own));
+    }
+
+    @Test
+    void nullEventInputsAreRejectedBeforeMutatingState() {
+        Game game = game(true);
+        TurnManager manager = game.getTurnManager();
+
+        assertThrows(NullPointerException.class, () ->
+                manager.registerCompletedMovement(null, null));
+        assertThrows(NullPointerException.class, () ->
+                manager.registerCompletedMovement(game, null));
+        assertThrows(NullPointerException.class, () -> manager.completeSpecialEvents(null));
+        assertThrows(NullPointerException.class, () -> manager.completeSpecialTurn(null));
+        assertTrue(manager.canRoll());
     }
 }

@@ -20,6 +20,14 @@ import Model.PlayerColor;
 import Model.PlayerConfig;
 import Model.Token;
 import Model.TurnPhase;
+import Model.MovementService;
+import Model.RouteResolver;
+import Model.BlockService;
+import Model.CaptureService;
+import Model.QuestionService;
+import Model.DefaultQuestionRepository;
+import Model.LandingResolver;
+import Model.SurpriseService;
 
 import javax.swing.SwingUtilities;
 import View.GameView;
@@ -830,5 +838,44 @@ void replacingAttachedViewRefreshesNewView()
         assertNull(game.getCurrentRoll());
         assertEquals(TurnPhase.WAITING_FOR_ROLL, game.getTurnManager().getPhase());
     }
-
+    
+    @Test
+    void specialRollRequestIsIgnoredWhenNoSpecialTurnIsActive() {
+        GameController controller = controllerWithRoll(4, false);
+        controller.handleSpecialRoll();
+        assertNull(controller.getGame());
+        controller.startGame(settings(Difficulty.EASY));
+        Game game = controller.getGame();
+        assertTrue(game.getTurnManager().canRoll());
+        controller.handleSpecialRoll();
+        assertSame(game, controller.getGame());
+        assertNull(game.getCurrentRoll());
+        assertSame(game.getPlayers().get(0), game.getCurrentPlayer());
+    }
+    
+    @Test
+    void iteration2ConfigurationRejectsNullServicesAndDifferentMovementInstance() {
+        MovementService movement = new MovementService(
+                new RouteResolver(), new BlockService(), new CaptureService());
+        MovementService other = new MovementService(
+                new RouteResolver(), new BlockService(), new CaptureService());
+        QuestionService questions = new QuestionService(
+                DefaultQuestionRepository.getInstance(), new Random(8));
+        LandingResolver landings = new LandingResolver(movement, questions,
+                new SurpriseService(new Random(9), movement),
+                new RouteResolver(), new BlockService());
+        GameController controller = new GameController(new Dice(new Random(1)),
+                new BoardGenerator(new Random(2)), movement);
+        assertThrows(NullPointerException.class, () ->
+                controller.configureIteration2(null, landings, questions));
+        assertThrows(NullPointerException.class, () ->
+                controller.configureIteration2(movement, null, questions));
+        assertThrows(NullPointerException.class, () ->
+                controller.configureIteration2(movement, landings, null));
+        assertThrows(IllegalArgumentException.class, () ->
+                controller.configureIteration2(other, landings, questions));
+        controller.configureIteration2(movement, landings, questions);
+        assertNull(controller.getGame());
+    }
 }
+
