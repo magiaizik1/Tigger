@@ -1,3 +1,4 @@
+
 package Model;
 
 import java.util.ArrayList;
@@ -119,6 +120,94 @@ public final class MovementService implements MoveAvailability {
         // legal alternative exists.
         return List.copyOf(
                 full.isEmpty() ? partial : full);
+    }
+
+    /**
+     * Explains why a token cannot be selected.
+     * This method does not modify the game or turn state.
+     */
+    public MoveValidation validateTokenSelection(
+            Game game, Token token) {
+
+        Objects.requireNonNull(game, "game is required");
+        Objects.requireNonNull(token, "token is required");
+
+        if (!belongsToGame(game, token)
+                || !game.getCurrentPlayer().ownsToken(token)) {
+
+            return MoveValidation.failure(
+                    MoveFailureReason.WRONG_PLAYER);
+        }
+
+        DiceRollResult roll = game.getCurrentRoll();
+
+        if (game.getTurnManager().getPhase()
+                    != TurnPhase.WAITING_FOR_SELECTION
+                || roll == null
+                || roll.isSpecialRoll()
+                    != game.getTurnManager().isSpecialTurnActive()) {
+
+            return MoveValidation.failure(
+                    MoveFailureReason.WRONG_PHASE);
+        }
+
+        if (token.isFinished()) {
+            return MoveValidation.failure(
+                    MoveFailureReason.TOKEN_FINISHED);
+        }
+
+        if (token.isInCastle() && !roll.canExitCastle()) {
+            return MoveValidation.failure(
+                    MoveFailureReason.SIX_REQUIRED);
+        }
+
+        MovePath path;
+
+        if (token.isInCastle()) {
+            path = routeResolver.resolveCastleExit(
+                    game.getBoard(), token);
+        } else {
+            int steps = token.isOnHomePath()
+                    ? roll.getHomePathSteps()
+                    : roll.getCommonPathSteps();
+
+            if (steps > routeResolver.stepsToFinish(
+                    game.getBoard(), token)) {
+
+                return MoveValidation.failure(
+                        MoveFailureReason.EXCEEDS_FINISH);
+            }
+
+            if (steps == 0) {
+                return MoveValidation.failure(
+                        MoveFailureReason.NO_LEGAL_MOVE);
+            }
+
+            path = routeResolver.resolveForward(
+                    game.getBoard(), token, steps);
+        }
+
+        // A partial move offered by getLegalMoves is legal
+        // even if the original full path contains a block.
+        boolean selectable = getLegalMoves(game, roll)
+                .stream()
+                .anyMatch(move -> move.getToken() == token);
+
+        if (selectable) {
+            return MoveValidation.success();
+        }
+
+        if (blockService.findFirstBlock(
+                game,
+                token.getOwner(),
+                path).isPresent()) {
+
+            return MoveValidation.failure(
+                    MoveFailureReason.BLOCKED);
+        }
+
+        return MoveValidation.failure(
+                MoveFailureReason.NO_LEGAL_MOVE);
     }
 
     public MoveValidation validateMove(
@@ -276,8 +365,22 @@ public final class MovementService implements MoveAvailability {
                     "Step magnitude is too large");
         }
 
-        // Preserve the existing exact-finish policy. The event-level policy
-        // for a forward-effect overshoot remains an open D1 decision.
+        // D1: a forced movement exceeding the finish
+        // completes without displacement or capture.
+        if (signedSteps > 0
+                && signedSteps > routeResolver.stepsToFinish(
+                        game.getBoard(), token)) {
+
+            MovePath unchangedPath = new MovePath(
+                    List.of(),
+                    token.getPosition(),
+                    token.getState());
+
+            return apply(
+                    game,
+                    new Move(token, unchangedPath, kind));
+        }
+
         MovePath path = signedSteps < 0
                 ? routeResolver.resolveBackward(
                         game.getBoard(),
