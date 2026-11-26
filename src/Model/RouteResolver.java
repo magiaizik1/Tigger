@@ -1,3 +1,4 @@
+
 package Model;
 
 import java.util.ArrayList;
@@ -220,11 +221,13 @@ public final class RouteResolver {
         }
 
         if (arrow.pathId().equals(BoardPath.COMMON_72)) {
-            // HARD: the inward neighbour is the same-color
-            // COMMON_64 arrow in the current board layout.
-            return ownArrow(
+            BoardPosition innerArrow = ownArrow(
                     board.getPath(BoardPath.COMMON_64),
                     color);
+
+            return new BoardPosition(
+                    BoardPath.COMMON_64,
+                    (innerArrow.squareIndex() + 1) % 64);
         }
 
         if (arrow.pathId().equals(BoardPath.COMMON_64)) {
@@ -232,15 +235,9 @@ public final class RouteResolver {
                     board.getPath(BoardPath.COMMON_52),
                     color);
 
-            // MEDIUM enters after the inner arrow and then
-            // circles COMMON_52.
-            // HARD's current layout aligns its arrows directly.
-            int index = board.getDifficulty() == Difficulty.MEDIUM
-                    ? (innerArrow.squareIndex() + 1) % 52
-                    : innerArrow.squareIndex();
-
             return new BoardPosition(
-                    BoardPath.COMMON_52, index);
+                    BoardPath.COMMON_52,
+                    (innerArrow.squareIndex() + 1) % 52);
         }
 
         throw new IllegalArgumentException(
