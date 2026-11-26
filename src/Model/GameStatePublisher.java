@@ -30,15 +30,23 @@ public final class GameStatePublisher {
     }
 
     public void publish(Game game) {
+        publishWithFailures(game);
+    }
+
+    /** Notifies every registered listener and reports failures for display-only recovery. */
+    public List<GameStateListener> publishWithFailures(Game game) {
         Objects.requireNonNull(game, "Game is required");
+        List<GameStateListener> failed = new ArrayList<>();
 
         for (GameStateListener listener : List.copyOf(listeners)) {
             try {
                 listener.onGameStateChanged(game);
             } catch (RuntimeException e) {
+                failed.add(listener);
                 LOGGER.log(Level.WARNING,
                         "Failed to notify listener: " + listener.getClass().getName(), e);
             }
         }
+        return List.copyOf(failed);
     }
 }
