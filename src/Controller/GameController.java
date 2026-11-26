@@ -20,6 +20,8 @@ import Model.LandingResolver;
 import Model.LandingStatus;
 import Model.Move;
 import Model.MoveAvailability;
+import Model.MoveFailureReason;
+import Model.MoveValidation;
 import Model.MoveResult;
 import Model.MovementService;
 import Model.PendingEvent;
@@ -519,17 +521,27 @@ public final class GameController {
                     || !isPendingInputAcknowledged())) {
                 return;
             }
-            if (!manager.canSelectToken(game, token)) {
-                showMessage("This token cannot be selected now.");
+            if (token == null) {
+                showMessage("Unknown token. Select a token from this game.");
                 return;
             }
 
             // Retained only for Iteration 1 compatibility tests.
             if (movementService == null) {
+                if (!manager.canSelectToken(game, token)) {
+                    showMessage("This token cannot be selected now.");
+                    return;
+                }
                 TurnOutcome outcome = manager.completeMockMove(game);
                 refreshGameView();
                 showOutcome(outcome);
                 publishStateChange();
+                return;
+            }
+
+            MoveValidation selection = movementService.validateTokenSelection(game, token);
+            if (!selection.isValid()) {
+                showMessage(tokenSelectionFailureMessage(selection.getFailureReason()));
                 return;
             }
 
@@ -572,6 +584,20 @@ public final class GameController {
         } finally {
             processingAction = false;
         }
+    }
+
+    /** Maps model validation results to user-facing messages without applying game rules. */
+    private static String tokenSelectionFailureMessage(MoveFailureReason reason) {
+        return switch (reason) {
+            case WRONG_PLAYER -> "Select a token belonging to the current player.";
+            case WRONG_PHASE -> "Token selection is not available now.";
+            case TOKEN_FINISHED -> "This token has already finished.";
+            case SIX_REQUIRED -> "A regular six is required to leave the castle.";
+            case BLOCKED -> "This move is blocked by an opponent's Double Block.";
+            case EXCEEDS_FINISH -> "An exact roll is required to reach the finish.";
+            case NO_LEGAL_MOVE -> "This dice result does not allow this token to move.";
+            case INVALID_PATH -> "The requested movement is invalid.";
+        };
     }
 
     /** Synchronous public entry points retained from the agreed contract.
