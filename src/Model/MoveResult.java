@@ -33,6 +33,13 @@ public final class MoveResult {
             throw new IllegalArgumentException("Castle and finished tokens cannot have a board position");
         }
 
+        if (move.getPath().getDestinationState() != resultingState
+                || !Objects.equals(move.getPath().getDestinationPosition(),
+                        resultingPosition)) {
+            throw new IllegalArgumentException(
+                    "Move result must match the move destination");
+        }
+
         this.resultingPosition = resultingPosition;
     }
 
