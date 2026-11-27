@@ -134,6 +134,23 @@ class MovePathTest {
                 path.getTraversedPositions());
     }
 
+    @Test
+    void rejectsCommonDestinationDifferentFromLastTraversedPosition() {
+        assertThrows(IllegalArgumentException.class,
+                () -> new MovePath(List.of(position(1)), position(2),
+                        TokenState.COMMON_PATH));
+    }
+
+    @Test
+    void rejectsHomeDestinationDifferentFromLastTraversedPosition() {
+        String home = BoardPath.homeId(PlayerColor.GREEN);
+        BoardPosition traversed = new BoardPosition(home, 1);
+        BoardPosition destination = new BoardPosition(home, 2);
+        assertThrows(IllegalArgumentException.class,
+                () -> new MovePath(List.of(traversed), destination,
+                        TokenState.HOME_PATH));
+    }
+
     private static BoardPosition position(int index) {
         return new BoardPosition(BoardPath.COMMON_52, index);
     }

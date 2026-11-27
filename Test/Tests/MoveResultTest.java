@@ -200,6 +200,21 @@ class MoveResultTest {
         assertEquals(position(3), opponent.getPosition());
     }
 
+    @Test
+    void rejectsResultStateDifferentFromMoveDestinationState() {
+        Move move = move(TokenState.COMMON_PATH);
+        assertThrows(IllegalArgumentException.class,
+                () -> new MoveResult(move, List.of(), TokenState.CASTLE, null));
+    }
+
+    @Test
+    void rejectsResultPositionDifferentFromMoveDestinationPosition() {
+        Move move = move(TokenState.COMMON_PATH);
+        assertThrows(IllegalArgumentException.class,
+                () -> new MoveResult(move, List.of(), TokenState.COMMON_PATH,
+                        position(4)));
+    }
+
     private static BoardPosition position(int index) {
         return new BoardPosition(BoardPath.COMMON_52, index);
     }
