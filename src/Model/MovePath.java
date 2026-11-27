@@ -40,6 +40,12 @@ public final class MovePath {
             throw new IllegalArgumentException("Castle and finished tokens cannot have a board position");
         }
 
+        if (requiresPosition && !traversedPositions.isEmpty()
+                && !destinationPosition.equals(traversedPositions.getLast())) {
+            throw new IllegalArgumentException(
+                    "Destination must match the last traversed position");
+        }
+
         this.traversedPositions = List.copyOf(traversedPositions);
         this.destinationPosition = destinationPosition;
         this.destinationState = destinationState;
