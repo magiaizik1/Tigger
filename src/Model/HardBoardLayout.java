@@ -43,29 +43,29 @@ public final class HardBoardLayout implements BoardLayout {
                         PlayerColor.BLUE),
 
                 Map.entry(
-                        new BoardPosition(BoardPath.COMMON_64, 8),
+                        new BoardPosition(BoardPath.COMMON_64, 9),
                         PlayerColor.GREEN),
                 Map.entry(
-                        new BoardPosition(BoardPath.COMMON_64, 24),
+                        new BoardPosition(BoardPath.COMMON_64, 25),
                         PlayerColor.YELLOW),
                 Map.entry(
-                        new BoardPosition(BoardPath.COMMON_64, 40),
+                        new BoardPosition(BoardPath.COMMON_64, 41),
                         PlayerColor.BLUE),
                 Map.entry(
-                        new BoardPosition(BoardPath.COMMON_64, 56),
+                        new BoardPosition(BoardPath.COMMON_64, 57),
                         PlayerColor.RED),
 
                 Map.entry(
-                        new BoardPosition(BoardPath.COMMON_72, 9),
+                        new BoardPosition(BoardPath.COMMON_72, 11),
                         PlayerColor.GREEN),
                 Map.entry(
-                        new BoardPosition(BoardPath.COMMON_72, 27),
+                        new BoardPosition(BoardPath.COMMON_72, 29),
                         PlayerColor.YELLOW),
                 Map.entry(
-                        new BoardPosition(BoardPath.COMMON_72, 45),
+                        new BoardPosition(BoardPath.COMMON_72, 47),
                         PlayerColor.BLUE),
                 Map.entry(
-                        new BoardPosition(BoardPath.COMMON_72, 63),
+                        new BoardPosition(BoardPath.COMMON_72, 65),
                         PlayerColor.RED));
     }
 

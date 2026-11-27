@@ -637,76 +637,78 @@ public class GameView extends JPanel implements GameStateListener {
      * Plays a short preview, then invokes the controller exactly once.
      * Preview values are decorative and are never written to the model.
      */
-    private void animateDiceRoll() {
-        if (diceAnimating || !rollAllowed
-                || rollAction == null || !isShowing()) {
-            return;
-        }
 
-        diceAnimating = true;
-        applyControlAvailability();
-
-        regularDieLabel.setText("Rolling...");
-        specialDieLabel.setText("Rolling...");
-
-        final int[] frame = {0};
-        final long generation = animationGeneration;
-        final Game game = observedGame;
-        final Board board = displayedBoard;
-        final Player player = displayedPlayer;
-        final Runnable callback = rollAction;
-        final TurnPhase phase = game == null ? null
-                : game.getTurnManager().getPhase();
-        final DiceRollResult roll = game == null ? null : game.getCurrentRoll();
-        final boolean special = game != null
-                && game.getTurnManager().isSpecialTurnActive();
-
-        diceAnimationTimer = new Timer(70, event -> {
-            if (generation != animationGeneration) {
-                ((Timer) event.getSource()).stop();
-                return;
-            }
-            if (observedGame != game || displayedBoard != board
-                    || displayedPlayer != player || rollAction != callback
-                    || !rollAllowed || !isShowing()
-                    || game != null && (game.getCurrentPlayer() != player
-                        || game.getTurnManager().getPhase() != phase
-                        || game.getCurrentRoll() != roll
-                        || game.getTurnManager().isSpecialTurnActive() != special)) {
-                cancelDiceAnimation();
-                return;
-            }
-            frame[0]++;
-
-            int offset = frame[0] % 2 == 0 ? 2 : -2;
-            int regularPreview = 1 + frame[0] % 6;
-            int specialRange =
-                    displayedDifficulty == Difficulty.MEDIUM ? 3 : 6;
-
-            regularDieLabel.setIcon(
-                    new DieIcon(regularPreview, offset));
-            specialDieLabel.setIcon(
-                    new DieIcon(1 + frame[0] % specialRange, -offset));
-
-            if (frame[0] >= 9) {
-                ((Timer) event.getSource()).stop();
-                animationGeneration++;
-                diceAnimationTimer = null;
-                diceAnimating = false;
-
-                updateDiceLabels();
-                applyControlAvailability();
-
-                callback.run();
-            }
-        });
-
-        diceAnimationTimer.start();
+private void animateDiceRoll() {
+    if (diceAnimating || !rollAllowed
+            || rollAction == null || !isShowing()) {
+        return;
     }
 
-    /**
-     * Cancels a pending preview without executing its roll callback.
-     */
+    diceAnimating = true;
+    applyControlAvailability();
+
+    regularDieLabel.setText("Rolling...");
+    specialDieLabel.setText("Rolling...");
+
+    final int[] frame = {0};
+    final long generation = animationGeneration;
+    final Game game = observedGame;
+    final Board board = displayedBoard;
+    final Player player = displayedPlayer;
+    final Runnable callback = rollAction;
+    final TurnPhase phase = game == null ? null
+            : game.getTurnManager().getPhase();
+    final DiceRollResult roll = game == null ? null : game.getCurrentRoll();
+    final boolean special = game != null
+            && game.getTurnManager().isSpecialTurnActive();
+
+    if (special) {
+        specialDieLabel.setVisible(true);
+    }
+
+    diceAnimationTimer = new Timer(70, event -> {
+        if (generation != animationGeneration) {
+            ((Timer) event.getSource()).stop();
+            return;
+        }
+        if (observedGame != game || displayedBoard != board
+                || displayedPlayer != player || rollAction != callback
+                || !rollAllowed || !isShowing()
+                || game != null && (game.getCurrentPlayer() != player
+                    || game.getTurnManager().getPhase() != phase
+                    || game.getCurrentRoll() != roll
+                    || game.getTurnManager().isSpecialTurnActive() != special)) {
+            cancelDiceAnimation();
+            return;
+        }
+        frame[0]++;
+
+        int offset = frame[0] % 2 == 0 ? 2 : -2;
+        int regularPreview = 1 + frame[0] % 6;
+        int specialRange = special ? 6
+                : displayedDifficulty == Difficulty.MEDIUM ? 3 : 6;
+
+        regularDieLabel.setIcon(
+                new DieIcon(regularPreview, offset));
+        specialDieLabel.setIcon(
+                new DieIcon(1 + frame[0] % specialRange, -offset));
+
+        if (frame[0] >= 9) {
+            ((Timer) event.getSource()).stop();
+            animationGeneration++;
+            diceAnimationTimer = null;
+            diceAnimating = false;
+
+            updateDiceLabels();
+            applyControlAvailability();
+
+            callback.run();
+        }
+    });
+
+    diceAnimationTimer.start();
+}
+
     private void cancelDiceAnimation() {
         animationGeneration++;
         if (diceAnimationTimer != null) {

@@ -9,7 +9,8 @@ import java.util.Objects;
 import java.util.Random;
 
 /**
- * Creates and validates the Ludo board for Iteration 1.
+ * Creates and validates the Ludo board using
+ * difficulty-specific layouts through the Factory Method pattern.
  */
 public class BoardGenerator {
 
