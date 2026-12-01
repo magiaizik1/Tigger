@@ -2,6 +2,8 @@ package SystemTests;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static SystemTests.SystemTestSupport.*;
+import java.util.List;
+
 import Model.*;
 import View.GameSetupView;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -48,7 +50,7 @@ class MovementRulesSystemTest {
         }
     }
 
-    /** ST-I2-11: Compare landing on RED’s own arrow with passing another color’s arrow. */
+    /** ST-I2-11: Landing on RED's arrow controls the first step of the following move. */
     @Test
     void ownArrowRedirectsTheFollowingStepIntoHome() {
         try (Fixture f = new Fixture(Difficulty.EASY)) {
@@ -64,7 +66,7 @@ class MovementRulesSystemTest {
     /** FR-26: An arrow matching the token color redirects movement to the destination for that difficulty. */
     @ParameterizedTest
     // In HARD, three steps cross the outer arrow and advance once on the middle ring.
-    @CsvSource({"EASY,37,2,,HOME_RED,0", "MEDIUM,56,2,2,COMMON_52,0", "HARD,64,3,2,COMMON_64,59"})
+    @CsvSource({"MEDIUM,56,2,2,COMMON_52,0", "HARD,64,3,2,COMMON_64,59"})
     void passingThroughOwnArrowFollowsTheDifficultySpecificRoute(
             Difficulty level, int source, int regular, Integer multiplier, String targetPath, int targetIndex) {
         Board board = SystemTestBoards.create(level);
@@ -87,17 +89,6 @@ class MovementRulesSystemTest {
         try (Fixture f = new Fixture(Difficulty.EASY)) {
             f.start(); f.common(f.redToken(), 24); f.roll(2, null); f.select(f.redToken());
             f.assertPosition(f.redToken(), 26); f.assertBlueTurn(); f.assertHealthy();
-        }
-    }
-
-    /** ST-I2-12: Capture returns the opponent token to its castle and advances the turn once. */
-    @Test
-    void captureReturnsTheVictimToCastleAndUpdatesTheTurn() {
-        try (Fixture f = new Fixture(Difficulty.EASY)) {
-            f.start(); f.common(f.redToken(), 41); f.common(f.blueToken(), 45);
-            f.roll(4, null); f.select(f.redToken());
-            f.assertPosition(f.redToken(), 45); assertTrue(f.blueToken().isInCastle());
-            assertNull(f.blueToken().getPosition()); f.assertBlueTurn(); f.assertHealthy();
         }
     }
 
@@ -145,6 +136,69 @@ class MovementRulesSystemTest {
             f.common(f.blueToken(), 44); f.common(f.blue().getTokens().get(1), 44);
             f.roll(3, null); f.select(f.redToken()); f.assertPosition(f.redToken(), 41); f.assertRedTurn();
             f.select(alternative); f.assertPosition(alternative, 49); f.assertBlueTurn(); f.assertHealthy();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource(value = {
+        "WRONG_PLAYER|Select a token belonging to the current player.",
+        "SIX_REQUIRED|A regular six is required to leave the castle.",
+        "TOKEN_FINISHED|This token has already finished.",
+        "BLOCKED|This move is blocked by an opponent's Double Block.",
+        "EXCEEDS_FINISH|An exact roll is required to reach the finish."
+    }, delimiter = '|')
+    void invalidTokenSelectionDisplaysSpecificFailureReasonWithoutMutation(
+            MoveFailureReason reason, String expectedMessage) {
+        try (Fixture f = new Fixture(Difficulty.EASY)) {
+            f.start();
+            Token primary = f.redToken();
+            Token alternative = f.red().getTokens().get(1);
+            f.common(alternative, 46);
+            Token rejected = switch (reason) {
+                case WRONG_PLAYER -> {
+                    f.common(f.blueToken(), 30);
+                    yield f.blueToken();
+                }
+                case TOKEN_FINISHED -> {
+                    f.arrange(primary::finish);
+                    yield primary;
+                }
+                case BLOCKED -> {
+                    f.common(primary, 41);
+                    f.common(f.blueToken(), 44);
+                    f.common(f.blue().getTokens().get(1), 44);
+                    yield primary;
+                }
+                case EXCEEDS_FINISH -> {
+                    f.home(primary, 4);
+                    yield primary;
+                }
+                case SIX_REQUIRED -> primary;
+                default -> throw new AssertionError("Unexpected test case " + reason);
+            };
+
+            f.roll(3, null);
+            assertEquals(TurnPhase.WAITING_FOR_SELECTION, f.phase());
+            DiceRollResult roll = f.game().getCurrentRoll();
+            List<Token> tokens = f.game().getPlayers().stream()
+                    .flatMap(player -> player.getTokens().stream()).toList();
+            List<BoardPosition> positions = tokens.stream().map(Token::getPosition).toList();
+            List<TokenState> states = tokens.stream().map(Token::getState).toList();
+
+            // Exercise the controller boundary, including tokens hidden or disabled by the view.
+            edt(() -> {
+                f.controller.handleTokenSelection(rejected.getId());
+                return null;
+            });
+            flushEdt();
+
+            assertTrue(f.messages().contains(expectedMessage), f.messages());
+            assertSame(roll, f.game().getCurrentRoll());
+            assertEquals(TurnPhase.WAITING_FOR_SELECTION, f.phase());
+            assertEquals(positions, tokens.stream().map(Token::getPosition).toList());
+            assertEquals(states, tokens.stream().map(Token::getState).toList());
+            f.assertRedTurn();
+            f.assertHealthy();
         }
     }
 

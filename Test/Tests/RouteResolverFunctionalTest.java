@@ -3,6 +3,9 @@ package Tests;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.List;
+import java.util.HashSet;
+import java.util.Random;
+import java.util.Set;
 
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -17,6 +20,30 @@ import Model.*;
 class RouteResolverFunctionalTest {
 
     private final RouteResolver resolver = new RouteResolver();
+
+    @Test
+    void everySharedHardSquareIsReachableByAtLeastOneColor() {
+        Board board = new BoardGenerator(new Random(1)).createBoard(Difficulty.HARD);
+        Set<BoardPosition> reachable = new HashSet<>();
+
+        for (PlayerColor color : PlayerColor.values()) {
+            Token token = token(color);
+            BoardPosition start = board.getStartPosition(color);
+            token.enterCommonPath(start);
+            reachable.add(start);
+            reachable.addAll(resolver.resolveForward(board, token,
+                    resolver.stepsToFinish(board, token)).getTraversedPositions());
+        }
+
+        List<BoardPosition> shared = board.getCommonPaths().stream()
+                .flatMap(path -> path.getSquares().stream())
+                .map(Square::getPosition)
+                .toList();
+        assertEquals(188, shared.size());
+        assertEquals(List.of(), shared.stream()
+                .filter(position -> !reachable.contains(position)).toList(),
+                "All generated shared squares must be reachable across the four routes");
+    }
 
     @Test
     void backwardRingTransitionsMatchEveryOwnersIndependentRoute() {

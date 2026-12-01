@@ -179,6 +179,9 @@ class SurpriseLandingIntegrationTest {
                 third.getPendingEvent().getEventType());
         LandingResolution fourth = f.resolver.submitOpponentTokenChoice(
                 f.game, third.getPendingEvent(), opponent);
+        assertEquals(1, fourth.getMoveResults().size());
+        assertEquals(MoveKind.SURPRISE_EFFECT,
+                fourth.getMoveResults().get(0).getMove().getMoveKind());
         assertEquals(TestBoards.pos(BoardPath.COMMON_64, 51), opponent.getPosition(),
                 "Regular die 5 must retreat ceil(5/2) = 3 steps");
         assertThrows(IllegalStateException.class,
@@ -239,6 +242,8 @@ class SurpriseLandingIntegrationTest {
         assertEquals(TestBoards.pos(BoardPath.COMMON_64, 4), f.source.getPosition());
         assertEquals(LandingStatus.CONTINUE_CHAIN, outcome.getStatus());
         assertEquals(1, outcome.getMoveResults().size());
+        assertEquals(MoveKind.SURPRISE_EFFECT,
+                outcome.getMoveResults().get(0).getMove().getMoveKind());
         outcome = f.resolver.continueChain(f.game, outcome);
         assertEquals(LandingStatus.CHAIN_COMPLETED, outcome.getStatus());
         assertFalse(f.resolver.hasPendingEvent());

@@ -66,6 +66,15 @@ class QuestionRepositoryTest {
     }
 
     @Test
+    void duplicateAnswerOptionsCauseStorageException() throws Exception {
+        Path file = write("1\tEASY\t0\tQuestion\tFirst\tFirst\tThird\tFourth");
+        StorageException failure = assertThrows(StorageException.class,
+                () -> new FileQuestionRepository(file).loadAll());
+
+        assertInstanceOf(IllegalArgumentException.class, failure.getCause());
+    }
+
+    @Test
     void rejectsMalformedRowsRatherThanSkippingThem() throws Exception {
         List<String> malformed = List.of(
                 "1\tEASY\t0\tQuestion\tA\tB\tC", // 7 columns

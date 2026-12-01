@@ -12,7 +12,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 /**
  * Maggie - supplementary end-to-end gameplay scenarios for FR-19, FR-24 and FR-26.
- * The five original test/support files are deliberately unchanged.
  */
 @Tag("system")
 @Tag("iteration2")
@@ -93,6 +92,7 @@ class MovementAdditionalSystemTest {
             f.common(f.blueToken(), 45);
             f.roll(4, null);
             f.select(f.redToken());
+            f.assertPosition(f.redToken(), 45);
             assertTrue(f.blueToken().isInCastle());
             assertNull(f.blueToken().getPosition());
             f.assertBlueTurn();
