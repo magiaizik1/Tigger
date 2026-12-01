@@ -141,6 +141,8 @@ class SurpriseServiceTest {
         assertEquals(SurpriseType.MOVE_BACK_THREE, result.getType());
         assertFalse(result.requiresInput());
         assertNotNull(result.getMovementResult());
+        assertEquals(MoveKind.SURPRISE_EFFECT,
+                result.getMovementResult().getMove().getMoveKind());
         assertFalse(token.isInCastle());
         assertEquals(start, token.getPosition(),
                 "Backward movement is clamped at the route start");
@@ -211,6 +213,8 @@ class SurpriseServiceTest {
             assertEquals(SurpriseType.MOVE_OPPONENT_BACK, result.getType());
             assertFalse(result.requiresInput());
             assertNotNull(result.getMovementResult());
+            assertEquals(MoveKind.SURPRISE_EFFECT,
+                    result.getMovementResult().getMove().getMoveKind());
             assertSame(opponent, result.getMovementResult().getMove().getToken());
             assertEquals(originalIndex - (roll + 1) / 2,
                     opponent.getPosition().squareIndex(),
