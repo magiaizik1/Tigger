@@ -17,7 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
-/** Roni - additional system scenarios driven through the real event UI. */
+/** additional system scenarios driven through the real event UI. */
 @Tag("system")
 @Tag("iteration2")
 class LandingEventsAdditionalSystemTest {
@@ -68,6 +68,9 @@ class LandingEventsAdditionalSystemTest {
             f.surprise(30);
             f.roll(1, 2);
             f.select(f.redToken());
+            assertTrue(f.eventText().contains("Surprise:"), f.eventText());
+            f.assertPosition(f.redToken(), 49);
+            f.click("Continue");
             assertTrue(f.eventText().contains("remains in its current position"), f.eventText());
             f.acknowledge();
 
