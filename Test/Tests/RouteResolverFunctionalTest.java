@@ -27,8 +27,8 @@ class RouteResolverFunctionalTest {
 
         int[] mediumEntry = {13, 26, 39, 0};
         int[] mediumArrow = {9, 25, 41, 57};
-        int[] hardOuter = {9, 27, 45, 63};
-        int[] hardMiddle = {8, 24, 40, 56};
+        int[] hardOuter = {11, 29, 47, 65};
+        int[] hardMiddle = {9, 25, 41, 57};
         int[] hardInner = {12, 25, 38, 51};
 
         for (int i = 0; i < colors.length; i++) {
@@ -51,18 +51,23 @@ class RouteResolverFunctionalTest {
             assertEquals(TokenState.COMMON_PATH, medium.getDestinationState());
             assertEquals(origin, token.getPosition());
 
-            origin = TestBoards.pos(BoardPath.COMMON_52, hardInner[i]);
+            origin = TestBoards.pos(BoardPath.COMMON_52, (hardInner[i] + 1) % 52);
             token.enterCommonPath(origin);
 
-            MovePath hard = resolver.resolveBackward(
-                    board(Difficulty.HARD), token, 2);
+            // One step back from an inner ring entry returns to the preceding ring arrow.
+            Board hardBoard = board(Difficulty.HARD);
+            MovePath hard = resolver.resolveBackward(hardBoard, token, 1);
+            BoardPosition middleArrow = TestBoards.pos(BoardPath.COMMON_64, hardMiddle[i]);
+            assertEquals(List.of(middleArrow), hard.getTraversedPositions());
+            assertEquals(middleArrow, hard.getDestinationPosition());
+            assertEquals(origin, token.getPosition());
 
-            expected = List.of(
-                    TestBoards.pos(BoardPath.COMMON_64, hardMiddle[i]),
-                    TestBoards.pos(BoardPath.COMMON_72, hardOuter[i]));
-
-            assertEquals(expected, hard.getTraversedPositions());
-            assertEquals(expected.get(1), hard.getDestinationPosition());
+            origin = TestBoards.pos(BoardPath.COMMON_64, (hardMiddle[i] + 1) % 64);
+            token.enterCommonPath(origin);
+            hard = resolver.resolveBackward(hardBoard, token, 1);
+            BoardPosition outerArrow = TestBoards.pos(BoardPath.COMMON_72, hardOuter[i]);
+            assertEquals(List.of(outerArrow), hard.getTraversedPositions());
+            assertEquals(outerArrow, hard.getDestinationPosition());
             assertEquals(origin, token.getPosition());
         }
     }
@@ -76,7 +81,7 @@ class RouteResolverFunctionalTest {
 
         int[] mediumArrow = {9, 25, 41, 57};
         int[] mediumEntry = {13, 26, 39, 0};
-        int[] hardMiddle = {8, 24, 40, 56};
+        int[] hardMiddle = {9, 25, 41, 57};
         int[] hardInner = {12, 25, 38, 51};
 
         for (int i = 0; i < colors.length; i++) {
@@ -93,7 +98,7 @@ class RouteResolverFunctionalTest {
                 int expected = switch (level) {
                     case EASY -> 54;
                     case MEDIUM -> 113;
-                    case HARD -> 69;
+                    case HARD -> 185;
                 };
 
                 assertEquals(
@@ -121,7 +126,7 @@ class RouteResolverFunctionalTest {
                             TestBoards.pos(
                                     BoardPath.COMMON_64, hardMiddle[i]));
 
-                    assertEquals(7, resolver.stepsToFinish(board, token));
+                    assertEquals(58, resolver.stepsToFinish(board, token));
 
                     token.enterCommonPath(
                             TestBoards.pos(
@@ -141,7 +146,7 @@ class RouteResolverFunctionalTest {
         };
 
         int[] mediumArrow = {9, 25, 41, 57};
-        int[] hardArrow = {9, 27, 45, 63};
+        int[] hardArrow = {11, 29, 47, 65};
 
         for (int i = 0; i < colors.length; i++) {
             for (Difficulty level : new Difficulty[] {
@@ -157,7 +162,8 @@ class RouteResolverFunctionalTest {
 
                 token.enterCommonPath(origin);
 
-                int remaining = level == Difficulty.MEDIUM ? 58 : 8;
+                // Check the last home square, exact finish, and overshoot from the outer arrow.
+                int remaining = level == Difficulty.MEDIUM ? 58 : 122;
 
                 MovePath shortMove =
                         resolver.resolveForward(board, token, remaining - 1);
@@ -201,9 +207,8 @@ class RouteResolverFunctionalTest {
 
         int[] mediumOuter = {9, 25, 41, 57};
         int[] mediumInner = {13, 26, 39, 0};
-        int[] hardOuter = {9, 27, 45, 63};
-        int[] hardMiddle = {8, 24, 40, 56};
-        int[] hardInner = {12, 25, 38, 51};
+        int[] hardOuter = {11, 29, 47, 65};
+        int[] hardMiddle = {9, 25, 41, 57};
 
         for (int i = 0; i < colors.length; i++) {
             for (Difficulty level : new Difficulty[] {
@@ -242,26 +247,16 @@ class RouteResolverFunctionalTest {
                             List.of(arrow, inner, after),
                             crossing.getTraversedPositions());
                 } else {
-                    BoardPosition middle = new BoardPosition(
-                            BoardPath.COMMON_64, hardMiddle[i]);
+                    // The outer arrow enters the middle ring one square past its arrow.
+                    BoardPosition entry = TestBoards.pos(BoardPath.COMMON_64, (hardMiddle[i] + 1) % 64);
+                    BoardPosition next = TestBoards.pos(BoardPath.COMMON_64, (hardMiddle[i] + 2) % 64);
+                    BoardPosition last = TestBoards.pos(BoardPath.COMMON_64, (hardMiddle[i] + 3) % 64);
 
-                    BoardPosition inner = new BoardPosition(
-                            BoardPath.COMMON_52, hardInner[i]);
+                    MovePath crossing = resolver.resolveForward(board, token, 4);
 
-                    MovePath crossing =
-                            resolver.resolveForward(board, token, 4);
-
-                    assertEquals(
-                            home(colors[i], 0),
-                            crossing.getDestinationPosition());
-
-                    assertEquals(
-                            TokenState.HOME_PATH,
-                            crossing.getDestinationState());
-
-                    assertEquals(
-                            List.of(arrow, middle, inner, home(colors[i], 0)),
-                            crossing.getTraversedPositions());
+                    assertEquals(last, crossing.getDestinationPosition());
+                    assertEquals(TokenState.COMMON_PATH, crossing.getDestinationState());
+                    assertEquals(List.of(arrow, entry, next, last), crossing.getTraversedPositions());
                 }
 
                 assertEquals(origin, token.getPosition());
@@ -355,7 +350,7 @@ class RouteResolverFunctionalTest {
         MovePath crossing = resolver.resolveBackward(board, token, 5);
 
         assertEquals(
-                new BoardPosition(BoardPath.COMMON_72, 63),
+                new BoardPosition(BoardPath.COMMON_52, 49),
                 crossing.getDestinationPosition());
 
         assertEquals(
@@ -363,8 +358,8 @@ class RouteResolverFunctionalTest {
                         home(PlayerColor.RED, 1),
                         home(PlayerColor.RED, 0),
                         new BoardPosition(BoardPath.COMMON_52, 51),
-                        new BoardPosition(BoardPath.COMMON_64, 56),
-                        new BoardPosition(BoardPath.COMMON_72, 63)),
+                        new BoardPosition(BoardPath.COMMON_52, 50),
+                        new BoardPosition(BoardPath.COMMON_52, 49)),
                 crossing.getTraversedPositions());
 
         assertEquals(TokenState.COMMON_PATH, crossing.getDestinationState());
@@ -379,7 +374,7 @@ class RouteResolverFunctionalTest {
             int expected = switch (level) {
                 case EASY -> 56;
                 case MEDIUM -> 115;
-                case HARD -> 71;
+                case HARD -> 187;
             };
 
             for (PlayerColor color : PlayerColor.values()) {
@@ -692,11 +687,8 @@ class RouteResolverFunctionalTest {
                 BoardPosition arrow =
                         ownArrow(board, BoardPath.COMMON_52, color);
 
-                // In HARD, the preceding route square is on COMMON_64.
-                BoardPosition before = difficulty == Difficulty.HARD
-                        ? ownArrow(board, BoardPath.COMMON_64, color)
-                        : new BoardPosition(
-                                arrow.pathId(), arrow.squareIndex() - 1);
+                BoardPosition before = new BoardPosition(
+                        arrow.pathId(), Math.floorMod(arrow.squareIndex() - 1, 52));
 
                 token.enterCommonPath(before);
 
@@ -769,7 +761,7 @@ class RouteResolverFunctionalTest {
                     resolver.resolveForward(board, token, 1);
 
             BoardPosition expected = new BoardPosition(
-                    inner, difficulty == Difficulty.MEDIUM ? 0 : 56);
+                    inner, difficulty == Difficulty.MEDIUM ? 0 : 58);
 
             assertEquals(expected, result.getDestinationPosition());
             assertEquals(

@@ -628,8 +628,9 @@ class MovementServiceFunctionalTest {
             Fixture f = new Fixture(difficulty);
 
             int origin =
-                    difficulty == Difficulty.MEDIUM ? 56 : 62;
+                    difficulty == Difficulty.MEDIUM ? 56 : 64;
 
+            // Start one square before RED's outer arrow in each difficulty.
             f.token.enterCommonPath(f.position(origin));
 
             f.register(
@@ -647,11 +648,11 @@ class MovementServiceFunctionalTest {
                                     TestBoards.pos(
                                             BoardPath.COMMON_52, 1))
                             : List.of(
-                                    f.position(63),
+                                    f.position(65),
                                     TestBoards.pos(
-                                            BoardPath.COMMON_64, 56),
+                                            BoardPath.COMMON_64, 58),
                                     TestBoards.pos(
-                                            BoardPath.COMMON_52, 51));
+                                            BoardPath.COMMON_64, 59));
 
             assertEquals(
                     expected,
