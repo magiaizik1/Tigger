@@ -17,6 +17,10 @@ import java.util.Random;
 import org.junit.jupiter.api.Test;
 
 import Model.BoardGenerator;
+import Model.BlockService;
+import Model.CaptureService;
+import Model.MovementService;
+import Model.RouteResolver;
 import Model.BoardPath;
 import Model.BoardPosition;
 import Model.DiceRollResult;
@@ -833,6 +837,55 @@ void resetRestoresTurnState() {
 
         manager.registerCompletedMovement(game,
                 new MoveResult(move, List.of(), TokenState.COMMON_PATH, destination));
+    }
+
+    @Test
+    void incompatibleDifficultyRollIsRejectedWithoutChangingTurnState() {
+        Game game = realMediumGame();
+        Player activePlayer = game.getCurrentPlayer();
+
+        assertThrows(IllegalArgumentException.class,
+                () -> game.getTurnManager().registerRoll(game, roll(6)));
+
+        assertUntouchedTurn(game, activePlayer);
+    }
+
+    @Test
+    void foreignGameRollIsRejectedWithoutMutatingEitherGame() {
+        Game first = realMediumGame();
+        Game second = realMediumGame();
+        Player firstPlayer = first.getCurrentPlayer();
+        Player secondPlayer = second.getCurrentPlayer();
+        DiceRollResult result = new DiceRollResult(Difficulty.MEDIUM, 6, 1);
+
+        assertThrows(IllegalArgumentException.class,
+                () -> first.getTurnManager().registerRoll(second, result));
+
+        assertUntouchedTurn(first, firstPlayer);
+        assertUntouchedTurn(second, secondPlayer);
+    }
+
+    private static Game realMediumGame() {
+        Difficulty level = Difficulty.MEDIUM;
+        return new Game(
+                List.of(new Player("Red", PlayerColor.RED, 0),
+                        new Player("Blue", PlayerColor.BLUE, 4)),
+                new BoardGenerator(new Random(10)).createBoard(level),
+                level,
+                new MovementService(new RouteResolver(), new BlockService(), new CaptureService()));
+    }
+
+    private static void assertUntouchedTurn(Game game, Player expectedPlayer) {
+        TurnManager turn = game.getTurnManager();
+        assertAll(
+                () -> assertSame(expectedPlayer, game.getCurrentPlayer()),
+                () -> assertEquals(TurnPhase.WAITING_FOR_ROLL, turn.getPhase()),
+                () -> assertTrue(turn.canRoll()),
+                () -> assertNull(game.getCurrentRoll()),
+                () -> assertEquals(0, turn.getConsecutiveSixes()),
+                () -> assertFalse(turn.hasExtraRoll()),
+                () -> assertFalse(turn.isSpecialTurnActive()),
+                () -> assertFalse(turn.isSpecialTurnPending()));
     }
 
     @Test

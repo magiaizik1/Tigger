@@ -628,8 +628,9 @@ class MovementServiceFunctionalTest {
             Fixture f = new Fixture(difficulty);
 
             int origin =
-                    difficulty == Difficulty.MEDIUM ? 56 : 62;
+                    difficulty == Difficulty.MEDIUM ? 56 : 64;
 
+            // Start one square before RED's outer arrow in each difficulty.
             f.token.enterCommonPath(f.position(origin));
 
             f.register(
@@ -647,11 +648,11 @@ class MovementServiceFunctionalTest {
                                     TestBoards.pos(
                                             BoardPath.COMMON_52, 1))
                             : List.of(
-                                    f.position(63),
+                                    f.position(65),
                                     TestBoards.pos(
-                                            BoardPath.COMMON_64, 56),
+                                            BoardPath.COMMON_64, 58),
                                     TestBoards.pos(
-                                            BoardPath.COMMON_52, 51));
+                                            BoardPath.COMMON_64, 59));
 
             assertEquals(
                     expected,
@@ -1042,8 +1043,6 @@ class MovementServiceFunctionalTest {
     }
 
     @Test
-    @Tag("po-decision")
-    @Disabled("D1 forward forced-movement blocking policy awaits PO approval")
     void forwardEffectStopsBeforeAnOpponentBlock() {
         Fixture f = new Fixture(Difficulty.EASY);
         f.effectsPhase();
@@ -1067,8 +1066,6 @@ class MovementServiceFunctionalTest {
     }
 
     @Test
-    @Tag("po-decision")
-    @Disabled("D1 forward adjacent-block policy awaits PO approval")
     void adjacentForwardBlockLeavesAnEffectWithoutDisplacementOrCapture() {
         Fixture f = new Fixture(Difficulty.EASY);
         f.effectsPhase();
@@ -1094,9 +1091,7 @@ class MovementServiceFunctionalTest {
     }
 
     @Test
-    @Tag("po-decision")
-    @Disabled("D1 forced overshoot policy awaits PO approval; rejection is only a proposal")
-    void proposedForcedOvershootPolicyRejectsWithoutChangingCheckedState() {
+    void forcedOvershootLeavesPositionAndGameStateUnchanged() {
         Fixture f = new Fixture(Difficulty.EASY);
         f.effectsPhase();
 
@@ -1104,11 +1099,13 @@ class MovementServiceFunctionalTest {
 
         GameSnapshot before = snapshot(f.game);
 
-        assertRejected(
-                () -> f.service.executeEffectMove(
-                        f.game, f.token, 3));
+        MoveResult result = f.service.executeEffectMove(f.game, f.token, 3);
 
         assertEquals(before, snapshot(f.game));
+        assertEquals(f.home(3), f.token.getPosition());
+        assertTrue(result.getMove().getPath().getTraversedPositions().isEmpty());
+        assertTrue(result.getCapturedTokens().isEmpty());
+        assertFalse(f.token.isFinished());
     }
 
     private static final class Fixture {
@@ -1977,8 +1974,6 @@ class MovementServiceFunctionalTest {
     }
 
     @Test
-    @Tag("po-decision")
-    @Disabled("D1 requires PO approval before becoming an acceptance criterion")
     void backwardEffectStopsBeforeBlock() {
         Fixture f = new Fixture(Difficulty.EASY);
         f.effectsPhase();
@@ -2003,8 +1998,6 @@ class MovementServiceFunctionalTest {
     }
 
     @Test
-    @Tag("po-decision")
-    @Disabled("D1 requires PO approval before becoming an acceptance criterion")
     void blockedEffectWithoutDisplacementDoesNotCapture() {
         Fixture f = new Fixture(Difficulty.EASY);
         f.effectsPhase();

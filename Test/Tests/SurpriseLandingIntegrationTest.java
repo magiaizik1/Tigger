@@ -75,12 +75,23 @@ class SurpriseLandingIntegrationTest {
             assertEquals(TurnPhase.RESOLVING, game.getTurnManager().getPhase());
             return resolver.resolveMovement(game, completed);
         }
+
+        LandingResolution acknowledgeSurprise(LandingResolution announcement) {
+            assertEquals(LandingStatus.CONTINUE_CHAIN, announcement.getStatus());
+            assertFalse(announcement.getNotices().isEmpty());
+            assertTrue(announcement.getMoveResults().isEmpty());
+            assertEquals(TestBoards.pos(BoardPath.COMMON_64, 7), source.getPosition());
+            LandingResolution effect = resolver.continueChain(game, announcement);
+            assertThrows(IllegalStateException.class,
+                    () -> resolver.continueChain(game, announcement));
+            return effect;
+        }
     }
 
     @Test
     void skipNextTurnIsAppliedByResolverAndConsumedExactlyOnce() {
         Fixture f = new Fixture(75); // 60..89: SKIP_NEXT_TURN
-        LandingResolution done = f.landOnSurprise();
+        LandingResolution done = f.acknowledgeSurprise(f.landOnSurprise());
         assertEquals(LandingStatus.CHAIN_COMPLETED, done.getStatus());
         assertFalse(f.resolver.hasPendingEvent());
         assertEquals(TestBoards.pos(BoardPath.COMMON_64, 7), f.source.getPosition());
@@ -104,7 +115,9 @@ class SurpriseLandingIntegrationTest {
     @Test
     void ultraBoostIsQueuedAndSpecialMoveUsesMultiplierExactlyOnce() {
         Fixture f = new Fixture(95); // 90..99: EXTRA_ULTRABOOST_ROLL
-        LandingResolution done = f.landOnSurprise();
+        LandingResolution announcement = f.landOnSurprise();
+        assertFalse(f.game.getTurnManager().isSpecialTurnPending());
+        LandingResolution done = f.acknowledgeSurprise(announcement);
         assertEquals(LandingStatus.CHAIN_COMPLETED, done.getStatus());
         assertTrue(f.game.getTurnManager().isSpecialTurnPending());
         assertFalse(f.game.getTurnManager().isSpecialTurnActive());
@@ -151,7 +164,7 @@ class SurpriseLandingIntegrationTest {
         Fixture f = new Fixture(15); // 10..19: MOVE_OPPONENT_BACK
         Token opponent = f.blue.getTokens().get(0);
         opponent.enterCommonPath(TestBoards.pos(BoardPath.COMMON_64, 54));
-        LandingResolution first = f.landOnSurprise();
+        LandingResolution first = f.acknowledgeSurprise(f.landOnSurprise());
         assertEquals(LandingStatus.WAITING_FOR_INPUT, first.getStatus());
         assertEquals(PendingEventType.OPPONENT_SELECTION,
                 first.getPendingEvent().getEventType());
@@ -179,6 +192,9 @@ class SurpriseLandingIntegrationTest {
                 third.getPendingEvent().getEventType());
         LandingResolution fourth = f.resolver.submitOpponentTokenChoice(
                 f.game, third.getPendingEvent(), opponent);
+        assertEquals(1, fourth.getMoveResults().size());
+        assertEquals(MoveKind.SURPRISE_EFFECT,
+                fourth.getMoveResults().get(0).getMove().getMoveKind());
         assertEquals(TestBoards.pos(BoardPath.COMMON_64, 51), opponent.getPosition(),
                 "Regular die 5 must retreat ceil(5/2) = 3 steps");
         assertThrows(IllegalStateException.class,
@@ -196,7 +212,7 @@ class SurpriseLandingIntegrationTest {
     @Test
     void opponentSurpriseWithoutEligibleOpponentEndsSafelyWithoutMoving() {
         Fixture f = new Fixture(15);
-        LandingResolution result = f.landOnSurprise();
+        LandingResolution result = f.acknowledgeSurprise(f.landOnSurprise());
         assertEquals(LandingStatus.CHAIN_COMPLETED, result.getStatus());
         assertFalse(f.resolver.hasPendingEvent());
         assertEquals(TestBoards.pos(BoardPath.COMMON_64, 7), f.source.getPosition());
@@ -209,7 +225,7 @@ class SurpriseLandingIntegrationTest {
     @Test
     void directFinishFromRealSurpriseLandingFinishesOnlyTheLandedToken() {
         Fixture f = new Fixture(5); // 0..9: DIRECT_FINISH
-        LandingResolution outcome = f.landOnSurprise();
+        LandingResolution outcome = f.acknowledgeSurprise(f.landOnSurprise());
         assertEquals(LandingStatus.CHAIN_COMPLETED, outcome.getStatus());
         assertTrue(f.source.isFinished());
         assertNull(f.source.getPosition());
@@ -222,7 +238,7 @@ class SurpriseLandingIntegrationTest {
     @Test
     void returnToCastleFromRealSurpriseLandingDoesNotAffectOtherTokens() {
         Fixture f = new Fixture(25); // 20..29: RETURN_TO_CASTLE
-        LandingResolution outcome = f.landOnSurprise();
+        LandingResolution outcome = f.acknowledgeSurprise(f.landOnSurprise());
         assertEquals(LandingStatus.CHAIN_COMPLETED, outcome.getStatus());
         assertTrue(f.source.isInCastle());
         assertNull(f.source.getPosition());
@@ -235,10 +251,12 @@ class SurpriseLandingIntegrationTest {
     @Test
     void backThreeFromRealSurpriseLandingContinuesThenEndsChain() {
         Fixture f = new Fixture(45); // 30..59: MOVE_BACK_THREE
-        LandingResolution outcome = f.landOnSurprise();
+        LandingResolution outcome = f.acknowledgeSurprise(f.landOnSurprise());
         assertEquals(TestBoards.pos(BoardPath.COMMON_64, 4), f.source.getPosition());
         assertEquals(LandingStatus.CONTINUE_CHAIN, outcome.getStatus());
         assertEquals(1, outcome.getMoveResults().size());
+        assertEquals(MoveKind.SURPRISE_EFFECT,
+                outcome.getMoveResults().get(0).getMove().getMoveKind());
         outcome = f.resolver.continueChain(f.game, outcome);
         assertEquals(LandingStatus.CHAIN_COMPLETED, outcome.getStatus());
         assertFalse(f.resolver.hasPendingEvent());

@@ -48,6 +48,7 @@ public final class LandingResolver {
 
     private Token nextLandingToken;
     private TokenLocation nextLandingLocation;
+    private SurpriseType queuedSurprise;
 
     private boolean chainActive;
     private boolean eventEncountered;
@@ -137,7 +138,7 @@ public final class LandingResolver {
     }
 
     /**
-     * Processes one queued landing after feedback has been presented.
+     * Processes a queued landing or applies an already-announced surprise.
      */
     public LandingResolution continueChain(
             Game game,
@@ -163,12 +164,15 @@ public final class LandingResolver {
                     "The landing token changed before continuation.");
         }
 
-        // Consume this continuation before processing another landing.
-        currentResolution = null;
-        nextLandingToken = null;
-        nextLandingLocation = null;
+        SurpriseType surprise = queuedSurprise;
 
-        return processLanding(game, token);
+        // Consume the continuation before modifying the game.
+        currentResolution = null;
+        clearContinuation();
+
+        return surprise == null
+                ? processLanding(game, token)
+                : applySurprise(game, token, surprise);
     }
 
     /**
@@ -763,8 +767,7 @@ public final class LandingResolver {
         pendingEvent = null;
         currentResolution = null;
 
-        nextLandingToken = null;
-        nextLandingLocation = null;
+        clearContinuation();
 
         chainActive = false;
         eventEncountered = false;
@@ -811,7 +814,7 @@ public final class LandingResolver {
                     openQuestion(game, token, square);
 
             case SURPRISE ->
-                    applySurprise(game, token);
+                    announceSurprise(token);
 
             default ->
                     finishChain(
@@ -862,7 +865,7 @@ public final class LandingResolver {
         }
 
         /*
-         * D2 assumption: the active player answers even when an opponent's
+         * D2: the active player answers even when an opponent's
          * token caused the landing. The effect applies to the source token.
          */
         PendingEvent event = new PendingEvent(
@@ -879,17 +882,25 @@ public final class LandingResolver {
                 List.of());
     }
 
-    private LandingResolution applySurprise(
-            Game game,
-            Token token) {
-
+    private LandingResolution announceSurprise(Token token) {
         eventEncountered = true;
-
-        SurpriseType type = Objects.requireNonNull(
-                surpriseService.drawSurprise());
-
-        // A fresh random draw starts a new deterministic segment.
+        queuedSurprise = Objects.requireNonNull(surpriseService.drawSurprise());
         deterministicStates.clear();
+
+        nextLandingToken = token;
+        nextLandingLocation = TokenLocation.of(token);
+
+        // Continue is shown with the notice before the model applies the effect.
+        return publish(
+                LandingStatus.CONTINUE_CHAIN,
+                null,
+                List.of(),
+                null,
+                List.of(surpriseNotice(queuedSurprise)));
+    }
+
+    private LandingResolution applySurprise(
+            Game game, Token token, SurpriseType type) {
 
         TokenLocation before = TokenLocation.of(token);
 
@@ -903,9 +914,6 @@ public final class LandingResolver {
             throw new IllegalStateException(
                     "Surprise type does not match its result.");
         }
-
-        List<String> notices = List.of(
-                surpriseNotice(type));
 
         return switch (type) {
 
@@ -928,7 +936,7 @@ public final class LandingResolver {
                         before,
                         moved,
                         null,
-                        notices);
+                        List.of());
             }
 
             case MOVE_OPPONENT_BACK -> {
@@ -942,7 +950,6 @@ public final class LandingResolver {
                             List.of(),
                             null,
                             List.of(
-                                    surpriseNotice(type),
                                     "No opponent has a backward candidate. "
                                             + "The surprise ends "
                                             + "without movement."));
@@ -959,7 +966,7 @@ public final class LandingResolver {
                 yield waitFor(
                         game,
                         event,
-                        notices);
+                        List.of());
             }
 
             case SKIP_NEXT_TURN -> {
@@ -974,7 +981,7 @@ public final class LandingResolver {
                         game,
                         List.of(),
                         null,
-                        notices);
+                        List.of());
             }
 
             case EXTRA_ULTRABOOST_ROLL -> {
@@ -991,7 +998,7 @@ public final class LandingResolver {
                         game,
                         List.of(),
                         null,
-                        notices);
+                        List.of());
             }
         };
     }
@@ -1004,11 +1011,14 @@ public final class LandingResolver {
             QuestionAnswerResult answer,
             List<String> notices) {
 
-        if (before.equals(TokenLocation.of(token))
-                || token.isInCastle()
-                || token.isFinished()) {
+        if (before.equals(TokenLocation.of(token))) {
+            notices = new java.util.ArrayList<>(notices);
+            notices.add("The movement effect could not be applied. "
+                    + "The token remains in its current position.");
+            return finishChain(game, List.of(moved), answer, notices);
+        }
 
-            // No displacement must not trigger the same square again.
+        if (token.isInCastle() || token.isFinished()) {
             return finishChain(
                     game,
                     List.of(moved),
@@ -1063,8 +1073,7 @@ public final class LandingResolver {
                 : LandingStatus.NO_EVENT;
 
         pendingEvent = null;
-        nextLandingToken = null;
-        nextLandingLocation = null;
+        clearContinuation();
 
         chainActive = false;
         specialMovementChain = false;
@@ -1113,8 +1122,13 @@ public final class LandingResolver {
 
         pendingEvent = null;
         currentResolution = null;
+        clearContinuation();
+    }
+
+    private void clearContinuation() {
         nextLandingToken = null;
         nextLandingLocation = null;
+        queuedSurprise = null;
     }
 
     private void completeEvent(PendingEvent event) {

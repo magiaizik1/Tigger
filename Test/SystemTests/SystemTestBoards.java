@@ -79,9 +79,10 @@ final class SystemTestBoards {
                 PlayerColor.BLUE, PlayerColor.RED
             };
 
+            // Match the board rules used by the system scenarios on the middle ring.
             int[] middle = level == Difficulty.MEDIUM
                     ? new int[] {9, 25, 41, 57}
-                    : new int[] {8, 24, 40, 56};
+                    : new int[] {9, 25, 41, 57};
 
             for (int i = 0; i < outerColors.length; i++) {
                 result.put(
@@ -90,7 +91,8 @@ final class SystemTestBoards {
             }
 
             if (level == Difficulty.HARD) {
-                int[] outer = {9, 27, 45, 63};
+                // The outer ring is present only in HARD.
+                int[] outer = {11, 29, 47, 65};
 
                 for (int i = 0; i < outerColors.length; i++) {
                     result.put(

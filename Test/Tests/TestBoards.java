@@ -79,9 +79,10 @@ final class TestBoards {
                 PlayerColor.BLUE, PlayerColor.RED
             };
 
+            // Both difficulties use the same arrows on the 64-square ring.
             int[] middle = level == Difficulty.MEDIUM
                     ? new int[] {9, 25, 41, 57}
-                    : new int[] {8, 24, 40, 56};
+                    : new int[] {9, 25, 41, 57};
 
             for (int i = 0; i < outerColors.length; i++) {
                 result.put(
@@ -90,7 +91,8 @@ final class TestBoards {
             }
 
             if (level == Difficulty.HARD) {
-                int[] outer = {9, 27, 45, 63};
+                // HARD enters the middle ring on the square after its own arrow.
+                int[] outer = {11, 29, 47, 65};
 
                 for (int i = 0; i < outerColors.length; i++) {
                     result.put(

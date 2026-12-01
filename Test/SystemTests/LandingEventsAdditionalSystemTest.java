@@ -17,10 +17,145 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
-/** Roni - additional system scenarios driven through the real event UI. */
+/** additional system scenarios driven through the real event UI. */
 @Tag("system")
 @Tag("iteration2")
 class LandingEventsAdditionalSystemTest {
+
+    @Test
+    void questionEffectBlockedImmediatelyCompletesWithoutReopeningQuestion() {
+        Board board = eventBoard(Difficulty.MEDIUM, Difficulty.EASY);
+        try (Fixture f = new Fixture(Difficulty.MEDIUM, board)) {
+            f.start(3);
+            f.common(f.redToken(), 43);
+            Player green = f.game().getPlayers().get(2);
+            Token firstBlocker = green.getTokens().get(0);
+            Token secondBlocker = green.getTokens().get(1);
+            f.common(firstBlocker, 45);
+            f.common(secondBlocker, 45);
+
+            f.roll(1, 2);
+            f.select(f.redToken());
+            assertTrue(f.hasQuestion());
+
+            f.click("B");
+            assertTrue(f.eventText().contains("Correct answer"), f.eventText());
+            f.click("Continue");
+            assertTrue(f.eventText().contains("remains in its current position"), f.eventText());
+            f.acknowledge();
+
+            f.assertPosition(f.redToken(), 44);
+            f.assertPosition(firstBlocker, 45);
+            f.assertPosition(secondBlocker, 45);
+            assertFalse(f.hasQuestion());
+            assertTrue(f.landings.getPendingEvent().isEmpty());
+            f.assertBlueTurn();
+            f.assertHealthy();
+        }
+    }
+
+    @Test
+    void surpriseEffectBlockedImmediatelyCompletesWithoutRepeatingSurprise() {
+        Board board = eventBoard(Difficulty.MEDIUM, Difficulty.EASY);
+        try (Fixture f = new Fixture(Difficulty.MEDIUM, board)) {
+            f.start();
+            f.common(f.redToken(), 48);
+            Token firstBlocker = f.blueToken();
+            Token secondBlocker = f.blue().getTokens().get(1);
+            f.common(firstBlocker, 48);
+            f.common(secondBlocker, 48);
+
+            f.surprise(30);
+            f.roll(1, 2);
+            f.select(f.redToken());
+            assertTrue(f.eventText().contains("Surprise:"), f.eventText());
+            f.assertPosition(f.redToken(), 49);
+            f.click("Continue");
+            assertTrue(f.eventText().contains("remains in its current position"), f.eventText());
+            f.acknowledge();
+
+            f.assertPosition(f.redToken(), 49);
+            f.assertPosition(firstBlocker, 48);
+            f.assertPosition(secondBlocker, 48);
+            assertTrue(f.landings.getPendingEvent().isEmpty());
+            f.assertBlueTurn();
+            f.assertHealthy();
+        }
+    }
+
+    @Test
+    void partialForcedMovementTriggersTheNewSpecialSquare() {
+        Difficulty level = Difficulty.MEDIUM;
+        Board board = eventBoard(level, Difficulty.HARD);
+        board = swap(board, pos(level, 49), pos(level, 45));
+
+        try (Fixture f = new Fixture(level, board)) {
+            f.start(3);
+            f.common(f.redToken(), 43);
+            Player green = f.game().getPlayers().get(2);
+            Token firstBlocker = green.getTokens().get(0);
+            Token secondBlocker = green.getTokens().get(1);
+            f.common(firstBlocker, 46);
+            f.common(secondBlocker, 46);
+
+            f.roll(1, 2);
+            f.select(f.redToken());
+            assertTrue(f.hasQuestion());
+            f.surprise(20);
+            f.click("B");
+            // The question feedback is acknowledged before resolving the new landing.
+            f.assertPosition(f.redToken(), 45);
+            f.assertRedTurn();
+            f.acknowledge();
+
+            assertTrue(f.redToken().isInCastle());
+            f.assertPosition(firstBlocker, 46);
+            f.assertPosition(secondBlocker, 46);
+            assertFalse(f.hasQuestion());
+            f.assertBlueTurn();
+            f.assertHealthy();
+        }
+    }
+
+    @Test
+    void opponentQuestionDisplaysAnsweringPlayerAndAffectedToken() {
+        Difficulty level = Difficulty.MEDIUM;
+        Board board = eventBoard(level, Difficulty.EASY);
+        board = swap(board, pos(level, 44), pos(level, 58));
+
+        try (Fixture f = new Fixture(level, board)) {
+            f.start();
+            f.common(f.redToken(), 48);
+            f.common(f.blueToken(), 60);
+            f.surprise(10);
+            f.roll(1, 2);
+            f.select(f.redToken());
+            f.acknowledge();
+            f.click("BLUE (BLUE)");
+            f.acknowledge();
+            f.click("Roll");
+            f.acknowledge();
+            f.click("Token " + f.blueToken().getId() + " (BLUE)");
+            f.acknowledge();
+
+            assertTrue(f.hasQuestion());
+            f.assertRedTurn();
+            f.assertPosition(f.blueToken(), 58);
+            PendingEvent question = f.landings.getPendingEvent().orElseThrow();
+            assertSame(f.red(), question.getActingPlayer());
+            assertSame(f.blueToken(), question.getSourceToken());
+            String context = f.eventText();
+            assertTrue(context.contains("RED answers"), context);
+            assertTrue(context.contains("effect applies to BLUE, Token 1"), context);
+
+            f.click("B");
+            f.acknowledge();
+            f.assertPosition(f.redToken(), 49);
+            f.assertPosition(f.blueToken(), 59);
+            f.assertBlueTurn();
+            f.assertHealthy();
+        }
+    }
 
     /** FR-28, FR-31/32: first correct answer lands on a SECOND question. */
     @Test

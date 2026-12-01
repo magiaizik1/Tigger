@@ -124,7 +124,8 @@ public final class SurpriseService {
         MoveResult movement = movementService.executeEffectMove(
                 game,
                 opponentToken,
-                -steps);
+                -steps,
+                MoveKind.SURPRISE_EFFECT);
 
         return new SurpriseResult(
                 SurpriseType.MOVE_OPPONENT_BACK,

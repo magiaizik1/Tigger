@@ -10,6 +10,46 @@ import static org.junit.jupiter.api.Assertions.*;
 class GameStatePublisherTest {
 
     @Test
+    void publicationReportsOnlyFailedListeners() {
+        GameStatePublisher publisher = new GameStatePublisher();
+        Game game = game();
+        List<Game> received = new ArrayList<>();
+        GameStateListener failing = ignored -> {
+            throw new IllegalStateException("Simulated view refresh failure");
+        };
+        publisher.addListener(failing);
+        publisher.addListener(received::add);
+
+        List<GameStateListener> failed = publisher.publishWithFailures(game);
+
+        assertEquals(List.of(failing), failed);
+        assertEquals(List.of(game), received);
+        assertThrows(UnsupportedOperationException.class, () -> failed.clear());
+    }
+
+    @Test
+    void listenerThatFailsOnceReceivesTheNextPublishedState() {
+        GameStatePublisher publisher = new GameStatePublisher();
+        Game previous = game();
+        Game next = game();
+        List<Game> healthyUpdates = new ArrayList<>();
+        List<Game> recoveredUpdates = new ArrayList<>();
+        GameStateListener recovering = game -> {
+            if (game == previous) {
+                throw new IllegalStateException("Simulated transient view failure");
+            }
+            recoveredUpdates.add(game);
+        };
+        publisher.addListener(recovering);
+        publisher.addListener(healthyUpdates::add);
+
+        assertEquals(List.of(recovering), publisher.publishWithFailures(previous));
+        assertTrue(publisher.publishWithFailures(next).isEmpty());
+        assertEquals(List.of(previous, next), healthyUpdates);
+        assertEquals(List.of(next), recoveredUpdates);
+    }
+
+    @Test
     void publishingWithNoListenersSucceeds() {
         GameStatePublisher publisher = new GameStatePublisher();
         Game game = game();
