@@ -862,7 +862,7 @@ public final class LandingResolver {
         }
 
         /*
-         * D2 assumption: the active player answers even when an opponent's
+         * D2: the active player answers even when an opponent's
          * token caused the landing. The effect applies to the source token.
          */
         PendingEvent event = new PendingEvent(
@@ -1004,11 +1004,14 @@ public final class LandingResolver {
             QuestionAnswerResult answer,
             List<String> notices) {
 
-        if (before.equals(TokenLocation.of(token))
-                || token.isInCastle()
-                || token.isFinished()) {
+        if (before.equals(TokenLocation.of(token))) {
+            notices = new java.util.ArrayList<>(notices);
+            notices.add("The movement effect could not be applied. "
+                    + "The token remains in its current position.");
+            return finishChain(game, List.of(moved), answer, notices);
+        }
 
-            // No displacement must not trigger the same square again.
+        if (token.isInCastle() || token.isFinished()) {
             return finishChain(
                     game,
                     List.of(moved),
