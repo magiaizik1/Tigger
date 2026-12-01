@@ -8,7 +8,10 @@ import java.awt.GraphicsEnvironment;
 import java.awt.Rectangle;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
+import java.util.List;
 import java.util.Random;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import javax.swing.JFrame;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
@@ -142,11 +145,15 @@ public final class Main {
 
     /** Creates a publisher for each game; subscriptions never cross games. */
     private static final class GamePublication {
+        private static final Logger LOGGER =
+                Logger.getLogger(GamePublication.class.getName());
+
         private final GameController controller;
         private final GameStateListener boardListener;
         private final GameStateListener gameListener;
         private Game activeGame;
         private GameStatePublisher publisher;
+        private long publicationVersion;
 
         private GamePublication(GameController controller,
                 GameStateListener boardListener, GameStateListener gameListener) {
@@ -173,11 +180,42 @@ public final class Main {
                 }
             }
             if (publisher != null) {
-                publisher.publish(next);
+                GameStatePublisher currentPublisher = publisher;
+                long version = ++publicationVersion;
+                List<GameStateListener> failed =
+                        currentPublisher.publishWithFailures(next);
+                if (!failed.isEmpty()) {
+                    // Retry only the failed views once, after the current EDT action.
+                    SwingUtilities.invokeLater(() -> retryFailedListeners(
+                            next, currentPublisher, version, failed));
+                }
+            }
+        }
+
+        private void retryFailedListeners(Game expectedGame,
+                GameStatePublisher expectedPublisher, long expectedVersion,
+                List<GameStateListener> failed) {
+            for (GameStateListener listener : failed) {
+                // A newer publication, new game or detach supersedes this retry.
+                if (activeGame != expectedGame
+                        || controller.getGame() != expectedGame
+                        || publisher != expectedPublisher
+                        || publicationVersion != expectedVersion) {
+                    return;
+                }
+                try {
+                    listener.onGameStateChanged(expectedGame);
+                } catch (RuntimeException failure) {
+                    // No further retry; never repeat the model operation.
+                    LOGGER.log(Level.WARNING,
+                            "Observer refresh retry failed: "
+                                    + listener.getClass().getName(), failure);
+                }
             }
         }
 
         private void detach() {
+            ++publicationVersion;
             if (publisher != null) {
                 publisher.removeListener(boardListener);
                 publisher.removeListener(gameListener);

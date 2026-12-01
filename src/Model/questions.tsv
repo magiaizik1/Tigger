@@ -1,32 +1,32 @@
 1	EASY	0	What does MVC stand for?	Model View Controller	Main Version Code	Multiple View Class	Model Variable Compiler
 2	EASY	1	Which Agile framework uses sprints?	Waterfall	Scrum	V-Model	Big Bang
-3	EASY	0	What is a unit test?	A test of one small component	A production release	A UI design	A customer survey
-4	EASY	1	What does Git primarily track?	CPU usage	Code changes	Database speed	Screen size
-5	EASY	2	Which role prioritizes a Scrum product backlog?	Tester	Scrum Master	Product Owner	Database Admin
-6	EASY	0	What is a software requirement?	A desired system behavior or constraint	A compiled file	A bug report only	A hardware driver
-7	EASY	1	Which diagram shows actors and use cases?	Class diagram	Use case diagram	ER diagram	State table
-8	EASY	1	What does QA stand for?	Quick Algorithm	Quality Assurance	Query Access	Queue Analysis
+3	EASY	2	What is a unit test?	A UI design	A production release	A test of one small component	A customer survey
+4	EASY	3	What does Git primarily track?	CPU usage	Screen size	Database speed	Code changes
+5	EASY	0	Which role prioritizes a Scrum product backlog?	Product Owner	Scrum Master	Tester	Database Admin
+6	EASY	1	What is a software requirement?	A compiled file	A desired system behavior or constraint	A bug report only	A hardware driver
+7	EASY	2	Which diagram shows actors and use cases?	Class diagram	ER diagram	Use case diagram	State table
+8	EASY	3	What does QA stand for?	Quick Algorithm	Queue Analysis	Query Access	Quality Assurance
 9	EASY	0	Which is a functional requirement?	The app allows login	The app loads in 2 seconds	The code is maintainable	The UI has high contrast
 10	EASY	1	What is a bug?	A feature request	An unintended defect	A design pattern	A sprint goal
-11	MEDIUM	1	Which SOLID principle states that a class should have one reason to change?	Open/Closed	Single Responsibility	Dependency Inversion	Interface Segregation
+11	MEDIUM	0	Which SOLID principle states that a class should have one reason to change?	Single Responsibility	Open/Closed	Dependency Inversion	Interface Segregation
 12	MEDIUM	1	What is the primary purpose of the Observer pattern?	Copy objects	Notify subscribers of state changes	Hide constructors	Store SQL queries
-13	MEDIUM	0	Which testing technique focuses on boundary values?	Boundary Value Analysis	Pair programming	Refactoring	Deployment
-14	MEDIUM	2	In MVC, which component usually handles user input?	Model	View	Controller	Database
+13	MEDIUM	2	Which testing technique focuses on boundary values?	Refactoring	Pair programming	Boundary Value Analysis	Deployment
+14	MEDIUM	3	In MVC, which component usually handles user input?	Model	View	Database	Controller
 15	MEDIUM	0	What is a regression test?	A test that checks existing behavior after changes	A test only for databases	A test before requirements	A test of UI colors
-16	MEDIUM	0	What does a UML sequence diagram emphasize?	Object interactions over time	Database indexes	Project budgets	Color palettes
-17	MEDIUM	1	What is a sprint retrospective for?	Estimating hardware	Improving team process	Deploying servers	Writing user passwords
-18	MEDIUM	1	Which pattern ensures one shared instance?	Factory Method	Singleton	Adapter	Strategy
+16	MEDIUM	1	What does a UML sequence diagram emphasize?	Database indexes	Object interactions over time	Project budgets	Color palettes
+17	MEDIUM	2	What is a sprint retrospective for?	Estimating hardware	Deploying servers	Improving team process	Writing user passwords
+18	MEDIUM	3	Which pattern ensures one shared instance?	Factory Method	Strategy	Adapter	Singleton
 19	MEDIUM	0	Which artifact lists prioritized product work?	Product backlog	Burnup chart	Test log	Release binary
-20	MEDIUM	0	What is the purpose of acceptance testing?	Verify user needs are met	Measure CPU temperature	Choose a font	Count code lines
-21	HARD	0	What does Dependency Inversion recommend?	Depend on abstractions rather than concrete classes	Use global variables	Avoid interfaces	Couple modules tightly
+20	MEDIUM	1	What is the purpose of acceptance testing?	Measure CPU temperature	Verify user needs are met	Choose a font	Count code lines
+21	HARD	0	A report generator constructs a database client directly. Tests need an in-memory substitute. Which design achieves this without changing report logic?	Inject a data source interface implemented by both clients	Add a test flag to the SQL client	Subclass the report generator and copy its algorithm	Store the database client in a global singleton
 22	HARD	1	Which pattern selects interchangeable algorithms at runtime?	Singleton	Strategy	Facade	Prototype
-23	HARD	0	In white-box testing, branch coverage measures what?	Distinct decision outcomes executed	UI pixels	Number of users	Elapsed time
-24	HARD	1	Which SOLID principle says clients should not depend on unused methods?	Liskov Substitution	Interface Segregation	Single Responsibility	Open/Closed
-25	HARD	0	What does the Liskov Substitution Principle require?	Subtypes preserve expected behavior	Classes use one file	Objects avoid inheritance	All methods are static
-26	HARD	2	Which pattern converts one interface into another expected interface?	Decorator	Observer	Adapter	Command
-27	HARD	0	What is a risk of shared mutable state?	Race conditions	Better encapsulation	Guaranteed determinism	No test requirements
-28	HARD	0	What is the main goal of a traceability matrix?	Link requirements to implementation and tests	Store credentials	Measure CPU load	Generate UI icons
+23	HARD	2	A validation decision has true and false outcomes. Every statement ran in a test suite, but the decision was always true. What closes the branch coverage gap?	Assert more fields when the decision is true	Run the same test with more iterations	Add an input that makes the decision false	Execute a different method that also validates input
+24	HARD	3	A read-only report must implement update and delete methods that always throw. Which change lets the report depend only on the operations it uses?	Make update and delete silently return	Catch the exceptions in each caller	Replace the report interface with a concrete base class	Split the interface into read and write contracts
+25	HARD	0	A read-only file is passed to code that expects every FileStore to support writes. The write operation throws. Which change preserves substitutability?	Use a read-only contract and a separate writable contract	Catch the exception and report success	Require all callers to check the concrete type	Keep the contract and document that writes sometimes fail
+26	HARD	1	Which pattern converts one interface into another expected interface?	Decorator	Adapter	Observer	Command
+27	HARD	2	What is a risk of shared mutable state?	Guaranteed determinism	Better encapsulation	Race conditions	No test requirements
+28	HARD	3	What is the main goal of a traceability matrix?	Generate UI icons	Store credentials	Measure CPU load	Link requirements to implementation and tests
 29	HARD	0	Which test design technique partitions inputs into representative classes?	Equivalence Partitioning	Mutation	Profiling	Pair programming
-30	HARD	0	What is the purpose of mocking in unit tests?	Replace dependencies with controlled substitutes	Compile faster	Encrypt source	Avoid assertions
-31	MEDIUM	0	A form accepts ages 18–65 inclusive. Which values test both limits and the adjacent invalid values?	17, 18, 65, 66	20, 30, 40, 50	18, 30, 50, 65	1, 10, 70, 100
+30	HARD	1	What is the purpose of mocking in unit tests?	Compile faster	Replace dependencies with controlled substitutes	Encrypt source	Avoid assertions
+31	MEDIUM	2	A form accepts ages 18–65 inclusive. Which values test both limits and the adjacent invalid values?	18, 30, 50, 65	20, 30, 40, 50	17, 18, 65, 66	1, 10, 70, 100
 32	HARD	2	A price display and an audit log both need updates whenever prices change. Which pattern lets them subscribe without the price model knowing their concrete classes?	Adapter	Singleton	Observer	Builder

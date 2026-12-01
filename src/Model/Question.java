@@ -38,6 +38,15 @@ public final class Question {
             }
         }
 
+        long distinctOptions = options.stream()
+                .map(String::strip)
+                .map(option -> option.toLowerCase(java.util.Locale.ROOT))
+                .distinct()
+                .count();
+        if (distinctOptions != options.size()) {
+            throw new IllegalArgumentException("Answer options must be distinct.");
+        }
+
         if (correctOptionIndex < 0 || correctOptionIndex >= options.size()) {
             throw new IllegalArgumentException("Correct option index must be between 0 and 3.");
         }

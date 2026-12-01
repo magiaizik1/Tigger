@@ -382,8 +382,8 @@ public final class QuestionController {
 
             case SPECIAL_TURN -> {
                 install(new EventPanel(
-                        "Choose a legal token on the board "
-                                + "for the special UltraBoost move."));
+                        "Choose a legal token for the special UltraBoost move. "
+                                + "A regular six also allows a token to leave its castle."));
 
                 try {
                     onSpecialSelection.accept(event);
@@ -409,6 +409,12 @@ public final class QuestionController {
                 event,
                 () -> resolver.submitAnswer(game, event, index),
                 holder[0]));
+
+        var token = event.getSourceToken();
+        int tokenNumber = token.getOwner().getTokens().indexOf(token) + 1;
+        holder[0].setQuestionContext(event.getActingPlayer().getName()
+                + " answers — effect applies to " + token.getOwner().getName()
+                + ", Token " + tokenNumber);
 
         holder[0].showQuestion(
                 event.getQuestion().getText(),

@@ -7,6 +7,8 @@ import java.util.Arrays;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import Model.Difficulty;
 import Model.Question;
@@ -46,6 +48,13 @@ class QuestionTest {
                 () -> create(Arrays.asList("A", null, "C", "D"), 0));
         assertThrows(IllegalArgumentException.class,
                 () -> create(List.of("A", " ", "C", "D"), 0));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"First", "FIRST", " First "})
+    void rejectsDuplicateAnswerOptions(String duplicate) {
+        assertThrows(IllegalArgumentException.class,
+                () -> create(List.of("First", duplicate, "Third", "Fourth"), 0));
     }
 
     @Test

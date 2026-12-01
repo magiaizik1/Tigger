@@ -28,6 +28,7 @@ public final class QuestionView extends JPanel {
     private static final Color DISABLED_BUTTON = new Color(65, 74, 94);
 
     private final JTextArea prompt = new JTextArea();
+    private final JLabel context = new JLabel();
     private final JLabel feedback = new JLabel(" ");
     private final JButton continueButton = new JButton("Continue");
     private final JButton[] answers = new JButton[4];
@@ -48,7 +49,13 @@ public final class QuestionView extends JPanel {
         prompt.setBackground(CARD);
         prompt.setForeground(TEXT);
         prompt.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 16));
-        add(prompt, BorderLayout.NORTH);
+        context.setForeground(TEXT);
+        context.setVisible(false);
+        JPanel header = new JPanel(new BorderLayout(0, 4));
+        header.setOpaque(false);
+        header.add(context, BorderLayout.NORTH);
+        header.add(prompt, BorderLayout.CENTER);
+        add(header, BorderLayout.NORTH);
 
         JPanel answerPanel = new JPanel(new GridLayout(0, 1, 0, 6));
         answerPanel.setOpaque(false);
@@ -87,6 +94,11 @@ public final class QuestionView extends JPanel {
         footer.add(continueButton, BorderLayout.EAST);
         add(footer, BorderLayout.SOUTH);
         closeQuestion();
+    }
+
+    public void setQuestionContext(String text) {
+        context.setText(Objects.requireNonNull(text, "context"));
+        context.setVisible(!text.isBlank());
     }
 
     public void showQuestion(String text, List<String> options) {

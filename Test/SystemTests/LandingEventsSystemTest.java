@@ -14,7 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.*;
 
-/** רוני: שאלות, הפתעות, שרשראות אירועים וטעינת מאגר השאלות. */
+/** שאלות, הפתעות, שרשראות אירועים וטעינת מאגר השאלות. */
 @Tag("system")
 @Tag("iteration2")
 class LandingEventsSystemTest {
@@ -81,12 +81,28 @@ class LandingEventsSystemTest {
         }
     }
 
-    /** ST-I2-19/20/21: שלוש הפתעות תנועה נבדקות בזרימת נחיתה אמיתית. */
+    /** ST-I2-19/20/21: FR-27 shows each movement surprise before applying it once. */
     @ParameterizedTest @CsvSource({"0,FINISHED,-1", "20,CASTLE,-1", "30,COMMON_PATH,46"})
     void movementSurpriseAppliesExactlyOneEffect(int randomValue, TokenState state, int destination) {
         try (Fixture f = new Fixture(Difficulty.MEDIUM, eventBoard(Difficulty.MEDIUM, Difficulty.EASY))) {
-            f.start(); f.common(f.redToken(), 48); f.surprise(randomValue);
-            f.roll(1, 2); f.select(f.redToken()); f.acknowledge();
+            f.start();
+            f.common(f.redToken(), 48);
+            f.surprise(randomValue);
+            f.roll(1, 2);
+            f.select(f.redToken());
+
+            assertTrue(f.eventText().contains("Surprise:"), f.eventText());
+            f.assertPosition(f.redToken(), 49);
+            f.assertRedTurn();
+
+            edt(() -> {
+                JButton proceed = button(f.eventHost, "Continue");
+                proceed.doClick(0);
+                proceed.doClick(0);
+                return null;
+            });
+            f.acknowledge();
+
             assertEquals(state, f.redToken().getState());
             if (destination < 0) assertNull(f.redToken().getPosition()); else f.assertPosition(f.redToken(), destination);
             f.assertBlueTurn(); f.assertHealthy();

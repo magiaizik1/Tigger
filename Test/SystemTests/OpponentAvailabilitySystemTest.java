@@ -9,7 +9,7 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-/** Ofri with Roni: FR-27, no eligible opponent must not strand the event UI. */
+/**: FR-27, no eligible opponent must not strand the event UI. */
 @Tag("system")
 @Tag("iteration2")
 class OpponentAvailabilitySystemTest {
@@ -49,6 +49,8 @@ class OpponentAvailabilitySystemTest {
             }
             Map<Integer, String> before = opponents(f.game());
             f.surprise(10); f.roll(1, 2); f.select(f.redToken());
+            assertTrue(f.eventText().contains("Surprise:"), f.eventText());
+            f.click("Continue");
             assertTrue(f.eventText().contains("No opponent has a backward candidate"), f.eventText());
             assertTrue(f.landings.getPendingEvent().isEmpty());
             f.assertPosition(f.redToken(), 49); f.assertRedTurn();

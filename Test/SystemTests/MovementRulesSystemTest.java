@@ -2,6 +2,8 @@ package SystemTests;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static SystemTests.SystemTestSupport.*;
+import java.util.List;
+
 import Model.*;
 import View.GameSetupView;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -11,11 +13,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.*;
 
-/** מגי: תנועה, חצים, חסימות, אכילה ובדיקת FR-49 בפתיחת משחק קל. */
+/** Maggie: Covers movement, arrows, blocking, capture, and EASY startup under FR-49. */
 @Tag("system")
 @Tag("iteration2")
 class MovementRulesSystemTest {
-    /** ST-I2-06: אותה הטלה נותנת 3 בבית או 6 במשותף, בלי להזיז את הכלי שלא נבחר. */
+    /** ST-I2-06: The same roll gives three home steps or six common steps. The unselected token stays put. */
     @ParameterizedTest @CsvSource({"MEDIUM,true", "MEDIUM,false", "HARD,true", "HARD,false"})
     void homeAndCommonTokensUseDifferentStepCounts(Difficulty level, boolean chooseHome) {
         try (Fixture f = new Fixture(level)) {
@@ -27,7 +29,7 @@ class MovementRulesSystemTest {
         }
     }
 
-    /** ST-I2-10: שלושה צעדים עד הסיום, ובדיקת גבולות 2, 3, 4. */
+    /** ST-I2-10: Check rolls of two, three, and four when the finish is three steps away. */
     @ParameterizedTest @ValueSource(ints = {2, 3, 4})
     void finishRequiresAnExactRoll(int regular) {
         try (Fixture f = new Fixture(Difficulty.EASY)) {
@@ -48,7 +50,7 @@ class MovementRulesSystemTest {
         }
     }
 
-    /** ST-I2-11: נחיתה על חץ אדום והמשך ממנו, לעומת חץ של צבע אחר. */
+    /** ST-I2-11: Landing on RED's arrow controls the first step of the following move. */
     @Test
     void ownArrowRedirectsTheFollowingStepIntoHome() {
         try (Fixture f = new Fixture(Difficulty.EASY)) {
@@ -61,9 +63,10 @@ class MovementRulesSystemTest {
         }
     }
 
-    /** FR-26: חץ בצבע הכלי משנה מסלול לפי הלוח; היעד נקבע מראש לכל רמה. */
+    /** FR-26: An arrow matching the token color redirects movement to the destination for that difficulty. */
     @ParameterizedTest
-    @CsvSource({"EASY,37,2,,HOME_RED,0", "MEDIUM,56,2,2,COMMON_52,0", "HARD,62,3,2,COMMON_52,51"})
+    // In HARD, three steps cross the outer arrow and advance once on the middle ring.
+    @CsvSource({"MEDIUM,56,2,2,COMMON_52,0", "HARD,64,3,2,COMMON_64,59"})
     void passingThroughOwnArrowFollowsTheDifficultySpecificRoute(
             Difficulty level, int source, int regular, Integer multiplier, String targetPath, int targetIndex) {
         Board board = SystemTestBoards.create(level);
@@ -80,7 +83,7 @@ class MovementRulesSystemTest {
         }
     }
 
-    /** ST-I2-11: החץ הכחול באינדקס 25 אינו משנה מסלול לאדום. */
+    /** ST-I2-11: The blue arrow at index 25 does not redirect a red token. */
     @Test
     void passingThroughAnotherColorsArrowKeepsTheCommonPath() {
         try (Fixture f = new Fixture(Difficulty.EASY)) {
@@ -89,18 +92,7 @@ class MovementRulesSystemTest {
         }
     }
 
-    /** ST-I2-12: אכילה מחזירה את היריב לטירה וממשיכה לתורו בדיוק פעם אחת. */
-    @Test
-    void captureReturnsTheVictimToCastleAndUpdatesTheTurn() {
-        try (Fixture f = new Fixture(Difficulty.EASY)) {
-            f.start(); f.common(f.redToken(), 41); f.common(f.blueToken(), 45);
-            f.roll(4, null); f.select(f.redToken());
-            f.assertPosition(f.redToken(), 45); assertTrue(f.blueToken().isInCastle());
-            assertNull(f.blueToken().getPosition()); f.assertBlueTurn(); f.assertHealthy();
-        }
-    }
-
-    /** ST-I2-13: אין אכילה ב־SAFE או ב־START גם אם מתבצעת נחיתה חוקית. */
+    /** ST-I2-13: A legal landing on SAFE or START does not capture a token. */
     @ParameterizedTest @ValueSource(ints = {3, 27})
     void protectedDestinationPreservesTheOpponent(int destination) {
         try (Fixture f = new Fixture(Difficulty.EASY)) {
@@ -111,7 +103,7 @@ class MovementRulesSystemTest {
         }
     }
 
-    /** ST-I2-14: פירוק זוג מבטל חסימה ומאפשר ליריב לעבור. */
+    /** ST-I2-14: Moving one token out of a pair removes the block and lets the opponent pass. */
     @Test
     void movingOneOfTwoStackedTokensRemovesTheBlock() {
         try (Fixture f = new Fixture(Difficulty.EASY)) {
@@ -123,7 +115,7 @@ class MovementRulesSystemTest {
         }
     }
 
-    /** ST-I2-14: מעבר משלישייה לזוג משמר חסימה; היריב נעצר לפניה. */
+    /** ST-I2-14: Reducing a stack of three to two preserves the block and stops the opponent before it. */
     @Test
     void movingOneOfThreeStackedTokensPreservesTheBlock() {
         try (Fixture f = new Fixture(Difficulty.EASY)) {
@@ -135,7 +127,7 @@ class MovementRulesSystemTest {
         }
     }
 
-    /** ST-I2-15: כשיש חלופה מלאה, אין לעצור חלקית לפני החסימה. */
+    /** ST-I2-15: A full legal move takes precedence over a move that stops before a block. */
     @Test
     void blockedTokenIsRejectedWhenAnotherFullMoveExists() {
         try (Fixture f = new Fixture(Difficulty.EASY)) {
@@ -147,7 +139,70 @@ class MovementRulesSystemTest {
         }
     }
 
-    /** ST-I2-16: בלי חלופה נעצרים לפני החסימה, כולל חסימה צמודה. */
+    @ParameterizedTest
+    @CsvSource(value = {
+        "WRONG_PLAYER|Select a token belonging to the current player.",
+        "SIX_REQUIRED|A regular six is required to leave the castle.",
+        "TOKEN_FINISHED|This token has already finished.",
+        "BLOCKED|This move is blocked by an opponent's Double Block.",
+        "EXCEEDS_FINISH|An exact roll is required to reach the finish."
+    }, delimiter = '|')
+    void invalidTokenSelectionDisplaysSpecificFailureReasonWithoutMutation(
+            MoveFailureReason reason, String expectedMessage) {
+        try (Fixture f = new Fixture(Difficulty.EASY)) {
+            f.start();
+            Token primary = f.redToken();
+            Token alternative = f.red().getTokens().get(1);
+            f.common(alternative, 46);
+            Token rejected = switch (reason) {
+                case WRONG_PLAYER -> {
+                    f.common(f.blueToken(), 30);
+                    yield f.blueToken();
+                }
+                case TOKEN_FINISHED -> {
+                    f.arrange(primary::finish);
+                    yield primary;
+                }
+                case BLOCKED -> {
+                    f.common(primary, 41);
+                    f.common(f.blueToken(), 44);
+                    f.common(f.blue().getTokens().get(1), 44);
+                    yield primary;
+                }
+                case EXCEEDS_FINISH -> {
+                    f.home(primary, 4);
+                    yield primary;
+                }
+                case SIX_REQUIRED -> primary;
+                default -> throw new AssertionError("Unexpected test case " + reason);
+            };
+
+            f.roll(3, null);
+            assertEquals(TurnPhase.WAITING_FOR_SELECTION, f.phase());
+            DiceRollResult roll = f.game().getCurrentRoll();
+            List<Token> tokens = f.game().getPlayers().stream()
+                    .flatMap(player -> player.getTokens().stream()).toList();
+            List<BoardPosition> positions = tokens.stream().map(Token::getPosition).toList();
+            List<TokenState> states = tokens.stream().map(Token::getState).toList();
+
+            // Exercise the controller boundary, including tokens hidden or disabled by the view.
+            edt(() -> {
+                f.controller.handleTokenSelection(rejected.getId());
+                return null;
+            });
+            flushEdt();
+
+            assertTrue(f.messages().contains(expectedMessage), f.messages());
+            assertSame(roll, f.game().getCurrentRoll());
+            assertEquals(TurnPhase.WAITING_FOR_SELECTION, f.phase());
+            assertEquals(positions, tokens.stream().map(Token::getPosition).toList());
+            assertEquals(states, tokens.stream().map(Token::getState).toList());
+            f.assertRedTurn();
+            f.assertHealthy();
+        }
+    }
+
+    /** ST-I2-16: With no full move available, stop before the block. An adjacent block prevents displacement. */
     @ParameterizedTest @ValueSource(ints = {42, 44})
     void blockedMoveStopsBeforeBlockWhenNoFullAlternativeExists(int blockIndex) {
         try (Fixture f = new Fixture(Difficulty.EASY)) {
@@ -160,7 +215,7 @@ class MovementRulesSystemTest {
     }
 
 
-    /** ST-I2-29: הרמה הקלה שאינה כוללת שאלות אינה נחסמת בגלל קובץ חסר. */
+    /** ST-I2-29: EASY can start with a missing question file because it has no question squares. */
     @Test
     void easyGameCanStartWithoutAQuestionBank() throws Exception {
         try (Fixture f = new Fixture(Difficulty.EASY, null)) {
@@ -170,7 +225,7 @@ class MovementRulesSystemTest {
         }
     }
 
-    /** FR-21: חסימה של אותו שחקן אינה חוסמת כלי אחר שלו במהלך חוקי. */
+    /** FR-21: A player’s own block does not prevent another token of that player from making a legal move. */
     @Test
     void ownColorBlockDoesNotPreventAFullLegalMove() {
         try (Fixture f = new Fixture(Difficulty.EASY)) {

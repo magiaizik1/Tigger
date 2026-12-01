@@ -110,6 +110,13 @@ public final class TurnManager {
         Objects.requireNonNull(game, "game is required");
         Objects.requireNonNull(result, "result is required");
 
+        // Reject rolls for another game or difficulty before mutating turn state.
+        if (game.getTurnManager() != this
+                || result.getDifficulty() != game.getDifficulty()) {
+            throw new IllegalArgumentException(
+                    "Roll does not belong to this game");
+        }
+
         if (!canRoll()) {
             throw new IllegalStateException(
                     "Cannot roll outside an active roll phase");
