@@ -7,7 +7,7 @@ import java.util.Objects;
 
 /**
  * Represents the current state of a Ludo game.
- * Iteration 1 - game state management.
+ * Build 2 - game state management.
  */
 
 
@@ -33,8 +33,8 @@ import java.util.Objects;
  * Game performs basic constructor validation but does not duplicate
  * validation or game rules owned by other components.
  *
- * Iteration 1 does not include actual token movement, captures,
- * or the execution of special-square effects.
+ * In Build 2, movement, captures and special-square effects are
+ * executed by the dedicated model services; Game stores shared state.
  */
 
 public class Game {
@@ -133,7 +133,6 @@ public class Game {
     public Token findTokenById(int tokenId) {
         for (Player player : players) {
             Token token = player.getTokenById(tokenId);
-
             if (token != null) {
                 return token;
             }
