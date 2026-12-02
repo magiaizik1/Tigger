@@ -2,6 +2,8 @@ package View;
 
 import java.awt.BorderLayout;
 import java.awt.Color;
+import java.awt.Dimension;
+import java.awt.Insets;
 import java.awt.Font;
 import java.awt.GridLayout;
 import java.util.List;
@@ -27,7 +29,27 @@ public final class QuestionView extends JPanel {
     private static final Color BUTTON_TEXT = new Color(55, 32, 17);
     private static final Color DISABLED_BUTTON = new Color(65, 74, 94);
 
-    private final JTextArea prompt = new JTextArea();
+    private final JTextArea prompt = new JTextArea() {
+        @Override
+        public Dimension getPreferredSize() {
+            if (QuestionView.this.getParent() == null
+                    || QuestionView.this.getParent().getWidth() <= 0) {
+                return super.getPreferredSize();
+            }
+            Insets cardInsets = QuestionView.this.getInsets();
+            Insets textInsets = getInsets();
+            int width = Math.max(1, QuestionView.this.getParent().getWidth()
+                    - cardInsets.left - cardInsets.right);
+
+            // Measure wrapping before BorderLayout allocates the question header.
+            javax.swing.text.View textView = getUI().getRootView(this);
+            textView.setSize(Math.max(1, width - textInsets.left - textInsets.right),
+                    Integer.MAX_VALUE);
+            int height = (int) Math.ceil(textView.getPreferredSpan(
+                    javax.swing.text.View.Y_AXIS)) + textInsets.top + textInsets.bottom;
+            return new Dimension(width, height);
+        }
+    };
     private final JLabel context = new JLabel();
     private final JLabel feedback = new JLabel(" ");
     private final JButton continueButton = new JButton("Continue");
@@ -37,18 +59,18 @@ public final class QuestionView extends JPanel {
     public QuestionView(IntConsumer onAnswer) {
         Objects.requireNonNull(onAnswer, "onAnswer");
 
-        setLayout(new BorderLayout(0, 10));
+        setLayout(new BorderLayout(0, 4));
         setBackground(CARD);
         setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createLineBorder(BORDER),
-                BorderFactory.createEmptyBorder(10, 12, 10, 12)));
+                BorderFactory.createEmptyBorder(5, 12, 5, 12)));
 
         prompt.setEditable(false);
         prompt.setLineWrap(true);
         prompt.setWrapStyleWord(true);
         prompt.setBackground(CARD);
         prompt.setForeground(TEXT);
-        prompt.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 16));
+        prompt.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 13));
         context.setForeground(TEXT);
         context.setVisible(false);
         JPanel header = new JPanel(new BorderLayout(0, 4));
@@ -57,7 +79,7 @@ public final class QuestionView extends JPanel {
         header.add(prompt, BorderLayout.CENTER);
         add(header, BorderLayout.NORTH);
 
-        JPanel answerPanel = new JPanel(new GridLayout(0, 1, 0, 6));
+        JPanel answerPanel = new JPanel(new GridLayout(0, 1, 0, 4));
         answerPanel.setOpaque(false);
         for (int index = 0; index < answers.length; index++) {
             int selectedIndex = index;
@@ -77,7 +99,7 @@ public final class QuestionView extends JPanel {
         add(answerPanel, BorderLayout.CENTER);
 
         feedback.setForeground(MUTED);
-        feedback.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 14));
+        feedback.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 13));
         styleButton(continueButton, GOLD, BUTTON_TEXT);
         continueButton.addActionListener(event -> {
             // Clear the callback before invoking it to prevent a second submission.
@@ -147,10 +169,10 @@ public final class QuestionView extends JPanel {
         button.setOpaque(true);
         button.setBackground(background);
         button.setForeground(foreground);
-        button.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 14));
+        button.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 13));
         button.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createLineBorder(BORDER),
-                BorderFactory.createEmptyBorder(10, 18, 10, 18)));
+                BorderFactory.createEmptyBorder(3, 12, 3, 12)));
     }
 
     private void clearContinue() {

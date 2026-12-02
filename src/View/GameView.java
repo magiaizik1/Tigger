@@ -130,6 +130,11 @@ public class GameView extends JPanel implements GameStateListener {
 
     private final JTextArea messageArea;
     private final JButton rollButton;
+    private static final int SIDEBAR_WIDTH = 500;
+
+    private final JPanel controls;
+    private final JPanel eventHost;
+    private boolean controlsOnSide;
 
     private Difficulty displayedDifficulty;
     private DiceRollResult displayedRoll;
@@ -144,14 +149,19 @@ public class GameView extends JPanel implements GameStateListener {
     private boolean diceAnimating;
 
     public GameView() {
-        setLayout(new BorderLayout(10, 10));
+        this(new JPanel(new BorderLayout()));
+    }
+
+    public GameView(JPanel eventHost) {
+        this.eventHost = eventHost;
+        setLayout(new BorderLayout(8, 8));
         setBackground(BACKGROUND);
-        setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
+        setBorder(BorderFactory.createEmptyBorder(8, 10, 8, 10));
 
         boardView = new BoardView();
 
         currentPlayerLabel = createLabel(
-                "Waiting for players", 27, Font.BOLD, TEXT);
+                "Waiting for players", 22, Font.BOLD, TEXT);
 
         playerColorLabel = createLabel(
                 "Color: -", 13, Font.BOLD, MUTED);
@@ -192,7 +202,7 @@ public class GameView extends JPanel implements GameStateListener {
                 new Font(Font.SANS_SERIF, Font.BOLD, 16));
         rollButton.setOpaque(true);
         rollButton.setFocusPainted(false);
-        rollButton.setPreferredSize(new Dimension(145, 48));
+        rollButton.setPreferredSize(new Dimension(132, 42));
         rollButton.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createLineBorder(BORDER),
                 BorderFactory.createEmptyBorder(10, 18, 10, 18)));
@@ -202,15 +212,15 @@ public class GameView extends JPanel implements GameStateListener {
         playerCard = createCard();
         playerCard.setLayout(new BorderLayout(12, 0));
 
-        JPanel identity = transparentPanel(new GridLayout(2, 1, 0, 4));
-        identity.add(currentPlayerLabel);
-        identity.add(playerColorLabel);
+        JPanel identity = transparentPanel(new BorderLayout(0, 2));
+        identity.add(currentPlayerLabel, BorderLayout.NORTH);
+        identity.add(playerColorLabel, BorderLayout.SOUTH);
 
-        JPanel metadata = transparentPanel(new GridLayout(2, 1, 0, 4));
+        JPanel metadata = transparentPanel(new BorderLayout(0, 2));
         timerLabel.setHorizontalAlignment(SwingConstants.RIGHT);
         difficultyLabel.setHorizontalAlignment(SwingConstants.RIGHT);
-        metadata.add(timerLabel);
-        metadata.add(difficultyLabel);
+        metadata.add(timerLabel, BorderLayout.NORTH);
+        metadata.add(difficultyLabel, BorderLayout.SOUTH);
 
         playerCard.add(identity, BorderLayout.CENTER);
         playerCard.add(metadata, BorderLayout.EAST);
@@ -220,14 +230,14 @@ public class GameView extends JPanel implements GameStateListener {
         boardCard.add(boardView, BorderLayout.CENTER);
 
         JPanel diceCard = createCard();
-        diceCard.setLayout(new BorderLayout(12, 0));
+        diceCard.setLayout(new BorderLayout(6, 0));
 
         JLabel lastRollLabel = createLabel(
                 "LAST ROLL", 11, Font.BOLD, GOLD);
 
         // Equal columns avoid wrapping one die onto another row.
         JPanel diceValues = transparentPanel(
-                new GridLayout(1, 2, 12, 0));
+                new GridLayout(1, 2, 6, 0));
         diceValues.add(regularDieLabel);
         diceValues.add(specialDieLabel);
 
@@ -237,11 +247,10 @@ public class GameView extends JPanel implements GameStateListener {
         results.add(stepsLabel, BorderLayout.SOUTH);
 
         JPanel buttonPanel = transparentPanel(
-                new FlowLayout(FlowLayout.CENTER, 0, 12));
+                new FlowLayout(FlowLayout.CENTER, 0, 4));
         buttonPanel.add(rollButton);
 
         diceCard.add(results, BorderLayout.CENTER);
-        diceCard.add(buttonPanel, BorderLayout.EAST);
 
         JPanel statusCard = createCard();
         statusCard.setLayout(new BorderLayout(0, 4));
@@ -254,22 +263,26 @@ public class GameView extends JPanel implements GameStateListener {
         messages.setHorizontalScrollBarPolicy(
                 JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
         statusCard.add(messages, BorderLayout.CENTER);
+        statusCard.add(buttonPanel, BorderLayout.EAST);
 
         JLabel simulationLabel = createLabel(
                 "Gold outline: selected token / double block.",
                 11, Font.PLAIN, MUTED);
 
-        JPanel actions = transparentPanel(new BorderLayout(0, 8));
+        JPanel actions = transparentPanel(new BorderLayout(0, 6));
         actions.add(diceCard, BorderLayout.NORTH);
         actions.add(statusCard, BorderLayout.CENTER);
+        boardCard.add(simulationLabel, BorderLayout.SOUTH);
 
-        JPanel bottom = transparentPanel(new BorderLayout(0, 6));
-        bottom.add(actions, BorderLayout.CENTER);
-        bottom.add(simulationLabel, BorderLayout.SOUTH);
+        controls = transparentPanel(new BorderLayout(0, 4));
+        controls.add(actions, BorderLayout.NORTH);
+        controls.add(eventHost, BorderLayout.CENTER);
+
+        eventHost.setOpaque(false);
 
         add(playerCard, BorderLayout.NORTH);
         add(boardCard, BorderLayout.CENTER);
-        add(bottom, BorderLayout.SOUTH);
+        add(controls, BorderLayout.SOUTH);
 
         updateDiceLabels();
         applyControlAvailability();
@@ -289,6 +302,26 @@ public class GameView extends JPanel implements GameStateListener {
                 }
             }
         });
+    }
+
+    @Override
+    public void doLayout() {
+        boolean useSidebar = getWidth() >= 960
+                || (getWidth() >= 776 && getHeight() < 720);
+        if (useSidebar != controlsOnSide) {
+            controlsOnSide = useSidebar;
+            BorderLayout layout = (BorderLayout) getLayout();
+
+            layout.removeLayoutComponent(controls);
+            layout.addLayoutComponent(controls,
+                    useSidebar ? BorderLayout.EAST : BorderLayout.SOUTH);
+            controls.setPreferredSize(useSidebar ? new Dimension(SIDEBAR_WIDTH, 0) : null);
+
+        }
+        int controlsWidth = useSidebar ? SIDEBAR_WIDTH
+                : getWidth() - getInsets().left - getInsets().right;
+        eventHost.setSize(Math.max(0, controlsWidth), eventHost.getHeight());
+        super.doLayout();
     }
 
     private static JPanel transparentPanel(
@@ -313,7 +346,7 @@ public class GameView extends JPanel implements GameStateListener {
         panel.setBackground(CARD);
         panel.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createLineBorder(BORDER),
-                BorderFactory.createEmptyBorder(10, 12, 10, 12)));
+                BorderFactory.createEmptyBorder(6, 8, 6, 8)));
         return panel;
     }
 
@@ -421,7 +454,7 @@ public class GameView extends JPanel implements GameStateListener {
 
         playerCard.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createMatteBorder(0, 5, 0, 0, accent),
-                BorderFactory.createEmptyBorder(10, 12, 10, 12)));
+                BorderFactory.createEmptyBorder(6, 8, 6, 8)));
 
     }
 
@@ -818,12 +851,12 @@ private void animateDiceRoll() {
 
         @Override
         public int getIconWidth() {
-            return 62;
+            return 44;
         }
 
         @Override
         public int getIconHeight() {
-            return 62;
+            return 44;
         }
 
         @Override
@@ -833,7 +866,8 @@ private void animateDiceRoll() {
             Graphics2D g = (Graphics2D) graphics.create();
 
             try {
-                g.translate(x + 5 + offset, y + 5 - offset);
+                g.translate(x + 3 + offset, y + 3 - offset);
+                g.scale(0.7, 0.7);
                 g.setRenderingHint(
                         RenderingHints.KEY_ANTIALIASING,
                         RenderingHints.VALUE_ANTIALIAS_ON);
