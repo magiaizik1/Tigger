@@ -15,6 +15,8 @@ import java.util.Set;
 
 /**
  * Reads a UTF-8 question bank from a packaged resource or a supplied file.
+ * Used for initial SQLite database seeding, importing and testing.
+ * This repository is read-only.
  */
 public final class FileQuestionRepository implements QuestionRepository {
 
@@ -66,7 +68,7 @@ public final class FileQuestionRepository implements QuestionRepository {
     @Override
     public void saveAll(List<Question> questions) {
         throw new UnsupportedOperationException(
-                "Question bank editing is planned for iteration 3.");
+                "The TSV question repository is read-only.");
     }
 
     private BufferedReader openReader() throws IOException {

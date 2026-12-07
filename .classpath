@@ -8,5 +8,9 @@
 		</attributes>
 	</classpathentry>
 	<classpathentry kind="con" path="org.eclipse.jdt.junit.JUNIT_CONTAINER/5"/>
+	<classpathentry kind="lib" path="C:/Users/USER/.p2/pool/plugins/junit-jupiter-params_5.11.4.jar"/>
+	<classpathentry kind="lib" path="lib/slf4j-api-1.7.36.jar"/>
+	<classpathentry kind="lib" path="lib/slf4j-nop-1.7.36.jar"/>
+	<classpathentry kind="lib" path="lib/sqlite-jdbc-3.46.1.0.jar"/>
 	<classpathentry kind="output" path="bin"/>
 </classpath>
