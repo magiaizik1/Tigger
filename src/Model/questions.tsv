@@ -30,3 +30,5 @@
 30	HARD	1	What is the purpose of mocking in unit tests?	Compile faster	Replace dependencies with controlled substitutes	Encrypt source	Avoid assertions
 31	MEDIUM	2	A form accepts ages 18–65 inclusive. Which values test both limits and the adjacent invalid values?	18, 30, 50, 65	20, 30, 40, 50	17, 18, 65, 66	1, 10, 70, 100
 32	HARD	2	A price display and an audit log both need updates whenever prices change. Which pattern lets them subscribe without the price model knowing their concrete classes?	Adapter	Singleton	Observer	Builder
+33	EASY	1	What is the main purpose of code refactoring?	Add new features	Improve code structure without changing behavior	Remove all tests	Change system requirements
+34	MEDIUM	3	A class creates concrete objects directly. Which design pattern lets subclasses decide which object to create?	Observer	Singleton	Strategy	Factory Method
