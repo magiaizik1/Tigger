@@ -66,6 +66,7 @@ public class GameSetupView extends JPanel {
     private final List<PlayerColor> savedColors = new ArrayList<>();
 
     private JButton startButton;
+    private JButton backButton;
     private JLabel errorLabel;
     private JPanel playersPanel;
 
@@ -206,8 +207,10 @@ public class GameSetupView extends JPanel {
                 "Start a game with the selected settings.");
 
         JPanel actionPanel = new JPanel(
-                new FlowLayout(FlowLayout.CENTER, 0, 0));
+                new FlowLayout(FlowLayout.CENTER, 12, 0));
         actionPanel.setOpaque(false);
+        backButton = new JButton("BACK");
+        actionPanel.add(backButton);
         actionPanel.add(startButton);
 
         footer.add(errorLabel, BorderLayout.NORTH);
@@ -433,6 +436,22 @@ public class GameSetupView extends JPanel {
         if (action != null) {
             startButton.addActionListener(event -> action.run());
         }
+    }
+
+    public void setBackAction(Runnable action) {
+        for (ActionListener listener : backButton.getActionListeners()) {
+            backButton.removeActionListener(listener);
+        }
+        backButton.setEnabled(action != null);
+        if (action != null) backButton.addActionListener(e -> action.run());
+    }
+
+    public void setBusy(boolean busy) {
+        startButton.setEnabled(!busy);
+        playerCountComboBox.setEnabled(!busy);
+        difficultyComboBox.setEnabled(!busy);
+        nameFields.forEach(field -> field.setEnabled(!busy));
+        colorSelectors.forEach(field -> field.setEnabled(!busy));
     }
 
     /**
