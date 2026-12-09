@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ExecutionException;
+import java.util.function.Function;
 
 /** Coordinates authenticated administration and background I/O. */
 public final class QuestionAdminController {
@@ -17,9 +18,11 @@ public final class QuestionAdminController {
     private final AdminAuthService auth;
     private final AdminLoginView loginView;
     private final QuestionAdminView adminView;
+    private final Function<char[], Optional<AdminSession>> authenticate;
     private AdminSession session;
     private boolean busy;
     private boolean loggingIn;
+    private boolean questionBankLoaded;
     private volatile long requestVersion;
     private final Object loginLock = new Object();
     private Runnable showAdmin = () -> {};
@@ -27,6 +30,14 @@ public final class QuestionAdminController {
 
     public QuestionAdminController(QuestionAdminService service, AdminAuthService auth,
                                    AdminLoginView loginView, QuestionAdminView adminView) {
+        this(service, auth, loginView, adminView, auth::authenticate);
+    }
+
+    // Package-private seam for deterministic asynchronous login tests.
+    QuestionAdminController(QuestionAdminService service, AdminAuthService auth,
+                            AdminLoginView loginView, QuestionAdminView adminView,
+                            Function<char[], Optional<AdminSession>> authenticate) {
+        this.authenticate = Objects.requireNonNull(authenticate);
         this.service = Objects.requireNonNull(service);
         this.auth = Objects.requireNonNull(auth);
         this.loginView = Objects.requireNonNull(loginView);
@@ -70,7 +81,7 @@ public final class QuestionAdminController {
                 try {
                     synchronized (loginLock) {
                         if (version != requestVersion) return Optional.empty();
-                        Optional<AdminSession> result = auth.authenticate(copy);
+                        Optional<AdminSession> result = authenticate.apply(copy);
                         if (version != requestVersion) {
                             result.ifPresent(auth::logout);
                             return Optional.empty();
@@ -99,6 +110,7 @@ public final class QuestionAdminController {
                 loginView.setBusy(false);
                 if (result.isEmpty()) { loginView.showError("Login failed. Check your password."); return; }
                 session = result.get();
+                questionBankLoaded = false;
                 adminView.clearQuestions();
                 showAdmin.run();
                 refreshQuestions();
@@ -114,6 +126,7 @@ public final class QuestionAdminController {
         ++requestVersion;
         if (session != null) auth.logout(session);
         session = null;
+        questionBankLoaded = false;
         busy = loggingIn = false;
         loginView.setBusy(false);
         loginView.clearPassword();
@@ -156,6 +169,10 @@ public final class QuestionAdminController {
         }
         if (busy) return;
         if (session == null || !auth.isAuthorized(session)) { adminView.showError("Administrator login required."); return; }
+        if (mutation != null && !questionBankLoaded) {
+            adminView.showError("Question bank unavailable. Reopen management to reload.");
+            return;
+        }
         AdminSession expected = session;
         long version = ++requestVersion;
         busy = true;
@@ -184,26 +201,34 @@ public final class QuestionAdminController {
                     OperationResult result = get();
                     if (result.error() != null) {
                         if (result.committed()) {
-                            adminView.clearQuestions();
+                            invalidateQuestionBank();
                             adminView.showError(success + " Refresh failed. Reopen management to reload.");
                         } else {
-                            if (mutation == null) adminView.clearQuestions();
+                            if (mutation == null) invalidateQuestionBank();
                             adminView.showError(result.error());
                         }
                         return;
                     }
                     adminView.setQuestions(result.questions());
+                    questionBankLoaded = true;
                     String warning = bankWarning(result.questions());
                     if (success != null || !warning.isEmpty())
                         adminView.showSuccess((success == null ? "" : success + " ") + warning);
                 } catch (InterruptedException ex) {
                     Thread.currentThread().interrupt();
+                    invalidateQuestionBank();
                     adminView.showError("Operation interrupted. Reload before retrying.");
                 } catch (ExecutionException ex) {
+                    invalidateQuestionBank();
                     adminView.showError("Operation status unknown. Reload before retrying.");
                 }
             }
         }.execute();
+    }
+
+    private void invalidateQuestionBank() {
+        questionBankLoaded = false;
+        adminView.clearQuestions();
     }
 
     private static String bankWarning(List<Question> questions) {

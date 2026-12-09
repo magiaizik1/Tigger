@@ -35,6 +35,7 @@ public class QuestionAdminView extends JPanel {
     private Integer selectedQuestionId;
     private List<Question> questions = List.of();
     private boolean busy;
+    private boolean questionBankAvailable;
     private Runnable addAction, updateAction, logoutAction;
     private IntConsumer deleteAction;
 
@@ -112,7 +113,11 @@ public class QuestionAdminView extends JPanel {
 
     private void loadSelection() {
         int row = questionsTable.getSelectedRow();
-        if (row < 0) { selectedQuestionId = null; updateButtons(); return; }
+        if (row < 0) {
+            if (selectedQuestionId != null) resetEditor();
+            updateButtons();
+            return;
+        }
         Question q = questions.get(questionsTable.convertRowIndexToModel(row));
         selectedQuestionId = q.getId();
         questionText.setText(q.getText());
@@ -131,6 +136,8 @@ public class QuestionAdminView extends JPanel {
             tableModel.addRow(new Object[]{q.getId(), q.getText(), q.getDifficulty().name(),
                     a.get(0), a.get(1), a.get(2), a.get(3), a.get(q.getCorrectOptionIndex())});
         }
+        questionBankAvailable = true;
+        updateButtons();
         statusLabel.setText(this.questions.isEmpty() ? "No questions." : this.questions.size() + " questions.");
     }
 
@@ -149,20 +156,24 @@ public class QuestionAdminView extends JPanel {
         updateButtons();
     }
     private void updateButtons() {
-        addButton.setEnabled(!busy && selectedQuestionId == null);
-        updateButton.setEnabled(!busy && selectedQuestionId != null);
-        deleteButton.setEnabled(!busy && selectedQuestionId != null);
+        addButton.setEnabled(!busy && questionBankAvailable && selectedQuestionId == null);
+        updateButton.setEnabled(!busy && questionBankAvailable && selectedQuestionId != null);
+        deleteButton.setEnabled(!busy && questionBankAvailable && selectedQuestionId != null);
         clearButton.setEnabled(!busy);
         logoutButton.setEnabled(!busy);
     }
     public void clearForm() {
         questionsTable.clearSelection();
+        resetEditor();
+        updateButtons();
+    }
+
+    private void resetEditor() {
         selectedQuestionId = null;
         questionText.setText("");
         for (JTextField field : answerFields) field.setText("");
         difficultyBox.setSelectedIndex(0);
         correctAnswerGroup.clearSelection();
-        updateButtons();
     }
     public void setAddAction(Runnable action) { addAction = action; }
     public void setUpdateAction(Runnable action) { updateAction = action; }
@@ -184,6 +195,8 @@ public class QuestionAdminView extends JPanel {
     public Difficulty getSelectedDifficulty() { return (Difficulty) difficultyBox.getSelectedItem(); }
     public void clearQuestions() {
         setQuestions(List.of());
+        questionBankAvailable = false;
+        updateButtons();
         statusLabel.setText(" ");
         statusLabel.setToolTipText(null);
     }
