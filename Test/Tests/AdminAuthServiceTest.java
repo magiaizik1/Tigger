@@ -12,6 +12,9 @@ import org.junit.jupiter.api.Test;
 
 import Model.AdminAuthService;
 import Model.AdminSession;
+import org.junit.jupiter.api.AfterEach;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Unit tests for administrator authentication and session management.
@@ -24,6 +27,7 @@ class AdminAuthServiceTest {
     private byte[] salt;
     private byte[] hash;
     private AdminAuthService service;
+    private final List<AdminSession> sessions = new ArrayList<>();
 
     @BeforeEach
     void setUp() throws Exception {
@@ -50,15 +54,40 @@ class AdminAuthServiceTest {
 
         service = new AdminAuthService(hash, salt, ITERATIONS);
     }
+    @AfterEach
+    void tearDown() {
+
+        for (AdminSession session : sessions) {
+            session.invalidate();
+        }
+
+        sessions.clear();
+
+        if (hash != null) {
+            Arrays.fill(hash, (byte) 0);
+        }
+
+        if (salt != null) {
+            Arrays.fill(salt, (byte) 0);
+        }
+    }
 
     private char[] validPassword() {
         return "TestPassword123".toCharArray();
     }
 
     private AdminSession login() {
-        return service.authenticate(validPassword()).orElseThrow();
+        return login(service);
     }
 
+    private AdminSession login(AdminAuthService authService) {
+        AdminSession session = authService
+                .authenticate(validPassword())
+                .orElseThrow();
+
+        sessions.add(session);
+        return session;
+    }
    
     @Test
     void correctPasswordCreatesAuthenticatedSession() {
@@ -116,7 +145,7 @@ class AdminAuthServiceTest {
 
         char[] password = validPassword();
 
-        service.authenticate(password).orElseThrow();
+        sessions.add(service.authenticate(password).orElseThrow());
 
         assertArrayEquals(
                 new char[password.length], password);
@@ -241,9 +270,7 @@ class AdminAuthServiceTest {
         AdminAuthService otherService =
                 new AdminAuthService(hash, salt, ITERATIONS);
 
-        AdminSession foreignSession = otherService
-                .authenticate(validPassword())
-                .orElseThrow();
+        AdminSession foreignSession = login(otherService);
 
         assertFalse(service.isAuthorized(foreignSession));
     }
@@ -255,9 +282,7 @@ class AdminAuthServiceTest {
         AdminAuthService otherService =
                 new AdminAuthService(hash, salt, ITERATIONS);
 
-        AdminSession foreignSession = otherService
-                .authenticate(validPassword())
-                .orElseThrow();
+        AdminSession foreignSession = login(otherService);
 
         assertThrows(SecurityException.class,
                 () -> service.requireAuthorized(foreignSession));
@@ -272,9 +297,7 @@ class AdminAuthServiceTest {
         AdminAuthService otherService =
                 new AdminAuthService(hash, salt, ITERATIONS);
 
-        AdminSession foreignSession = otherService
-                .authenticate(validPassword())
-                .orElseThrow();
+        AdminSession foreignSession = login(otherService);
 
         service.logout(foreignSession);
 
@@ -288,9 +311,7 @@ class AdminAuthServiceTest {
         AdminAuthService otherService =
                 new AdminAuthService(hash, salt, ITERATIONS);
 
-        AdminSession foreignSession = otherService
-                .authenticate(validPassword())
-                .orElseThrow();
+        AdminSession foreignSession = login(otherService);
 
         service.logout(foreignSession);
 
@@ -349,8 +370,7 @@ class AdminAuthServiceTest {
 
         Arrays.fill(hash, (byte) 0);
 
-        assertTrue(service.authenticate(
-                validPassword()).isPresent());
+        assertNotNull(login());
     }
 
     
@@ -359,8 +379,7 @@ class AdminAuthServiceTest {
 
         Arrays.fill(salt, (byte) 0);
 
-        assertTrue(service.authenticate(
-                validPassword()).isPresent());
+        assertNotNull(login());
     }
 
     
