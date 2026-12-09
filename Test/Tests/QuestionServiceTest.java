@@ -17,6 +17,7 @@ import Model.QuestionAnswerResult;
 import Model.QuestionRepository;
 import Model.QuestionService;
 import Model.StorageException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Requirement-based tests for question selection, answers and game readiness. */
 class QuestionServiceTest {
@@ -188,5 +189,161 @@ class QuestionServiceTest {
         QuestionService service = new QuestionService(broken, new Random());
         assertThrows(StorageException.class, () -> service.selectQuestion(Difficulty.HARD));
         assertThrows(StorageException.class, () -> service.validateRepositoryForGame(Difficulty.HARD));
+    }
+    @Test
+    void gameSnapshotIsImmutable() {
+        List<Question> data = bank(10);
+        QuestionService service = service(data);
+
+        Board board = new BoardGenerator(new Random(11))
+                .createBoard(Difficulty.HARD);
+
+        List<Question> snapshot =
+                service.loadValidatedQuestionsForGame(board);
+
+        assertThrows(UnsupportedOperationException.class,
+                () -> snapshot.clear());
+
+        List<Question> mutableSnapshot = new ArrayList<>(snapshot);
+        service.setGameQuestions(mutableSnapshot);
+
+        mutableSnapshot.clear();
+        data.clear();
+
+        for (Difficulty level : Difficulty.values()) {
+            Question selected = service.selectQuestion(level)
+                    .orElseThrow();
+
+            assertEquals(level, selected.getDifficulty());
+            assertTrue(snapshot.contains(selected));
+        }
+    }
+
+    @Test
+    void activeGameSelectsQuestionsWithoutRepositoryAccess() {
+        List<Question> data = bank(10);
+        AtomicInteger loadCount = new AtomicInteger();
+
+        QuestionRepository trackedRepository = new QuestionRepository() {
+            @Override
+            public List<Question> loadAll() {
+                if (loadCount.incrementAndGet() > 1) {
+                    throw new StorageException(
+                            "Repository accessed during active game");
+                }
+
+                return List.copyOf(data);
+            }
+
+            @Override
+            public void saveAll(List<Question> questions) {
+                throw new UnsupportedOperationException();
+            }
+        };
+
+        QuestionService service =
+                new QuestionService(trackedRepository, new Random(7));
+
+        Board board = new BoardGenerator(new Random(11))
+                .createBoard(Difficulty.HARD);
+
+        service.setGameQuestions(
+                service.loadValidatedQuestionsForGame(board));
+
+        for (Difficulty level : Difficulty.values()) {
+            for (int attempt = 0; attempt < 10; attempt++) {
+                Question selected = service.selectQuestion(level)
+                        .orElseThrow();
+
+                assertEquals(level, selected.getDifficulty());
+            }
+        }
+
+        assertEquals(1, loadCount.get());
+    }
+
+    @Test
+    void newGameLoadsUpdatedQuestions() {
+        List<Question> data = bank(10);
+        QuestionService service = service(data);
+
+        Board board = new BoardGenerator(new Random(11))
+                .createBoard(Difficulty.HARD);
+
+        List<Question> firstSnapshot =
+                service.loadValidatedQuestionsForGame(board);
+
+        service.setGameQuestions(firstSnapshot);
+
+        List<Question> updatedQuestions = new ArrayList<>();
+
+        int id = 100;
+
+        for (Difficulty level : Difficulty.values()) {
+            for (int i = 0; i < 10; i++) {
+                updatedQuestions.add(question(id++, level, i % 4));
+            }
+        }
+
+        data.clear();
+        data.addAll(updatedQuestions);
+
+        for (Difficulty level : Difficulty.values()) {
+            Question selected = service.selectQuestion(level)
+                    .orElseThrow();
+
+            assertTrue(firstSnapshot.contains(selected));
+            assertFalse(updatedQuestions.contains(selected));
+        }
+
+        service.clearGameQuestions();
+
+        List<Question> secondSnapshot =
+                service.loadValidatedQuestionsForGame(board);
+
+        service.setGameQuestions(secondSnapshot);
+
+        assertEquals(updatedQuestions, secondSnapshot);
+
+        for (Difficulty level : Difficulty.values()) {
+            Question selected = service.selectQuestion(level)
+                    .orElseThrow();
+
+            assertTrue(updatedQuestions.contains(selected));
+            assertFalse(firstSnapshot.contains(selected));
+        }
+    }
+
+    @Test
+    void clearingGameSnapshotRestoresRepositorySelection() {
+        List<Question> data = bank(10);
+        QuestionService service = service(data);
+
+        Board board = new BoardGenerator(new Random(11))
+                .createBoard(Difficulty.HARD);
+
+        service.setGameQuestions(
+                service.loadValidatedQuestionsForGame(board));
+
+        Question updatedQuestion =
+                question(100, Difficulty.EASY, 0);
+
+        data.clear();
+        data.add(updatedQuestion);
+
+        Question selectedDuringGame =
+                service.selectQuestion(Difficulty.EASY)
+                        .orElseThrow();
+
+        assertNotEquals(100, selectedDuringGame.getId());
+
+        service.clearGameQuestions();
+
+        Question selectedAfterGame =
+                service.selectQuestion(Difficulty.EASY)
+                        .orElseThrow();
+
+        assertSame(updatedQuestion, selectedAfterGame);
+        assertTrue(service.selectQuestion(Difficulty.HARD).isEmpty());
     }
 }

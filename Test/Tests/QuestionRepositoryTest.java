@@ -116,24 +116,39 @@ class QuestionRepositoryTest {
 
     @Test
     void bundledQuestionBankContainsAtLeastThirtyUniqueQuestionsAcrossAllLevels() {
-        List<Question> questions = DefaultQuestionRepository.getInstance().loadAll();
-        assertTrue(questions.size() >= 30, "FR-29 requires at least 30 questions");
-        assertEquals((long) questions.size(), questions.stream().map(Question::getId).distinct().count());
+        List<Question> questions = new FileQuestionRepository().loadAll();
+
+        assertTrue(questions.size() >= 30,
+                "The bundled question bank must contain at least 30 questions");
+
+        assertEquals((long) questions.size(),
+                questions.stream().map(Question::getId).distinct().count());
+
         for (Difficulty level : Difficulty.values()) {
-            assertTrue(questions.stream().anyMatch(q -> q.getDifficulty() == level),
+            assertTrue(
+                    questions.stream().anyMatch(q -> q.getDifficulty() == level),
                     "The bundled question bank lacks " + level);
         }
     }
 
     @Test
-    void defaultRepositoryIsSharedAndSupportsReadingTheBundledBank() {
-        assertSame(DefaultQuestionRepository.getInstance(), DefaultQuestionRepository.getInstance());
-        assertFalse(DefaultQuestionRepository.getInstance().loadAll().isEmpty());
+    void defaultRepositoryIsSharedSingleton() {
+        DefaultQuestionRepository first =
+                DefaultQuestionRepository.getInstance();
+
+        DefaultQuestionRepository second =
+                DefaultQuestionRepository.getInstance();
+
+        assertNotNull(first);
+        assertSame(first, second);
     }
 
     @Test
-    void savingQuestionsIsNotRequiredInIterationTwo() throws Exception {
-        FileQuestionRepository repository = new FileQuestionRepository(write(row(1, "EASY", 0, "Valid")));
+    void fileQuestionRepositoryIsReadOnly() throws Exception {
+        FileQuestionRepository repository =
+                new FileQuestionRepository(
+                        write(row(1, "EASY", 0, "Valid")));
+
         assertThrows(UnsupportedOperationException.class,
                 () -> repository.saveAll(List.of()));
     }
