@@ -37,14 +37,16 @@ public final class SqliteQuestionRepository
                 option2 TEXT NOT NULL CHECK (length(trim(option2)) > 0),
                 option3 TEXT NOT NULL CHECK (length(trim(option3)) > 0),
                 correct_index INTEGER NOT NULL
-                    CHECK (correct_index BETWEEN 0 AND 3)
+                    CHECK (typeof(correct_index) = 'integer'
+                       AND correct_index BETWEEN 0 AND 3)
             )
             """;
 
     private static final String SELECT_QUESTIONS = """
             SELECT id, difficulty, text,
                    option0, option1, option2, option3,
-                   correct_index
+                   correct_index,
+                   typeof(correct_index) AS correct_index_type
             FROM questions
             ORDER BY id
             """;
@@ -152,13 +154,26 @@ public final class SqliteQuestionRepository
                             "Invalid question ID in database.");
                 }
 
-                int correctIndex =
-                        result.getInt("correct_index");
+                String correctIndexType =
+                        result.getString("correct_index_type");
 
-                if (result.wasNull()) {
+                if (!"integer".equals(correctIndexType)) {
                     throw new StorageException(
-                            "Missing correct answer index.");
+                            "Invalid correct answer index type in database.");
                 }
+
+                long storedCorrectIndex =
+                        result.getLong("correct_index");
+
+                if (result.wasNull()
+                        || storedCorrectIndex < 0
+                        || storedCorrectIndex > 3) {
+
+                    throw new StorageException(
+                            "Invalid correct answer index in database.");
+                }
+
+                int correctIndex = (int) storedCorrectIndex;
 
                 Difficulty difficulty = Difficulty.valueOf(
                         result.getString("difficulty"));
