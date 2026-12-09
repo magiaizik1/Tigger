@@ -7,6 +7,7 @@ import java.lang.reflect.Constructor;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import java.lang.reflect.Modifier;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -72,4 +73,21 @@ class AdminSessionTest {
 
         assertFalse(session.isAuthenticated());
     }
+
+ // UT-A-28
+ @Test
+ void constructorHasPackagePrivateAccess()
+         throws NoSuchMethodException {
+
+     Constructor<AdminSession> constructor =
+         AdminSession.class.getDeclaredConstructor();
+
+     int modifiers = constructor.getModifiers();
+
+     assertFalse(Modifier.isPublic(modifiers));
+     assertFalse(Modifier.isPrivate(modifiers));
+     assertFalse(Modifier.isProtected(modifiers));
+
+     assertEquals(0, AdminSession.class.getConstructors().length);
+ }
 }
