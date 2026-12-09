@@ -90,4 +90,23 @@ class QuestionTest {
                 () -> question.getOptions().set(2, "Tampered"));
         assertTrue(question.isCorrect(2));
     }
+    @Test
+    void rejectsZeroQuestionId() {
+        List<String> answers = List.of("A", "B", "C", "D");
+
+        assertThrows(IllegalArgumentException.class,
+                () -> new Question(0, "Valid question?",
+                        answers, 0, Difficulty.EASY));
+    }
+
+    @Test
+    void rejectsNegativeQuestionIds() {
+        List<String> answers = List.of("A", "B", "C", "D");
+
+        for (int invalidId : new int[]{-1, -10, Integer.MIN_VALUE}) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> new Question(invalidId, "Valid question?",
+                            answers, 0, Difficulty.EASY));
+        }
+    }
 }

@@ -17,12 +17,17 @@ public final class Question {
     /**
      * Creates a question and preserves the supplied order of its answer options.
      *
-     * @throws IllegalArgumentException if the question text or an option is blank
-     *         or null, there are not exactly four options, the correct option
-     *         index is outside 0–3, or the difficulty is null
+     * @throws IllegalArgumentException if the question ID is not positive,
+     *         the question text or an option is blank or null,
+     *         there are not exactly four distinct options,
+     *         the correct option index is outside 0–3,
+     *         or the difficulty is null
      */
     public Question(int id, String text, List<String> options,
                     int correctOptionIndex, Difficulty difficulty) {
+    	if (id <= 0) {
+    	    throw new IllegalArgumentException("Question ID must be positive.");
+    	}
 
         if (text == null || text.isBlank()) {
             throw new IllegalArgumentException("Question text is required.");
