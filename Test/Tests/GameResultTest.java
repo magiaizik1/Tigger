@@ -233,4 +233,76 @@ class GameResultTest {
         assertEquals(ranking, result.getRankedPlayerNames());
         assertEquals(2, result.getRankedPlayerNames().size());
     }
+
+ // UT-A-29
+ @Test
+ void differentGameIdsAreNotEqual() {
+     GameResult first = make(names, duration);
+
+     GameResult second = new GameResult(
+         UUID.fromString("00000000-0000-0000-0000-000000000002"),
+         difficulty,
+         start,
+         names,
+         duration
+     );
+
+     assertNotEquals(first, second);
+ }
+
+ // UT-A-30
+ @Test
+ void differentDifficultiesAreNotEqual() {
+     GameResult first = make(names, duration);
+
+     GameResult second = new GameResult(
+         id,
+         Difficulty.HARD,
+         start,
+         names,
+         duration
+     );
+
+     assertNotEquals(first, second);
+ }
+
+ // UT-A-31
+ @Test
+ void differentStartTimesAreNotEqual() {
+     GameResult first = make(names, duration);
+
+     GameResult second = new GameResult(
+         id,
+         difficulty,
+         start.plusSeconds(1),
+         names,
+         duration
+     );
+
+     assertNotEquals(first, second);
+ }
+
+ // UT-A-32
+ @Test
+ void differentRankingsAreNotEqual() {
+     GameResult first = make(names, duration);
+
+     GameResult second = make(
+         List.of("B", "A"), duration
+     );
+
+     assertNotEquals(first, second);
+ }
+
+ // UT-A-33
+ @Test
+ void differentDurationsAreNotEqual() {
+     GameResult first = make(names, duration);
+
+     GameResult second = make(
+         names, duration.plusSeconds(1)
+     );
+
+     assertNotEquals(first, second);
+ }
 }
