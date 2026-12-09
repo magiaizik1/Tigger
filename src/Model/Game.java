@@ -1,15 +1,12 @@
 package Model;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-
-/**
- * Represents the current state of a Ludo game.
- * Build 2 - game state management.
- */
-
+import java.util.UUID;
 
 /**
  * Represents the current state of a Ludo game.
@@ -19,6 +16,8 @@ import java.util.Objects;
  * - Creates and maintains a single TurnManager instance.
  * - Provides access to the current player and game state.
  * - Tracks elapsed game time.
+ * - Records player completion order and freezes the final game duration.
+ * - Provides a unique game ID for history records.
  * - Finds tokens by their unique IDs.
  *
  * Separation of responsibilities:
@@ -33,8 +32,8 @@ import java.util.Objects;
  * Game performs basic constructor validation but does not duplicate
  * validation or game rules owned by other components.
  *
- * In Build 2, movement, captures and special-square effects are
- * executed by the dedicated model services; Game stores shared state.
+ * Iteration 3 adds completion, ranking and timing without moving
+ * turn management, movement, special effects or persistence into Game.
  */
 
 public class Game {
@@ -44,6 +43,12 @@ public class Game {
     private final Difficulty difficulty;
     private final TurnManager turnManager;
     private final Instant startTime;
+
+    // Iteration 3: game identity, completion order and timing.
+    private final UUID gameId;
+    private final Clock clock;
+    private final List<Player> finishedPlayers = new ArrayList<>();
+    private Instant endTime;
 
     private DiceRollResult currentRoll;
 
@@ -55,6 +60,26 @@ public class Game {
             Board board,
             Difficulty difficulty,
             MoveAvailability moveAvailability) {
+
+        this(players, board, difficulty, moveAvailability, Clock.systemUTC());
+    }
+
+    /**
+     * Creates a game using an injectable clock for deterministic time tests.
+     * The game should be constructed when it is ready to become active.
+     *
+     * @param players the players in turn order
+     * @param board the prepared board
+     * @param difficulty the selected difficulty
+     * @param moveAvailability the legal-move checker
+     * @param clock the source of game timestamps
+     */
+    public Game(
+            List<Player> players,
+            Board board,
+            Difficulty difficulty,
+            MoveAvailability moveAvailability,
+            Clock clock) {
 
         Objects.requireNonNull(players, "players is required");
 
@@ -77,10 +102,14 @@ public class Game {
         Objects.requireNonNull(
                 moveAvailability, "moveAvailability is required");
 
+        this.clock = Objects.requireNonNull(
+                clock, "clock is required");
+
         this.turnManager = new TurnManager(
                 this.players, moveAvailability);
 
-        this.startTime = Instant.now();
+        this.gameId = UUID.randomUUID();
+        this.startTime = clock.instant();
         this.currentRoll = null;
     }
 
@@ -109,6 +138,11 @@ public class Game {
     }
 
     public void setCurrentRoll(DiceRollResult result) {
+        if (isFinished()) {
+            throw new IllegalStateException(
+                    "Cannot set a roll after game completion");
+        }
+
         this.currentRoll = Objects.requireNonNull(
                 result, "result is required");
     }
@@ -117,12 +151,106 @@ public class Game {
         this.currentRoll = null;
     }
 
+    public UUID getGameId() {
+        return gameId;
+    }
+
+    public Instant getStartTime() {
+        return startTime;
+    }
+
+    /** @return the completion timestamp, or null while the game is active */
+    public Instant getEndTime() {
+        return endTime;
+    }
+
+    /**
+     * Records a player's completion at the time the fourth token finishes.
+     * Repeated registration of the same player is harmless.
+     *
+     * @param player the actual player instance belonging to this game
+     * @throws IllegalArgumentException for a foreign or unfinished player
+     * @throws IllegalStateException if a new registration would change a
+     *         completed ranking or include the last remaining player
+     */
+    public void registerFinishedPlayer(Player player) {
+        if (player == null || players.stream().noneMatch(p -> p == player)) {
+            throw new IllegalArgumentException("Player does not belong to this game");
+        }
+        if (!player.isFinished()) {
+            throw new IllegalArgumentException("All four tokens must be finished");
+        }
+        if (finishedPlayers.stream().anyMatch(p -> p == player)) {
+            return;
+        }
+        if (isFinished() || isReadyToFinish()) {
+            throw new IllegalStateException("The completion order is already complete");
+        }
+        finishedPlayers.add(player);
+    }
+
+    /** @return an immutable snapshot in actual completion order */
+    public List<Player> getFinishedPlayers() {
+        return List.copyOf(finishedPlayers);
+    }
+
+    /** FR-41: the game ends as soon as only one player remains. */
+    public boolean isReadyToFinish() {
+        return finishedPlayers.size() == players.size() - 1;
+    }
+
+    public boolean isFinished() {
+        return endTime != null;
+    }
+
+    /**
+     * Freezes the game duration once the required players have finished.
+     * Repeated calls do not modify the original completion timestamp.
+     *
+     * @throws IllegalStateException if more than one player still remains
+     */
+    public void finishGame() {
+        if (isFinished()) {
+            return;
+        }
+        if (!isReadyToFinish()) {
+            throw new IllegalStateException("The game is not ready to finish");
+        }
+        Instant now = clock.instant();
+        endTime = now.isBefore(startTime) ? startTime : now;
+    }
+
+    /**
+     * Returns the immutable final ranking, including the remaining player last.
+     *
+     * @throws IllegalStateException if the game has not finished
+     */
+    public List<Player> getFinalRanking() {
+        if (!isFinished()) {
+            throw new IllegalStateException("Final ranking is not available yet");
+        }
+        List<Player> ranking = new ArrayList<>(finishedPlayers);
+        for (Player player : players) {
+            if (finishedPlayers.stream().noneMatch(p -> p == player)) {
+                ranking.add(player);
+            }
+        }
+        return List.copyOf(ranking);
+    }
+
+    /** Returns elapsed time, frozen at completion and never negative. */
+    public Duration getDuration() {
+        Instant stop = isFinished() ? endTime : clock.instant();
+        Duration duration = Duration.between(startTime, stop);
+        return duration.isNegative() ? Duration.ZERO : duration;
+    }
+
     /**
      * Returns the number of elapsed whole seconds.
+     * The value remains fixed after game completion.
      */
     public long getElapsedSeconds() {
-        return Duration.between(
-                startTime, Instant.now()).getSeconds();
+        return getDuration().getSeconds();
     }
 
     /**
@@ -133,6 +261,7 @@ public class Game {
     public Token findTokenById(int tokenId) {
         for (Player player : players) {
             Token token = player.getTokenById(tokenId);
+
             if (token != null) {
                 return token;
             }
