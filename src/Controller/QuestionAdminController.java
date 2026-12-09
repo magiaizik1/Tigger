@@ -185,7 +185,9 @@ public final class QuestionAdminController {
                     if (mutation != null) { mutation.apply(expected); committed = true; }
                     return new OperationResult(service.getQuestions(expected), committed, null);
                 } catch (IllegalArgumentException ex) {
-                    return new OperationResult(null, committed, ex.getMessage());
+                    String message = ex.getMessage();
+                    return new OperationResult(null, committed,
+                            message == null || message.isBlank() ? "Invalid question data." : message);
                 } catch (SecurityException ex) {
                     return new OperationResult(null, committed, "Administrator login required.");
                 } catch (StorageException ex) {

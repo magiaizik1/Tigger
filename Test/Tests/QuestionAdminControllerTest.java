@@ -43,6 +43,7 @@ class QuestionAdminControllerTest {
         final MemoryRepository delegate;
         volatile CountDownLatch saveEntered, releaseSave;
         volatile boolean failRefreshAfterCommit;
+        volatile boolean rejectSaveWithoutMessage;
 
         ControlledRepository(MemoryRepository delegate) { this.delegate = delegate; }
         @Override public List<Question> loadAll() {
@@ -56,6 +57,7 @@ class QuestionAdminControllerTest {
                 entered.countDown();
                 awaitLatch(release);
             }
+            if (rejectSaveWithoutMessage) throw new IllegalArgumentException();
             delegate.saveAll(questions);
         }
     }
@@ -171,6 +173,16 @@ class QuestionAdminControllerTest {
         edt(() -> controller.handleAddQuestion(question(4)));
         await(() -> !view.busy && view.rows == 4);
         assertEquals(2, repository.writes);
+    }
+
+    @Test void validationFailureWithoutMessageStillShowsError() throws Exception {
+        login();
+        controlledRepository.rejectSaveWithoutMessage = true;
+        edt(() -> controller.handleAddQuestion(question(3)));
+        await(() -> !view.busy && view.status.startsWith("ERROR:"));
+        assertEquals(0, repository.writes);
+        assertEquals(2, edt(() -> view.rows));
+        assertTrue(edt(() -> button(view, "Add").isEnabled()));
     }
 
     @Test void lateLoginCannotNavigate() throws Exception {
