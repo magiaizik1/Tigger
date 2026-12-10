@@ -7,6 +7,8 @@ import java.util.Arrays;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import Model.Difficulty;
 import Model.Question;
@@ -48,6 +50,13 @@ class QuestionTest {
                 () -> create(List.of("A", " ", "C", "D"), 0));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"First", "FIRST", " First "})
+    void rejectsDuplicateAnswerOptions(String duplicate) {
+        assertThrows(IllegalArgumentException.class,
+                () -> create(List.of("First", duplicate, "Third", "Fourth"), 0));
+    }
+
     @Test
     void rejectsInvalidQuestionTextDifficultyAndCorrectAnswerIndex() {
         List<String> answers = List.of("A", "B", "C", "D");
@@ -80,5 +89,24 @@ class QuestionTest {
         assertThrows(UnsupportedOperationException.class,
                 () -> question.getOptions().set(2, "Tampered"));
         assertTrue(question.isCorrect(2));
+    }
+    @Test
+    void rejectsZeroQuestionId() {
+        List<String> answers = List.of("A", "B", "C", "D");
+
+        assertThrows(IllegalArgumentException.class,
+                () -> new Question(0, "Valid question?",
+                        answers, 0, Difficulty.EASY));
+    }
+
+    @Test
+    void rejectsNegativeQuestionIds() {
+        List<String> answers = List.of("A", "B", "C", "D");
+
+        for (int invalidId : new int[]{-1, -10, Integer.MIN_VALUE}) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> new Question(invalidId, "Valid question?",
+                            answers, 0, Difficulty.EASY));
+        }
     }
 }

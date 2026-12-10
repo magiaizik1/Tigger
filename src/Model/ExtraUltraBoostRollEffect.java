@@ -3,8 +3,8 @@ package Model;
 /**
  * Requests an immediate special UltraBoost turn.
  *
- * LandingResolver opens the pending event.
- * The main controller and TurnManager coordinate the roll.
+ * LandingResolver schedules the requested special turn.
+ * TurnManager tracks roll eligibility and completes the turn.
  */
 public final class ExtraUltraBoostRollEffect
         implements SurpriseEffect {

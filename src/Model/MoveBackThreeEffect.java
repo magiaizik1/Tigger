@@ -26,6 +26,7 @@ public final class MoveBackThreeEffect implements SurpriseEffect {
                 movementService.executeEffectMove(
                         game,
                         sourceToken,
-                        -3));
+                        -3,
+                        MoveKind.SURPRISE_EFFECT));
     }
 }

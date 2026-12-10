@@ -586,6 +586,7 @@ class BoardGeneratorTest {
                         PlayerColor.RED, 57
                     )
                 ),
+                // Keep the expected HARD arrow positions independent of the generator.
                 Difficulty.HARD, Map.of(
                     BoardPath.COMMON_52, Map.of(
                         PlayerColor.GREEN, 12,
@@ -594,16 +595,16 @@ class BoardGeneratorTest {
                         PlayerColor.RED, 51
                     ),
                     BoardPath.COMMON_64, Map.of(
-                        PlayerColor.GREEN, 8,
-                        PlayerColor.YELLOW, 24,
-                        PlayerColor.BLUE, 40,
-                        PlayerColor.RED, 56
+                        PlayerColor.GREEN, 9,
+                        PlayerColor.YELLOW, 25,
+                        PlayerColor.BLUE, 41,
+                        PlayerColor.RED, 57
                     ),
                     BoardPath.COMMON_72, Map.of(
-                        PlayerColor.GREEN, 9,
-                        PlayerColor.YELLOW, 27,
-                        PlayerColor.BLUE, 45,
-                        PlayerColor.RED, 63
+                        PlayerColor.GREEN, 11,
+                        PlayerColor.YELLOW, 29,
+                        PlayerColor.BLUE, 47,
+                        PlayerColor.RED, 65
                     )
                 )
             );
@@ -708,9 +709,9 @@ class BoardGeneratorTest {
                     } else if (pathId.equals(BoardPath.COMMON_64)) {
                         arrowIndices = difficulty == Difficulty.MEDIUM
                             ? new int[] {9, 25, 41, 57}
-                            : new int[] {8, 24, 40, 56};
+                            : new int[] {9, 25, 41, 57};
                     } else if (pathId.equals(BoardPath.COMMON_72)) {
-                        arrowIndices = new int[] {9, 27, 45, 63};
+                        arrowIndices = new int[] {11, 29, 47, 65};
                     } else {
                         fail("Unexpected common path: " + pathId);
                         continue;

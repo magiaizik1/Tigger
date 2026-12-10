@@ -131,7 +131,7 @@ class BlockServiceTest {
         f.at(f.blue, 1, easy(48));
 
         MovePath proposed = path(easy(49), easy(44), easy(45),
-                easy(46), easy(47), easy(48));
+                easy(46), easy(47), easy(48), easy(49));
         assertEquals(Optional.of(easy(45)),
                 blocks.findFirstBlock(f.game, f.red, proposed));
     }
@@ -145,19 +145,19 @@ class BlockServiceTest {
         f.at(f.blue, 1, easy(48));
 
         MovePath backwards = path(easy(44), easy(49), easy(48),
-                easy(47), easy(46), easy(45));
+                easy(47), easy(46), easy(45), easy(44));
         assertEquals(Optional.of(easy(48)),
                 blocks.findFirstBlock(f.game, f.red, backwards));
     }
 
     @Test
-    void destinationIsCheckedEvenWhenNotInTraversedPositions() {
+    void destinationIsCheckedEvenWhenTraversalIsEmpty() {
         Fixture f = new Fixture(Difficulty.EASY);
         f.at(f.blue, 0, easy(48));
         f.at(f.blue, 1, easy(48));
 
         assertEquals(Optional.of(easy(48)), blocks.findFirstBlock(
-                f.game, f.red, path(easy(48), easy(46), easy(47))));
+                f.game, f.red, path(easy(48))));
     }
 
     @Test
@@ -169,7 +169,7 @@ class BlockServiceTest {
         f.at(f.blue, 1, easy(48));
 
         assertEquals(Optional.of(easy(48)), blocks.findFirstBlock(
-                f.game, f.red, path(easy(49), easy(45), easy(46), easy(48))));
+                f.game, f.red, path(easy(49), easy(45), easy(46), easy(47), easy(48), easy(49))));
     }
 
     @Test
@@ -179,7 +179,7 @@ class BlockServiceTest {
         Token two = f.at(f.red, 1, easy(45));
 
         assertEquals(Optional.empty(), blocks.findFirstBlock(
-                f.game, f.red, path(easy(47), easy(45), easy(46))));
+                f.game, f.red, path(easy(47), easy(45), easy(46), easy(47))));
         assertEquals(easy(45), one.getPosition());
         assertEquals(easy(45), two.getPosition());
     }
@@ -200,7 +200,7 @@ class BlockServiceTest {
     @Test
     void nullInputsAreRejected() {
         Fixture f = new Fixture(Difficulty.EASY);
-        MovePath valid = path(easy(45), easy(44));
+        MovePath valid = path(easy(45), easy(44), easy(45));
 
         assertThrows(NullPointerException.class,
                 () -> blocks.isDoubleBlock(null, easy(45)));
@@ -228,6 +228,6 @@ class BlockServiceTest {
                 () -> blocks.blocksOpponent(f.game, outsider, easy(45)));
         assertThrows(IllegalArgumentException.class,
                 () -> blocks.findFirstBlock(f.game, outsider,
-                        path(easy(45), easy(44))));
+                        path(easy(45), easy(44), easy(45))));
     }
 }

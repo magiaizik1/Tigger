@@ -3,6 +3,8 @@ package SystemTests;
 import static org.junit.jupiter.api.Assertions.*;
 import static SystemTests.SystemTestSupport.*;
 
+import java.util.HashSet;
+import java.util.Set;
 import java.util.List;
 import java.util.Map;
 import Model.*;
@@ -77,6 +79,42 @@ class RealBoardGenerationSystemTest {
             }
             f.assertRedTurn();
             f.assertHealthy();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"EASY,52", "MEDIUM,116", "HARD,188"})
+    void unionOfPlayerRoutesCoversEveryCommonSquare(
+            Difficulty level, int expectedCount) {
+        try (Fixture f = new Fixture(level, null)) {
+            f.start(4);
+            Board board = f.game().getBoard();
+            Set<BoardPosition> expected = new HashSet<>();
+            for (BoardPath path : board.getCommonPaths()) {
+                for (Square square : path.getSquares()) {
+                    expected.add(square.getPosition());
+                }
+            }
+            assertEquals(expectedCount, expected.size());
+            Set<BoardPosition> reached = new HashSet<>();
+            RouteResolver resolver = new RouteResolver();
+            for (PlayerColor color : PlayerColor.values()) {
+                Token token = f.game().getPlayers().stream()
+                        .filter(player -> player.getColor() == color)
+                        .findFirst().orElseThrow().getTokens().get(0);
+                BoardPosition start = board.getStartPosition(color);
+                token.enterCommonPath(start);
+                reached.add(start);
+                MovePath route = resolver.resolveForward(board, token,
+                        resolver.stepsToFinish(board, token));
+                for (BoardPosition position : route.getTraversedPositions()) {
+                    if (!board.getPath(position.pathId()).isHomePath()) {
+                        reached.add(position);
+                    }
+                }
+            }
+            assertEquals(expected, reached,
+                    "Every common square must be reachable for at least one color");
         }
     }
 

@@ -1,0 +1,256 @@
+package Tests;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.List;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import Model.Difficulty;
+import Model.Question;
+import Model.SqliteQuestionRepository;
+import Model.StorageException;
+
+class QuestionRepositoryPersistenceTest {
+
+    @TempDir
+    Path tempDirectory;
+
+    private Question question(int id, Difficulty difficulty) {
+        return new Question(
+                id,
+                "Question " + id,
+                List.of("Answer A", "Answer B",
+                        "Answer C", "Answer D"),
+                id % 4,
+                difficulty);
+    }
+
+    private List<Question> initialQuestions() {
+        return List.of(
+                question(1, Difficulty.EASY),
+                question(2, Difficulty.MEDIUM),
+                question(3, Difficulty.HARD));
+    }
+
+    private void assertQuestionsMatch(
+            List<Question> expected,
+            List<Question> actual) {
+
+        assertEquals(expected.size(), actual.size());
+
+        for (int i = 0; i < expected.size(); i++) {
+            Question first = expected.get(i);
+            Question second = actual.get(i);
+
+            assertEquals(first.getId(), second.getId());
+            assertEquals(first.getText(), second.getText());
+            assertEquals(first.getDifficulty(),
+                    second.getDifficulty());
+            assertEquals(first.getOptions(),
+                    second.getOptions());
+            assertEquals(first.getCorrectOptionIndex(),
+                    second.getCorrectOptionIndex());
+        }
+    }
+
+    @Test
+    void questionsPersistAcrossRepositoryInstances() {
+        Path database = tempDirectory.resolve("questions.db");
+
+        SqliteQuestionRepository first =
+                new SqliteQuestionRepository(database);
+
+        first.initializeIfFirstRun(initialQuestions());
+
+        List<Question> updated = List.of(
+                question(10, Difficulty.HARD),
+                question(11, Difficulty.EASY));
+
+        first.saveAll(updated);
+
+        SqliteQuestionRepository second =
+                new SqliteQuestionRepository(database);
+
+        assertQuestionsMatch(updated, second.loadAll());
+    }
+
+    @Test
+    void initializationPreservesExistingDatabase() {
+        Path database = tempDirectory.resolve("questions.db");
+
+        SqliteQuestionRepository first =
+                new SqliteQuestionRepository(database);
+
+        first.initializeIfFirstRun(initialQuestions());
+
+        List<Question> updated = List.of(
+                question(20, Difficulty.MEDIUM),
+                question(21, Difficulty.HARD));
+
+        first.saveAll(updated);
+
+        SqliteQuestionRepository second =
+                new SqliteQuestionRepository(database);
+
+        second.initializeIfFirstRun(initialQuestions());
+
+        assertQuestionsMatch(updated, second.loadAll());
+    }
+
+    @Test
+    void missingDatabaseThrowsStorageException() {
+        Path database = tempDirectory.resolve("missing.db");
+
+        SqliteQuestionRepository repository =
+                new SqliteQuestionRepository(database);
+
+        assertThrows(StorageException.class,
+                repository::loadAll);
+
+        assertThrows(StorageException.class,
+                () -> repository.saveAll(initialQuestions()));
+
+        assertFalse(Files.exists(database));
+    }
+
+    @Test
+    void corruptedDatabaseIsRejectedWithoutBeingOverwritten()
+            throws Exception {
+
+        Path database = tempDirectory.resolve("corrupted.db");
+
+        Files.writeString(database, "Invalid SQLite database");
+
+        byte[] originalContent = Files.readAllBytes(database);
+
+        SqliteQuestionRepository repository =
+                new SqliteQuestionRepository(database);
+
+        assertThrows(StorageException.class,
+                repository::loadAll);
+
+        assertThrows(StorageException.class,
+                () -> repository.initializeIfFirstRun(
+                        initialQuestions()));
+
+        assertThrows(StorageException.class,
+                () -> repository.saveAll(initialQuestions()));
+
+        assertArrayEquals(originalContent,
+                Files.readAllBytes(database));
+    }
+
+    @Test
+    void failedTransactionRestoresPreviousQuestions()
+            throws Exception {
+
+        Path database = tempDirectory.resolve("questions.db");
+
+        SqliteQuestionRepository repository =
+                new SqliteQuestionRepository(database);
+
+        List<Question> original = initialQuestions();
+
+        repository.initializeIfFirstRun(original);
+
+        try (Connection connection =
+                     DriverManager.getConnection(
+                             "jdbc:sqlite:" + database);
+             Statement statement =
+                     connection.createStatement()) {
+
+            statement.executeUpdate("""
+                    CREATE TRIGGER reject_question
+                    BEFORE INSERT ON questions
+                    WHEN NEW.id = 99
+                    BEGIN
+                        SELECT RAISE(ABORT, 'Forced insert failure');
+                    END
+                    """);
+        }
+
+        List<Question> replacement = List.of(
+                question(98, Difficulty.EASY),
+                question(99, Difficulty.HARD));
+
+        assertThrows(StorageException.class,
+                () -> repository.saveAll(replacement));
+
+        SqliteQuestionRepository reopened =
+                new SqliteQuestionRepository(database);
+
+        assertQuestionsMatch(original, reopened.loadAll());
+    }
+
+    @Test
+    void databaseConstraintRejectsFractionalAnswerIndex()
+            throws Exception {
+
+        Path database = tempDirectory.resolve("questions.db");
+
+        SqliteQuestionRepository repository =
+                new SqliteQuestionRepository(database);
+
+        List<Question> original = initialQuestions();
+
+        repository.initializeIfFirstRun(original);
+
+        try (Connection connection =
+                     DriverManager.getConnection(
+                             "jdbc:sqlite:" + database);
+             Statement statement =
+                     connection.createStatement()) {
+
+            assertThrows(SQLException.class,
+                    () -> statement.executeUpdate("""
+                            UPDATE questions
+                            SET correct_index = 1.5
+                            WHERE id = 1
+                            """));
+        }
+
+        assertQuestionsMatch(original, repository.loadAll());
+    }
+
+    @Test
+    void loadingRejectsInvalidStoredAnswerIndexTypes()
+            throws Exception {
+
+        Path database = tempDirectory.resolve("questions.db");
+
+        SqliteQuestionRepository repository =
+                new SqliteQuestionRepository(database);
+
+        repository.initializeIfFirstRun(initialQuestions());
+
+        for (String invalidValue :
+                List.of("1.5", "'invalid'", "X'01'")) {
+
+            try (Connection connection =
+                         DriverManager.getConnection(
+                                 "jdbc:sqlite:" + database);
+                 Statement statement =
+                         connection.createStatement()) {
+
+                statement.execute(
+                        "PRAGMA ignore_check_constraints = ON");
+
+                assertEquals(1, statement.executeUpdate(
+                        "UPDATE questions SET correct_index = "
+                                + invalidValue + " WHERE id = 1"));
+            }
+
+            assertThrows(StorageException.class,
+                    repository::loadAll,
+                    "Invalid stored index: " + invalidValue);
+        }
+    }
+}

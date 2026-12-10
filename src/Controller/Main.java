@@ -14,7 +14,6 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 import javax.swing.JFrame;
 import javax.swing.JPanel;
-import javax.swing.JScrollPane;
 import javax.swing.SwingUtilities;
 
 import Model.BlockService;
@@ -40,6 +39,8 @@ public final class Main {
     private static final String START = "start";
     private static final String SETUP = "setup";
     private static final String GAME = "game";
+    private static final int PREFERRED_WINDOW_WIDTH = 1180;
+    private static final int PREFERRED_WINDOW_HEIGHT = 860;
     private static final Color BACKGROUND = new Color(22, 28, 46);
 
     private Main() { }
@@ -66,7 +67,9 @@ public final class Main {
 
         StartView startView = new StartView();
         GameSetupView setupView = new GameSetupView();
-        GameView gameView = new GameView();
+        JPanel eventHost = new JPanel(new BorderLayout());
+        eventHost.setBackground(BACKGROUND);
+        GameView gameView = new GameView(eventHost);
         GameSetupController setupController =
                 new GameSetupController(setupView, controller);
         CardLayout cards = new CardLayout();
@@ -74,13 +77,7 @@ public final class Main {
         screens.add(startView, START);
         screens.add(setupView, SETUP);
 
-        JPanel eventHost = new JPanel(new BorderLayout());
-        eventHost.setBackground(BACKGROUND);
-        JPanel gameScreen = new JPanel(new BorderLayout());
-        gameScreen.setBackground(BACKGROUND);
-        gameScreen.add(gameView, BorderLayout.CENTER);
-        gameScreen.add(eventHost, BorderLayout.SOUTH);
-        screens.add(gameScreen, GAME);
+        screens.add(gameView, GAME);
 
         // Register the actual views as two independent observers.
         GamePublication publication = new GamePublication(
@@ -111,15 +108,7 @@ public final class Main {
 
         JFrame frame = new JFrame("TIGGER - Ludo Game");
         frame.setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
-        JScrollPane scrolling = new JScrollPane(screens);
-        scrolling.setBorder(null);
-        scrolling.setHorizontalScrollBarPolicy(
-                JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);
-        scrolling.setVerticalScrollBarPolicy(
-                JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED);
-        scrolling.getVerticalScrollBar().setUnitIncrement(20);
-        scrolling.getHorizontalScrollBar().setUnitIncrement(20);
-        frame.setContentPane(scrolling);
+        frame.setContentPane(screens);
         frame.addWindowListener(new WindowAdapter() {
             @Override
             public void windowClosing(WindowEvent event) {
@@ -129,12 +118,12 @@ public final class Main {
                 controller.setGameView(null);
             }
         });
-        frame.pack();
         Rectangle area = GraphicsEnvironment.getLocalGraphicsEnvironment()
                 .getMaximumWindowBounds();
-        Dimension preferred = frame.getSize();
-        int width = Math.min(preferred.width, area.width);
-        int height = Math.min(preferred.height, area.height);
+        int width = Math.min(PREFERRED_WINDOW_WIDTH, area.width);
+        int height = Math.min(PREFERRED_WINDOW_HEIGHT, area.height);
+        frame.setMinimumSize(new Dimension(
+                Math.min(800, area.width), Math.min(680, area.height)));
         frame.setSize(width, height);
         frame.setLocation(
                 area.x + (area.width - width) / 2,
