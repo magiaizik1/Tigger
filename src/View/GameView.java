@@ -2,6 +2,7 @@ package View;
 
 import Model.Board;
 import Model.Game;
+import Model.GameResult;
 import Model.GameStateListener;
 import Model.TurnPhase;
 import Model.DiceRollResult;
@@ -51,6 +52,16 @@ import java.util.function.LongSupplier;
 public class GameView extends JPanel implements GameStateListener {
 
     private Game observedGame;
+    private GameResult displayedResult;
+    private boolean resultDisplayed;
+    private boolean savePending;
+    private Runnable returnToMenuAction;
+    private final JPanel resultPanel = new JPanel(new BorderLayout(12, 12));
+    private final JTextArea resultText = new JTextArea();
+    private final JLabel saveStatus = new JLabel(" ");
+    private final JButton resultBack = new JButton("Return to menu");
+    private final JButton gameBack = new JButton("Leave game");
+    private final JPanel boardCard;
     private TurnPhase displayedPhase;
     private Board displayedBoard;
     private Player displayedPlayer;
@@ -90,7 +101,14 @@ public class GameView extends JPanel implements GameStateListener {
         observedRoll = game.getCurrentRoll();
         observedSpecialTurn = specialTurn;
         if (newGame) {
-            startDisplayTimer(game::getElapsedSeconds);
+            resetResultDisplay();
+            if (phase != TurnPhase.GAME_FINISHED) startDisplayTimer(game::getElapsedSeconds);
+        }
+        if (phase == TurnPhase.GAME_FINISHED) {
+            endGameDisplay();
+            updateElapsedTime(game.getElapsedSeconds());
+            refreshGame();
+            return;
         }
         displayedDifficulty = game.getDifficulty();
         difficultyLabel.setText("Difficulty: " + displayedDifficulty.name());
@@ -225,7 +243,7 @@ public class GameView extends JPanel implements GameStateListener {
         playerCard.add(identity, BorderLayout.CENTER);
         playerCard.add(metadata, BorderLayout.EAST);
 
-        JPanel boardCard = createCard();
+        boardCard = createCard();
         boardCard.setLayout(new BorderLayout());
         boardCard.add(boardView, BorderLayout.CENTER);
 
@@ -249,6 +267,11 @@ public class GameView extends JPanel implements GameStateListener {
         JPanel buttonPanel = transparentPanel(
                 new FlowLayout(FlowLayout.CENTER, 0, 4));
         buttonPanel.add(rollButton);
+        buttonPanel.add(gameBack);
+        gameBack.addActionListener(e -> {
+            if (returnToMenuAction != null) returnToMenuAction.run();
+        });
+        gameBack.setEnabled(false);
 
         diceCard.add(results, BorderLayout.CENTER);
 
@@ -283,6 +306,20 @@ public class GameView extends JPanel implements GameStateListener {
         add(playerCard, BorderLayout.NORTH);
         add(boardCard, BorderLayout.CENTER);
         add(controls, BorderLayout.SOUTH);
+        resultPanel.setBorder(BorderFactory.createEmptyBorder(24, 24, 24, 24));
+        resultText.setEditable(false);
+        resultText.setLineWrap(true);
+        resultText.setWrapStyleWord(true);
+        resultText.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 20));
+        resultPanel.add(new JLabel("Game Results"), BorderLayout.NORTH);
+        resultPanel.add(new JScrollPane(resultText), BorderLayout.CENTER);
+        JPanel resultFooter = new JPanel(new BorderLayout(8, 8));
+        resultFooter.add(saveStatus, BorderLayout.CENTER);
+        resultFooter.add(resultBack, BorderLayout.EAST);
+        resultPanel.add(resultFooter, BorderLayout.SOUTH);
+        resultBack.addActionListener(e -> {
+            if (!savePending && returnToMenuAction != null) returnToMenuAction.run();
+        });
 
         updateDiceLabels();
         applyControlAvailability();
@@ -306,6 +343,7 @@ public class GameView extends JPanel implements GameStateListener {
 
     @Override
     public void doLayout() {
+        if (resultDisplayed) { super.doLayout(); return; }
         boolean useSidebar = getWidth() >= 960
                 || (getWidth() >= 776 && getHeight() < 720);
         if (useSidebar != controlsOnSide) {
@@ -635,12 +673,13 @@ public class GameView extends JPanel implements GameStateListener {
      * Temporary animation locks do not overwrite controller availability.
      */
     private void applyControlAvailability() {
-        boolean canRoll = rollAllowed
+        boolean finished = resultDisplayed || displayedPhase == TurnPhase.GAME_FINISHED;
+        boolean canRoll = !finished && rollAllowed
                 && !diceAnimating
                 && rollAction != null;
 
         rollButton.setEnabled(canRoll);
-        boardView.setEnabled(selectionAllowed && !diceAnimating);
+        boardView.setEnabled(!finished && selectionAllowed && !diceAnimating);
 
         rollButton.setText(diceAnimating ? "ROLLING..." : "ROLL DICE");
         rollButton.setBackground(canRoll ? GOLD : new Color(65, 74, 94));
@@ -672,7 +711,7 @@ public class GameView extends JPanel implements GameStateListener {
      */
 
 private void animateDiceRoll() {
-    if (diceAnimating || !rollAllowed
+    if (resultDisplayed || displayedPhase == TurnPhase.GAME_FINISHED || diceAnimating || !rollAllowed
             || rollAction == null || !isShowing()) {
         return;
     }
@@ -793,7 +832,8 @@ private void animateDiceRoll() {
     }
 
     private void resumeDisplayTimer() {
-        if (!isShowing() || timeSource == null || displayTimer != null) {
+        if (resultDisplayed || displayedPhase == TurnPhase.GAME_FINISHED
+                || !isShowing() || timeSource == null || displayTimer != null) {
             return;
         }
         LongSupplier source = timeSource;
@@ -817,6 +857,81 @@ private void animateDiceRoll() {
         setRollEnabled(false);
         setTokenSelectionEnabled(false);
         setActionInstruction(null);
+    }
+
+    public void showGameResult(GameResult result) {
+        java.util.Objects.requireNonNull(result, "Game result is required");
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> showGameResult(result));
+            return;
+        }
+        if (resultDisplayed && displayedResult.getGameId().equals(result.getGameId())) return;
+        displayedResult = result;
+        resultDisplayed = true;
+        endGameDisplay();
+        long seconds = result.getDuration().getSeconds();
+        String duration = String.format(java.util.Locale.ROOT, "%02d:%02d:%02d",
+                seconds / 3600, (seconds / 60) % 60, seconds % 60);
+        StringBuilder summary = new StringBuilder("Winner: ")
+                .append(result.getRankedPlayerNames().get(0)).append("\n\nFinal ranking:\n");
+        for (int i = 0; i < result.getRankedPlayerNames().size(); i++) {
+            summary.append(i + 1).append(". ").append(result.getRankedPlayerNames().get(i)).append('\n');
+        }
+        summary.append("\nDifficulty: ").append(result.getDifficulty())
+                .append("\nDuration: ").append(duration);
+        resultText.setText(summary.toString());
+        resultText.setCaretPosition(0);
+        playerCard.setVisible(false);
+        controls.setVisible(false);
+        remove(boardCard);
+        add(resultPanel, BorderLayout.CENTER);
+        showSavePending();
+        revalidate();
+        repaint();
+    }
+
+    public void showSavePending() { updateSaveStatus("Saving result...", true); }
+    public void showSaveSuccess() { updateSaveStatus("Result saved.", false); }
+    public void showSaveError(String message) {
+        updateSaveStatus("Result not saved: " + message, false);
+    }
+    private void updateSaveStatus(String message, boolean pending) {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> updateSaveStatus(message, pending));
+            return;
+        }
+        if (!resultDisplayed) return;
+        savePending = pending;
+        saveStatus.setText(message);
+        saveStatus.setToolTipText(message);
+        resultBack.setEnabled(!pending && returnToMenuAction != null);
+    }
+    public boolean isSavePending() { return savePending; }
+    public boolean isResultDisplayed() { return resultDisplayed; }
+    public void setReturnToMenuAction(Runnable action) {
+        returnToMenuAction = action;
+        gameBack.setEnabled(action != null);
+        resultBack.setEnabled(action != null && !savePending);
+    }
+    public void resetResultDisplay() {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(this::resetResultDisplay);
+            return;
+        }
+        if (resultDisplayed) {
+            remove(resultPanel);
+            add(boardCard, BorderLayout.CENTER);
+            playerCard.setVisible(true);
+            controls.setVisible(true);
+        }
+        resultDisplayed = false;
+        displayedResult = null;
+        savePending = false;
+        saveStatus.setText(" ");
+        saveStatus.setToolTipText(null);
+        resultText.setText("");
+        revalidate();
+        repaint();
     }
 
     public void refreshGame() {
