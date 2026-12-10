@@ -176,7 +176,15 @@ public final class GameController {
 
     /** Discards this game's controller state when the event UI aborts it. */
     public void abandonGame() {
+        tryAbandonGame();
+    }
+
+    /** Returns whether the caller may leave the current game screen. */
+    public boolean tryAbandonGame() {
         requireViewThread();
+        if (!canDiscardCurrentGame()) {
+            return false;
+        }
         if (gameView != null) {
             gameView.stopDisplayTimer();
         }
@@ -189,6 +197,23 @@ public final class GameController {
         processingAction = false;
         bindNormalRollAction();
         publishStateChange();
+        return true;
+    }
+
+    private boolean canDiscardCurrentGame() {
+        if (game == null || !game.isFinished()) {
+            return true;
+        }
+        if (!game.getGameId().equals(resultHandledGameId)) {
+            // An exit request can arrive before terminal feedback is acknowledged.
+            handleGameFinished();
+            return false;
+        }
+        if (saveStatus == SaveStatus.SAVING) {
+            showMessage("Please wait while the game result is saved.");
+            return false;
+        }
+        return true;
     }
 
     private boolean isCurrentResolution(LandingResolution resolution) {
@@ -378,6 +403,10 @@ public final class GameController {
         }
         if (movementService != null && questionController == null) {
             throw new IllegalStateException("Attach QuestionController before starting Iteration 2");
+        }
+
+        if (!canDiscardCurrentGame()) {
+            throw new IllegalStateException("Wait for the previous game result to finish saving.");
         }
 
         List<Player> players = new ArrayList<>();
@@ -772,7 +801,9 @@ public final class GameController {
                 || (landingResolver != null && landingResolver.hasPendingEvent())) {
             throw new IllegalStateException("Landing chain ended before its special event was completed");
         }
-        TurnOutcome outcome = manager.completeSpecialEvents(game);
+        TurnOutcome outcome = manager.isGameFinished()
+                ? TurnOutcome.GAME_FINISHED
+                : manager.completeSpecialEvents(game);
         eventChainActive = false;
         activePendingEvent = null;
         if (outcome == TurnOutcome.GAME_FINISHED) {

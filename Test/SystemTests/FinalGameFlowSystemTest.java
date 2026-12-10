@@ -6,7 +6,9 @@ import static SystemTests.SystemTestSupport.*;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import javax.swing.JButton;
 import javax.swing.SwingUtilities;
@@ -27,17 +29,34 @@ class FinalGameFlowSystemTest {
         try (Fixture f = new Fixture(Difficulty.EASY)) {
             HistorySpy history = new HistorySpy(false);
             attachHistory(f, history);
+            var terminal = new AtomicReference<LandingResolution>();
+            edt(() -> {
+                f.controller.setStateChangedAction(() -> {
+                    Game game = f.controller.getGame();
+                    if (game != null) {
+                        f.landings.getCurrentResolution(game)
+                                .filter(result -> result.getStatus() == LandingStatus.NO_EVENT
+                                        || result.getStatus() == LandingStatus.CHAIN_COMPLETED)
+                                .ifPresent(terminal::set);
+                        f.publisher.publish(game);
+                    }
+                });
+                return null;
+            });
             f.start();
             finishOnHomeSquare(f, f.red());
             assertCompleted(f, List.of(f.red(), f.blue()));
-            assertTrue(history.appended.await(5, TimeUnit.SECONDS));
+
+            LandingResolution completed = terminal.get();
+            assertNotNull(completed, "Capture the actual completion resolution");
             edt(() -> {
-                f.controller.handleDiceRoll();
-                f.controller.handleTokenSelection(f.blueToken().getId());
-                f.controller.refreshGameView();
+                f.controller.handleLandingResolution(completed);
+                f.controller.handleLandingResolution(completed);
                 return null;
             });
 
+            assertTrue(history.appended.await(5, TimeUnit.SECONDS));
+            assertFalse(history.duplicateAppend.await(250, TimeUnit.MILLISECONDS));
             assertEquals(1, history.attempts.get());
             assertFalse(history.calledOnEdt);
             assertEquals(List.of("RED", "BLUE"), history.result.getRankedPlayerNames());
@@ -47,7 +66,7 @@ class FinalGameFlowSystemTest {
     }
 
     @Test
-    void directFinishSurpriseFreezesGameBeforeNoticeAcknowledgement() {
+    void directFinishSurpriseAppliesOnlyAfterNoticeAcknowledgement() {
         try (Fixture f = new Fixture(Difficulty.MEDIUM, eventBoard(Difficulty.MEDIUM, Difficulty.EASY))) {
             f.start();
             Token last = leaveFirstToken(f, f.red());
@@ -56,14 +75,15 @@ class FinalGameFlowSystemTest {
             f.roll(1, 2);
             f.select(last);
 
-            assertTrue(last.isFinished());
-            var end = f.game().getEndTime();
-            assertNotNull(end, "Completion time must exclude the time spent reading feedback");
+            assertFalse(last.isFinished());
+            assertNull(f.game().getEndTime());
+            f.assertPosition(last, 49);
             assertTrue(f.eventText().contains("directly to finish"));
             f.acknowledge();
 
+            assertTrue(last.isFinished());
             assertCompleted(f, List.of(f.red(), f.blue()));
-            assertEquals(end, f.game().getEndTime());
+            assertNotNull(f.game().getEndTime());
             f.assertHealthy();
         }
     }
@@ -167,8 +187,6 @@ class FinalGameFlowSystemTest {
     @Test
     void staleNoticeCannotFinishOrAdvanceNewGame() {
         try (Fixture f = new Fixture(Difficulty.MEDIUM, eventBoard(Difficulty.MEDIUM, Difficulty.EASY))) {
-            HistorySpy history = new HistorySpy(false);
-            attachHistory(f, history);
             f.start();
             Token last = leaveFirstToken(f, f.red());
             f.common(last, 48);
@@ -195,6 +213,43 @@ class FinalGameFlowSystemTest {
     }
 
     @Test
+    void exitDuringTerminalPublicationPreservesAndSavesCompletedGame() throws Exception {
+        try (Fixture f = new Fixture(Difficulty.EASY)) {
+            HistorySpy history = new HistorySpy(false);
+            attachHistory(f, history);
+            ResultViewSpy view = attachResultView(f);
+            AtomicBoolean attemptedExit = new AtomicBoolean();
+            edt(() -> {
+                f.controller.setStateChangedAction(() -> {
+                    Game game = f.controller.getGame();
+                    if (game != null && game.isFinished()
+                            && attemptedExit.compareAndSet(false, true)) {
+                        assertTrue(game.getTurnManager().isGameFinished());
+                        assertFalse(f.controller.tryAbandonGame());
+                        assertSame(game, f.controller.getGame());
+                        // SwingWorker.done cannot execute before this EDT callback returns.
+                        assertFalse(f.controller.tryAbandonGame());
+                        assertSame(game, f.controller.getGame());
+                    }
+                    if (game != null) {
+                        f.publisher.publish(game);
+                    }
+                });
+                return null;
+            });
+            f.start();
+            finishOnHomeSquare(f, f.red());
+
+            assertTrue(attemptedExit.get());
+            assertCompleted(f, List.of(f.red(), f.blue()));
+            assertTrue(view.successDisplayed.await(5, TimeUnit.SECONDS));
+            assertEquals(1, history.attempts.get());
+            assertTrue(edt(f.controller::tryAbandonGame));
+            assertNull(f.game());
+        }
+    }
+
+    @Test
     void abandoningUnfinishedGameDoesNotAppend() {
         try (Fixture f = new Fixture(Difficulty.EASY)) {
             HistorySpy history = new HistorySpy(false);
@@ -214,15 +269,8 @@ class FinalGameFlowSystemTest {
     void failedSaveStillPresentsFinalResultAndReportsFailure() throws Exception {
         try (Fixture f = new Fixture(Difficulty.EASY)) {
             HistorySpy history = new HistorySpy(true);
-            ResultViewSpy view = edt(ResultViewSpy::new);
             attachHistory(f, history);
-            f.view = view;
-            edt(() -> {
-                f.publisher.addListener(view.getBoardView());
-                f.publisher.addListener(view);
-                f.controller.setGameView(view);
-                return null;
-            });
+            ResultViewSpy view = attachResultView(f);
             f.start();
             finishOnHomeSquare(f, f.red());
 
@@ -232,6 +280,19 @@ class FinalGameFlowSystemTest {
             assertFalse(history.calledOnEdt);
             assertCompleted(f, List.of(f.red(), f.blue()));
         }
+    }
+
+    private static ResultViewSpy attachResultView(Fixture f) {
+        return edt(() -> {
+            ResultViewSpy view = new ResultViewSpy();
+            f.publisher.removeListener(f.view.getBoardView());
+            f.publisher.removeListener(f.view);
+            f.view = view;
+            f.publisher.addListener(view.getBoardView());
+            f.publisher.addListener(view);
+            f.controller.setGameView(view);
+            return view;
+        });
     }
 
     private static void attachHistory(Fixture f, HistorySpy history) {
@@ -268,6 +329,7 @@ class FinalGameFlowSystemTest {
         private final boolean fail;
         private final AtomicInteger attempts = new AtomicInteger();
         private final CountDownLatch appended = new CountDownLatch(1);
+        private final CountDownLatch duplicateAppend = new CountDownLatch(1);
         private boolean calledOnEdt;
         private GameResult result;
 
@@ -282,7 +344,9 @@ class FinalGameFlowSystemTest {
         @Override public void append(GameResult result) {
             this.result = result;
             calledOnEdt = SwingUtilities.isEventDispatchThread();
-            attempts.incrementAndGet();
+            if (attempts.incrementAndGet() > 1) {
+                duplicateAppend.countDown();
+            }
             appended.countDown();
             if (fail) {
                 throw new StorageException("Fixture storage failure");
@@ -292,11 +356,18 @@ class FinalGameFlowSystemTest {
 
     private static final class ResultViewSpy extends GameView {
         private static final long serialVersionUID = 1L;
+        private final CountDownLatch successDisplayed = new CountDownLatch(1);
         private final CountDownLatch failureDisplayed = new CountDownLatch(1);
         private GameResult result;
 
         @Override public void showGameResult(GameResult result) {
             this.result = result;
+        }
+
+        @Override public void showSaveSuccess() {
+            assertTrue(SwingUtilities.isEventDispatchThread());
+            assertNotNull(result, "Result must be presented before confirming the save");
+            successDisplayed.countDown();
         }
 
         @Override public void showSaveError(String message) {
