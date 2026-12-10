@@ -14,6 +14,10 @@ public class GameSetupController {
     private final GameSetupView setupView;
     private final GameController gameController;
     private Runnable onGameStarted;
+    private boolean asyncPreparation;
+    private boolean preparing;
+    private volatile long preparationVersion;
+    private final Object preparationLock = new Object();
 
     public GameSetupController(
             GameSetupView setupView,
@@ -35,6 +39,62 @@ public class GameSetupController {
         this.setupView.setStartAction(this::handleStartGame);
     }
 
+    /** Main enables the non-blocking desktop flow; legacy API remains synchronous. */
+    public GameSetupController(GameSetupView setupView, GameController gameController,
+                               boolean asyncPreparation) {
+        this(setupView, gameController);
+        this.asyncPreparation = asyncPreparation;
+    }
+
+    public void cancelPreparation() {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(this::cancelPreparation);
+            return;
+        }
+        ++preparationVersion;
+        preparing = false;
+        setupView.setBusy(false);
+    }
+
+    // Package-private so the cancelled-worker test can wait for the actual done callback.
+    javax.swing.SwingWorker<GameController.PreparedGame, Void> prepareAsync(GameSettings settings) {
+        preparing = true;
+        long version = ++preparationVersion;
+        setupView.setBusy(true);
+        javax.swing.SwingWorker<GameController.PreparedGame, Void> worker = new javax.swing.SwingWorker<>() {
+            @Override protected GameController.PreparedGame doInBackground() {
+                synchronized (preparationLock) {
+                    if (version != preparationVersion) return null; // already cancelled while queued
+                    return gameController.prepareGame(settings);
+                }
+            }
+            @Override protected void done() {
+                if (version != preparationVersion) return;
+                preparing = false;
+                setupView.setBusy(false);
+                try {
+                    gameController.commitPreparedGame(get());
+                    if (onGameStarted != null) onGameStarted.run();
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    setupView.showValidationError("Game preparation interrupted.");
+                } catch (java.util.concurrent.ExecutionException ex) {
+                    Throwable cause = ex.getCause();
+                    if (cause instanceof StorageException || cause instanceof IllegalArgumentException
+                            || cause instanceof IllegalStateException) {
+                        showError((RuntimeException) cause, "Unable to prepare game.");
+                    } else {
+                        setupView.showValidationError("Unable to prepare game.");
+                    }
+                } catch (StorageException | IllegalArgumentException | IllegalStateException ex) {
+                    showError(ex, "Unable to start the game.");
+                }
+            }
+        };
+        worker.execute();
+        return worker;
+    }
+
     public void showSetup() {
 
         if (!SwingUtilities.isEventDispatchThread()) {
@@ -53,6 +113,7 @@ public class GameSetupController {
             return;
         }
 
+        if (preparing) return;
         setupView.clearValidationError();
 
         GameSettings settings;
@@ -64,6 +125,11 @@ public class GameSetupController {
 
         } catch (IllegalArgumentException exception) {
             showError(exception, "Invalid game settings.");
+            return;
+        }
+
+        if (asyncPreparation) {
+            prepareAsync(settings);
             return;
         }
 
