@@ -1,0 +1,242 @@
+package Controller;
+
+import Model.*;
+import View.AdminLoginView;
+import View.QuestionAdminView;
+import javax.swing.SwingUtilities;
+import javax.swing.SwingWorker;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.concurrent.ExecutionException;
+import java.util.function.Function;
+
+/** Coordinates authenticated administration and background I/O. */
+public final class QuestionAdminController {
+    private final QuestionAdminService service;
+    private final AdminAuthService auth;
+    private final AdminLoginView loginView;
+    private final QuestionAdminView adminView;
+    private final Function<char[], Optional<AdminSession>> authenticate;
+    private AdminSession session;
+    private boolean busy;
+    private boolean loggingIn;
+    private boolean questionBankLoaded;
+    private volatile long requestVersion;
+    private final Object loginLock = new Object();
+    private Runnable showAdmin = () -> {};
+    private Runnable showStart = () -> {};
+
+    public QuestionAdminController(QuestionAdminService service, AdminAuthService auth,
+                                   AdminLoginView loginView, QuestionAdminView adminView) {
+        this(service, auth, loginView, adminView, auth::authenticate);
+    }
+
+    // Package-private seam for deterministic asynchronous login tests.
+    QuestionAdminController(QuestionAdminService service, AdminAuthService auth,
+                            AdminLoginView loginView, QuestionAdminView adminView,
+                            Function<char[], Optional<AdminSession>> authenticate) {
+        this.authenticate = Objects.requireNonNull(authenticate);
+        this.service = Objects.requireNonNull(service);
+        this.auth = Objects.requireNonNull(auth);
+        this.loginView = Objects.requireNonNull(loginView);
+        this.adminView = Objects.requireNonNull(adminView);
+        loginView.setLoginAction(this::handleLogin);
+        loginView.setCancelAction(this::handleLogout);
+        adminView.setLogoutAction(this::handleLogout);
+        adminView.setAddAction(() -> handleAddDraft(adminView.getQuestionText(),
+                adminView.getAnswerOptions(), adminView.getCorrectIndex(), adminView.getSelectedDifficulty()));
+        adminView.setUpdateAction(() -> {
+            try {
+                handleUpdateQuestion(new Question(adminView.getSelectedQuestionId().orElseThrow(),
+                        adminView.getQuestionText(), adminView.getAnswerOptions(),
+                        adminView.getCorrectIndex(), adminView.getSelectedDifficulty()));
+            } catch (IllegalArgumentException | java.util.NoSuchElementException ex) {
+                adminView.showError("Select a question and complete all fields correctly.");
+            }
+        });
+        adminView.setDeleteAction(this::handleDeleteQuestion);
+    }
+
+    public void setNavigationActions(Runnable showAdmin, Runnable showStart) {
+        this.showAdmin = Objects.requireNonNull(showAdmin);
+        this.showStart = Objects.requireNonNull(showStart);
+    }
+
+    public void handleLogin(char[] password) {
+        char[] copy = password == null ? new char[0] : password.clone();
+        if (password != null) Arrays.fill(password, '\0');
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> handleLogin(copy));
+            return;
+        }
+        if (busy || session != null) { Arrays.fill(copy, '\0'); return; }
+        busy = loggingIn = true;
+        long version = ++requestVersion;
+        loginView.setBusy(true);
+        loginView.clearPassword();
+        new SwingWorker<Optional<AdminSession>, Void>() {
+            @Override protected Optional<AdminSession> doInBackground() {
+                try {
+                    synchronized (loginLock) {
+                        if (version != requestVersion) return Optional.empty();
+                        Optional<AdminSession> result = authenticate.apply(copy);
+                        if (version != requestVersion) {
+                            result.ifPresent(auth::logout);
+                            return Optional.empty();
+                        }
+                        return result;
+                    }
+                }
+                finally { Arrays.fill(copy, '\0'); }
+            }
+            @Override protected void done() {
+                Optional<AdminSession> result;
+                try { result = get(); }
+                catch (InterruptedException ex) { Thread.currentThread().interrupt(); result = Optional.empty(); }
+                catch (ExecutionException ex) { result = Optional.empty(); }
+                if (version != requestVersion) {
+                    Optional<AdminSession> stale = result;
+                    if (stale.isPresent()) new SwingWorker<Void, Void>() {
+                        @Override protected Void doInBackground() {
+                            synchronized (loginLock) { stale.ifPresent(auth::logout); }
+                            return null;
+                        }
+                    }.execute();
+                    return;
+                }
+                busy = loggingIn = false;
+                loginView.setBusy(false);
+                if (result.isEmpty()) { loginView.showError("Login failed. Check your password."); return; }
+                session = result.get();
+                questionBankLoaded = false;
+                adminView.clearQuestions();
+                showAdmin.run();
+                refreshQuestions();
+            }
+        }.execute();
+    }
+
+    public void handleLogout() {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(this::handleLogout); return;
+        }
+        if (busy && !loggingIn) return; // let committed operation finish before logout
+        ++requestVersion;
+        if (session != null) auth.logout(session);
+        session = null;
+        questionBankLoaded = false;
+        busy = loggingIn = false;
+        loginView.setBusy(false);
+        loginView.clearPassword();
+        adminView.clearQuestions();
+        adminView.setBusy(false);
+        showStart.run();
+    }
+
+    /** Used by Main to prevent closing during a storage operation. */
+    public boolean isBusy() { return busy; }
+
+    public boolean isStorageBusy() { return busy && !loggingIn; }
+
+    public void handleAddQuestion(Question question) {
+        runOperation(s -> service.addQuestion(s, question), "Question added.");
+    }
+    public void handleUpdateQuestion(Question question) {
+        runOperation(s -> service.updateQuestion(s, question), "Question updated.");
+    }
+    public void handleDeleteQuestion(int questionId) {
+        runOperation(s -> service.deleteQuestion(s, questionId), "Question deleted.");
+    }
+    public void refreshQuestions() { runOperation(null, null); }
+    public void handleAddDraft(String text, List<String> options, int correctIndex, Difficulty difficulty) {
+        // Allocate and save under the same service monitor: no ID race.
+        runOperation(s -> {
+            synchronized (service) {
+                int id = service.nextQuestionId(s);
+                service.addQuestion(s, new Question(id, text, options, correctIndex, difficulty));
+            }
+        }, "Question added.");
+    }
+
+    @FunctionalInterface private interface Mutation { void apply(AdminSession s); }
+    private record OperationResult(List<Question> questions, boolean committed, String error) {}
+
+    private void runOperation(Mutation mutation, String success) {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> runOperation(mutation, success)); return;
+        }
+        if (busy) return;
+        if (session == null || !auth.isAuthorized(session)) { adminView.showError("Administrator login required."); return; }
+        if (mutation != null && !questionBankLoaded) {
+            adminView.showError("Question bank unavailable. Reopen management to reload.");
+            return;
+        }
+        AdminSession expected = session;
+        long version = ++requestVersion;
+        busy = true;
+        adminView.setBusy(true);
+        adminView.showLoading();
+        new SwingWorker<OperationResult, Void>() {
+            @Override protected OperationResult doInBackground() {
+                boolean committed = false;
+                try {
+                    if (mutation != null) { mutation.apply(expected); committed = true; }
+                    return new OperationResult(service.getQuestions(expected), committed, null);
+                } catch (IllegalArgumentException ex) {
+                    String message = ex.getMessage();
+                    return new OperationResult(null, committed,
+                            message == null || message.isBlank() ? "Invalid question data." : message);
+                } catch (SecurityException ex) {
+                    return new OperationResult(null, committed, "Administrator login required.");
+                } catch (StorageException ex) {
+                    return new OperationResult(null, committed, "Unable to access the question bank.");
+                }
+            }
+            @Override protected void done() {
+                if (version != requestVersion || session != expected) return;
+                busy = false;
+                adminView.setBusy(false);
+                if (!auth.isAuthorized(expected)) { handleLogout(); return; }
+                try {
+                    OperationResult result = get();
+                    if (result.error() != null) {
+                        if (result.committed()) {
+                            invalidateQuestionBank();
+                            adminView.showError(success + " Refresh failed. Reopen management to reload.");
+                        } else {
+                            if (mutation == null) invalidateQuestionBank();
+                            adminView.showError(result.error());
+                        }
+                        return;
+                    }
+                    adminView.setQuestions(result.questions());
+                    questionBankLoaded = true;
+                    String warning = bankWarning(result.questions());
+                    if (success != null || !warning.isEmpty())
+                        adminView.showSuccess((success == null ? "" : success + " ") + warning);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    invalidateQuestionBank();
+                    adminView.showError("Operation interrupted. Reload before retrying.");
+                } catch (ExecutionException ex) {
+                    invalidateQuestionBank();
+                    adminView.showError("Operation status unknown. Reload before retrying.");
+                }
+            }
+        }.execute();
+    }
+
+    private void invalidateQuestionBank() {
+        questionBankLoaded = false;
+        adminView.clearQuestions();
+    }
+
+    private static String bankWarning(List<Question> questions) {
+        if (questions.size() < 30 || Arrays.stream(Difficulty.values()).anyMatch(d ->
+                questions.stream().noneMatch(q -> q.getDifficulty() == d)))
+            return "Warning: question bank may not support all difficulty levels.";
+        return "";
+    }
+}

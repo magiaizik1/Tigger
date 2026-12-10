@@ -32,3 +32,5 @@
 32	HARD	2	A price display and an audit log both need updates whenever prices change. Which pattern lets them subscribe without the price model knowing their concrete classes?	Adapter	Singleton	Observer	Builder
 33	EASY	1	What is the main purpose of code refactoring?	Add new features	Improve code structure without changing behavior	Remove all tests	Change system requirements
 34	MEDIUM	3	A class creates concrete objects directly. Which design pattern lets subclasses decide which object to create?	Observer	Singleton	Strategy	Factory Method
+39	EASY	3	What does assertEquals(expected, actual) verify in a JUnit test?	That the test runs without exceptions	That both values are not null	That both variables refer to the same object	That the expected and actual values are equal
+40	MEDIUM	0	During integration testing, a module is tested before its calling module and the module it calls are available. Which test components replace them, respectively?	A driver and a stub	A stub and a driver	Two drivers	Two stubs
