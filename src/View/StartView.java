@@ -81,18 +81,8 @@ public class StartView extends JPanel {
         historyButton = createButton("Game History", false);
         adminButton = createButton("Question Management", false);
 
-        historyButton.setToolTipText(
-                "Not available in Iteration 1.");
-        adminButton.setToolTipText(
-                "Not available in Iteration 1.");
-
-        JLabel note = new JLabel(
-                "History and question management are not available yet.");
-
-        note.setFont(new Font(
-                Font.SANS_SERIF, Font.PLAIN, 12));
-        note.setForeground(new Color(185, 195, 213));
-        note.setAlignmentX(Component.CENTER_ALIGNMENT);
+        historyButton.setToolTipText("View saved game results.");
+        adminButton.setToolTipText("Manage questions as an administrator.");
 
         content.add(title);
         content.add(Box.createVerticalStrut(4));
@@ -105,8 +95,6 @@ public class StartView extends JPanel {
         content.add(historyButton);
         content.add(Box.createVerticalStrut(12));
         content.add(adminButton);
-        content.add(Box.createVerticalStrut(18));
-        content.add(note);
 
         add(content);
     }
@@ -155,7 +143,7 @@ public class StartView extends JPanel {
 
     /**
      * Replaces callbacks to prevent duplicate action execution.
-     * Registering a callback does not enable a disabled feature.
+     * A feature is enabled when its callback is registered.
      */
     private static void replaceAction(
             JButton button, Runnable action) {
@@ -164,6 +152,7 @@ public class StartView extends JPanel {
             button.removeActionListener(listener);
         }
 
+        button.setEnabled(action != null);
         if (action != null) {
             button.addActionListener(event -> action.run());
         }
