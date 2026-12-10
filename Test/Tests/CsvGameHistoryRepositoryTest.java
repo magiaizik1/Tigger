@@ -2,6 +2,7 @@ package Tests;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.nio.charset.MalformedInputException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -91,17 +92,29 @@ class CsvGameHistoryRepositoryTest {
 
     @Test
     void rejectsCorruptHistoryWithoutReturningPartialResultsOrOverwritingFile() throws Exception {
-        String prefix = UUID.randomUUID() + ",EASY,";
-        String valid = prefix + "07/12/2026; 12:00:00,A,B,N/A,N/A,00:01:15";
+        String timestamp = "07/12/2026; 12:00:00";
+        String valid = UUID.randomUUID() + ",EASY," + timestamp + ",A,B,N/A,N/A,00:01:15";
+        UUID nextId = UUID.randomUUID();
+        String prefix = nextId + ",EASY,";
+        String validHistory = HEADER + "\n" + valid + "\n";
         List<String> invalidFiles = List.of(
                 "wrong,header\n",
-                HEADER + "\n" + valid + "\n" + valid + "\n",
-                HEADER + "\n" + prefix + "31/02/2026; 12:00:00,A,B,N/A,N/A,00:01:15",
-                HEADER + "\n" + prefix + "07/12/2026; 12:00:00,A,B,N/A,D,00:01:15",
-                HEADER + "\n" + prefix + "07/12/2026; 12:00:00,\"unclosed");
+                validHistory + valid + "\n",
+                validHistory + prefix + "31/02/2026; 12:00:00,A,B,N/A,N/A,00:01:15",
+                validHistory + prefix + timestamp + ",A,B,N/A,D,00:01:15",
+                validHistory + prefix + timestamp + ",\"unclosed",
+                validHistory + "invalid-uuid,EASY," + timestamp + ",A,B,N/A,N/A,00:01:15",
+                validHistory + nextId + ",EXPERT," + timestamp + ",A,B,N/A,N/A,00:01:15",
+                validHistory + prefix + timestamp + ",A,B,N/A,N/A",
+                validHistory + prefix + timestamp + ",A,B,N/A,N/A,00:01:15,extra",
+                validHistory + prefix + timestamp + ",,B,N/A,N/A,00:01:15",
+                validHistory + prefix + timestamp + ",A,,N/A,N/A,00:01:15",
+                validHistory + prefix + timestamp + ",A,B,N/A,N/A,00:60:00",
+                validHistory + prefix + timestamp + ",A,B,N/A,N/A,-01:00:00");
         for (String invalid : invalidFiles) {
             Files.writeString(file, invalid);
-            assertThrows(StorageException.class, repository::loadAll);
+            assertThrows(StorageException.class, repository::loadAll,
+                    () -> "Expected the entire history to be rejected: " + invalid);
             assertThrows(StorageException.class,
                     () -> repository.append(result(List.of("A", "B"), Duration.ZERO)));
             assertEquals(invalid, Files.readString(file));
@@ -149,6 +162,23 @@ class CsvGameHistoryRepositoryTest {
         assertThrows(StorageException.class,
                 () -> repository.append(result(List.of("C", "D"), Duration.ZERO)));
         assertEquals(original, Files.readString(file));
+    }
+
+    @Test
+    void temporaryFileWriteFailureLeavesExistingHistoryUnchanged() throws Exception {
+        GameResult saved = result(List.of("A", "B"), Duration.ZERO);
+        repository.append(saved);
+        byte[] original = Files.readAllBytes(file);
+
+        // UTF-8 encoding fails in the temporary file writer on an unpaired surrogate.
+        String malformedName = "A".repeat(16_384) + Character.MIN_HIGH_SURROGATE;
+        GameResult malformed = result(List.of(malformedName, "D"), Duration.ZERO);
+        StorageException failure = assertThrows(StorageException.class,
+                () -> repository.append(malformed));
+
+        assertInstanceOf(MalformedInputException.class, failure.getCause());
+        assertArrayEquals(original, Files.readAllBytes(file));
+        assertEquals(List.of(saved), repository.loadAll());
     }
 
     private static GameResult result(List<String> names, Duration duration) {

@@ -7,6 +7,8 @@ import java.util.List;
 import java.util.Random;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import Model.*;
 
@@ -187,8 +189,9 @@ class TurnManagerCompletionTest {
         assertEquals(0, manager.getConsecutiveSixes());
     }
 
-    @Test
-    void specialRollPreservesStreak() {
+    @ParameterizedTest
+    @ValueSource(ints = {6, 3})
+    void specialRollPreservesStreak(int regularDieValue) {
         Game game = game(2, true);
         TurnManager manager = game.getTurnManager();
         Token token = game.getCurrentPlayer().getTokens().get(0);
@@ -197,7 +200,9 @@ class TurnManagerCompletionTest {
         manager.scheduleSpecialTurn();
         assertEquals(TurnOutcome.EXTRA_ROLL, manager.completeSpecialEvents(game));
         assertTrue(manager.isSpecialTurnActive());
-        assertEquals(TurnOutcome.WAIT_FOR_SELECTION, manager.registerRoll(game, special(6)));
+        assertEquals(1, manager.getConsecutiveSixes());
+        assertEquals(TurnOutcome.WAIT_FOR_SELECTION,
+                manager.registerRoll(game, special(regularDieValue)));
         assertEquals(1, manager.getConsecutiveSixes());
         completeMove(game, token, false);
         manager.completeSpecialTurn(game);
