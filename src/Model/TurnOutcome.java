@@ -7,5 +7,8 @@ public enum TurnOutcome {
     NEXT_PLAYER,
     THIRD_SIX_CANCELLED,
     MOCK_MOVE_COMPLETED,
-    WAIT_FOR_EVENT
+    WAIT_FOR_EVENT,
+
+    // Iteration 3: the final ranking is available.
+    GAME_FINISHED
 }
