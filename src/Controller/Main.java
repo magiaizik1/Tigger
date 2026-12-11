@@ -93,19 +93,27 @@ public final class Main {
     }
 
     private static void createAndShowApplication() {
-        Dice dice = new Dice();
+        openApplication(DefaultQuestionRepository.getInstance(),
+                new CsvGameHistoryRepository(Path.of("Game.csv"), ZoneOffset.UTC),
+                configuredAuth, new Dice());
+    }
+
+    /** Composition entry used by desktop startup and integration tests.
+     * Dependencies are supplied without changing production event listeners. */
+    static ApplicationWindow openApplication(QuestionRepository repository,
+            GameHistoryRepository history, AdminAuthService auth, Dice dice) {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            throw new IllegalStateException("Application creation must run on the EDT");
+        }
         BoardGenerator generator = new BoardGenerator();
         RouteResolver routes = new RouteResolver();
         BlockService blocks = new BlockService();
         CaptureService captures = new CaptureService();
         MovementService movement = new MovementService(routes, blocks, captures);
-        QuestionRepository repository = DefaultQuestionRepository.getInstance();
         QuestionService questions = new QuestionService(repository, new Random());
         // Preserve the existing history file and the agreed UTC CSV timestamps.
         // The game and history screen must share this exact repository instance.
         ZoneOffset zone = ZoneOffset.UTC;
-        GameHistoryRepository history = new CsvGameHistoryRepository(
-                Path.of("Game.csv"), zone);
         SurpriseService surprises = new SurpriseService(new Random(), movement);
         LandingResolver landings = new LandingResolver(
                 movement, questions, surprises, routes, blocks);
@@ -135,9 +143,9 @@ public final class Main {
         screens.add(historyView, HISTORY);
 
         GameHistoryController historyController = new GameHistoryController(history, historyView);
-        QuestionAdminController adminController = configuredAuth == null ? null
-                : new QuestionAdminController(new QuestionAdminService(repository, configuredAuth),
-                    configuredAuth, loginView, adminView);
+        QuestionAdminController adminController = auth == null ? null
+                : new QuestionAdminController(new QuestionAdminService(repository, auth),
+                    auth, loginView, adminView);
         if (adminController != null) {
             adminController.setNavigationActions(() -> cards.show(screens, ADMIN),
                     () -> cards.show(screens, START));
@@ -260,7 +268,10 @@ public final class Main {
                 area.y + (area.height - height) / 2);
         cards.show(screens, START);
         frame.setVisible(true);
+        return new ApplicationWindow(frame, controller);
     }
+
+    record ApplicationWindow(JFrame frame, GameController controller) {}
 
     /** Runs navigation or final cleanup only after the controller grants departure. */
     static boolean tryLeaveGame(GameController controller, Runnable afterExit) {
