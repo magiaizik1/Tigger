@@ -6,9 +6,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.stream.Collectors;
+
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -115,18 +114,26 @@ class QuestionRepositoryTest {
     }
 
     @Test
-    void bundledQuestionBankContainsAtLeastThirtyUniqueQuestionsAcrossAllLevels() {
-        List<Question> questions = new FileQuestionRepository().loadAll();
+    void bundledQuestionBankContainsAtLeastFortyUniqueQuestionsAcrossAllLevels() {
 
-        assertTrue(questions.size() >= 30,
-                "The bundled question bank must contain at least 30 questions");
+        List<Question> questions =
+                new FileQuestionRepository().loadAll();
 
-        assertEquals((long) questions.size(),
-                questions.stream().map(Question::getId).distinct().count());
+        assertTrue(questions.size() >= 40,
+                "The bundled question bank must contain at least 40 questions");
+
+        assertEquals(
+                (long) questions.size(),
+                questions.stream()
+                        .map(Question::getId)
+                        .distinct()
+                        .count());
 
         for (Difficulty level : Difficulty.values()) {
+
             assertTrue(
-                    questions.stream().anyMatch(q -> q.getDifficulty() == level),
+                    questions.stream()
+                            .anyMatch(q -> q.getDifficulty() == level),
                     "The bundled question bank lacks " + level);
         }
     }

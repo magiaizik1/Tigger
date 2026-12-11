@@ -38,7 +38,8 @@ class QuestionTest {
 
     @Test
     void rejectsMissingBlankOrWrongNumberOfAnswers() {
-        assertThrows(RuntimeException.class, () -> create(null, 0));
+    	assertThrows(IllegalArgumentException.class,
+    	        () -> create(null, 0));
         for (int size : new int[]{0, 1, 3, 5}) {
             List<String> answers = new ArrayList<>();
             for (int i = 0; i < size; i++) answers.add("Answer " + i);
@@ -64,7 +65,7 @@ class QuestionTest {
                 () -> new Question(1, null, answers, 0, Difficulty.EASY));
         assertThrows(IllegalArgumentException.class,
                 () -> new Question(1, "  ", answers, 0, Difficulty.EASY));
-        assertThrows(RuntimeException.class,
+        assertThrows(IllegalArgumentException.class,
                 () -> new Question(1, "Valid?", answers, 0, null));
         for (int invalid : new int[]{-1, 4, Integer.MIN_VALUE, Integer.MAX_VALUE}) {
             assertThrows(IllegalArgumentException.class, () -> create(answers, invalid));

@@ -32,5 +32,9 @@
 32	HARD	2	A price display and an audit log both need updates whenever prices change. Which pattern lets them subscribe without the price model knowing their concrete classes?	Adapter	Singleton	Observer	Builder
 33	EASY	1	What is the main purpose of code refactoring?	Add new features	Improve code structure without changing behavior	Remove all tests	Change system requirements
 34	MEDIUM	3	A class creates concrete objects directly. Which design pattern lets subclasses decide which object to create?	Observer	Singleton	Strategy	Factory Method
+35	EASY	0	Which artifact describes what a software system must do?	A requirements specification	A compiled class file	A deployment password	A source code formatter
+36	HARD	2	In an MVC game, which design best prevents the View from changing game rules directly?	Let the View modify tokens and write the database	Let the Controller paint the board and choose all rules	Let the View forward input to the Controller, which invokes validated Model operations	Let the repository render the interface and advance turns
+37	MEDIUM	1	During a code review, a developer identifies a defect without executing the program. What type of testing is being performed?	Dynamic testing	Static testing	Performance testing	Acceptance testing
+38	HARD	3	A method executes a conditional block only when x > 10. Which pair of inputs guarantees coverage of both outcomes of the condition?	11 and 20	5 and 10	12 and 15	10 and 11
 39	EASY	3	What does assertEquals(expected, actual) verify in a JUnit test?	That the test runs without exceptions	That both values are not null	That both variables refer to the same object	That the expected and actual values are equal
 40	MEDIUM	0	During integration testing, a module is tested before its calling module and the module it calls are available. Which test components replace them, respectively?	A driver and a stub	A stub and a driver	Two drivers	Two stubs
