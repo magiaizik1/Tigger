@@ -8,16 +8,24 @@ import java.awt.GraphicsEnvironment;
 import java.awt.Rectangle;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.ZoneOffset;
+import java.util.Base64;
 import java.util.List;
+import java.util.Properties;
 import java.util.Random;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+
 import javax.swing.JFrame;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
 
+import Model.AdminAuthService;
 import Model.BlockService;
 import Model.BoardGenerator;
 import Model.CaptureService;
@@ -26,15 +34,23 @@ import Model.DefaultQuestionRepository;
 import Model.Dice;
 import Model.Difficulty;
 import Model.Game;
+import Model.GameHistoryRepository;
 import Model.GameStateListener;
 import Model.GameStatePublisher;
 import Model.LandingResolver;
 import Model.MovementService;
+import Model.QuestionAdminService;
+import Model.QuestionRepository;
 import Model.QuestionService;
 import Model.RouteResolver;
 import Model.SurpriseService;
+import Model.TurnPhase;
+
+import View.AdminLoginView;
+import View.GameHistoryView;
 import View.GameSetupView;
 import View.GameView;
+import View.QuestionAdminView;
 import View.StartView;
 
 /** Application composition root. Rules remain in Model; all Swing work is on EDT. */
@@ -42,6 +58,13 @@ public final class Main {
     private static final String START = "start";
     private static final String SETUP = "setup";
     private static final String GAME = "game";
+    private static final String ADMIN_LOGIN = "adminLogin";
+    private static final String ADMIN = "admin";
+    private static final String HISTORY = "history";
+    private static AdminAuthService configuredAuth;
+    private static final Path DATA_DIRECTORY = Path.of(
+            System.getProperty("tigger.dataDir",
+                    Path.of(System.getProperty("user.home"), ".tigger").toString()));
     private static final int PREFERRED_WINDOW_WIDTH = 1180;
     private static final int PREFERRED_WINDOW_HEIGHT = 860;
     private static final Color BACKGROUND = new Color(22, 28, 46);
@@ -49,26 +72,55 @@ public final class Main {
     private Main() { }
 
     public static void main(String[] args) {
+        // Configuration I/O is deliberately outside the EDT.
+        configuredAuth = loadAdminAuth();
         SwingUtilities.invokeLater(Main::createAndShowApplication);
     }
 
+    private static AdminAuthService loadAdminAuth() {
+        Path path = DATA_DIRECTORY.resolve("admin.properties");
+        Properties properties = new Properties();
+        try (InputStream input = Files.newInputStream(path)) {
+            properties.load(input);
+            byte[] hash = Base64.getDecoder().decode(properties.getProperty("hash"));
+            byte[] salt = Base64.getDecoder().decode(properties.getProperty("salt"));
+            int iterations = Integer.parseInt(properties.getProperty("iterations"));
+            return new AdminAuthService(hash, salt, iterations);
+        } catch (IOException | RuntimeException ex) {
+            // Fail closed without disclosing credentials or preventing ordinary games.
+            return null;
+        }
+    }
+
     private static void createAndShowApplication() {
-        Dice dice = new Dice();
+        openApplication(DefaultQuestionRepository.getInstance(),
+                new CsvGameHistoryRepository(Path.of("Game.csv"), ZoneOffset.UTC),
+                configuredAuth, new Dice());
+    }
+
+    /** Composition entry used by desktop startup and integration tests.
+     * Dependencies are supplied without changing production event listeners. */
+    static ApplicationWindow openApplication(QuestionRepository repository,
+            GameHistoryRepository history, AdminAuthService auth, Dice dice) {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            throw new IllegalStateException("Application creation must run on the EDT");
+        }
         BoardGenerator generator = new BoardGenerator();
         RouteResolver routes = new RouteResolver();
         BlockService blocks = new BlockService();
         CaptureService captures = new CaptureService();
         MovementService movement = new MovementService(routes, blocks, captures);
-        QuestionService questions = new QuestionService(
-                DefaultQuestionRepository.getInstance(), new Random());
+        QuestionService questions = new QuestionService(repository, new Random());
+        // Preserve the existing history file and the agreed UTC CSV timestamps.
+        // The game and history screen must share this exact repository instance.
+        ZoneOffset zone = ZoneOffset.UTC;
         SurpriseService surprises = new SurpriseService(new Random(), movement);
         LandingResolver landings = new LandingResolver(
                 movement, questions, surprises, routes, blocks);
 
         GameController controller = new GameController(dice, generator, movement);
         controller.configureIteration2(movement, landings, questions);
-        controller.setGameHistoryRepository(
-                new CsvGameHistoryRepository(Path.of("Game.csv"), ZoneOffset.UTC));
+        controller.setGameHistoryRepository(history);
 
         StartView startView = new StartView();
         GameSetupView setupView = new GameSetupView();
@@ -76,13 +128,50 @@ public final class Main {
         eventHost.setBackground(BACKGROUND);
         GameView gameView = new GameView(eventHost);
         GameSetupController setupController =
-                new GameSetupController(setupView, controller);
+                new GameSetupController(setupView, controller, true);
         CardLayout cards = new CardLayout();
         JPanel screens = new JPanel(cards);
         screens.add(startView, START);
         screens.add(setupView, SETUP);
 
         screens.add(gameView, GAME);
+        AdminLoginView loginView = new AdminLoginView();
+        QuestionAdminView adminView = new QuestionAdminView();
+        GameHistoryView historyView = new GameHistoryView(zone);
+        screens.add(loginView, ADMIN_LOGIN);
+        screens.add(adminView, ADMIN);
+        screens.add(historyView, HISTORY);
+
+        GameHistoryController historyController = new GameHistoryController(history, historyView);
+        QuestionAdminController adminController = auth == null ? null
+                : new QuestionAdminController(new QuestionAdminService(repository, auth),
+                    auth, loginView, adminView);
+        if (adminController != null) {
+            adminController.setNavigationActions(() -> cards.show(screens, ADMIN),
+                    () -> cards.show(screens, START));
+        }
+        historyView.setBackAction(() -> {
+            historyController.closeHistory();
+            cards.show(screens, START);
+        });
+        startView.setHistoryAction(() -> {
+            cards.show(screens, HISTORY);
+            historyController.showHistory();
+        });
+        startView.setAdminAction(() -> {
+            if (adminController == null) {
+                JOptionPane.showMessageDialog(screens,
+                        "Administrator access is not configured. See the README.",
+                        "Question Management", JOptionPane.ERROR_MESSAGE);
+                return;
+            }
+            loginView.clearPassword();
+            cards.show(screens, ADMIN_LOGIN);
+        });
+        setupView.setBackAction(() -> {
+            setupController.cancelPreparation();
+            cards.show(screens, START);
+        });
 
         // Register the actual views as two independent observers.
         GamePublication publication = new GamePublication(
@@ -97,13 +186,12 @@ public final class Main {
                 controller::handleLandingResolution,
                 controller::handleSpecialSelection,
                 controller::handleEventError,
-                () -> {
-                    if (!controller.tryAbandonGame()) {
-                        return;
-                    }
+                () -> tryLeaveGame(controller, () -> {
+                    gameView.endGameDisplay();
+                    gameView.resetResultDisplay();
                     setupView.clearValidationError();
                     cards.show(screens, SETUP);
-                });
+                }));
         controller.setQuestionController(eventController);
         controller.setGameView(gameView);
 
@@ -112,6 +200,23 @@ public final class Main {
             cards.show(screens, SETUP);
         });
         setupController.setOnGameStarted(() -> cards.show(screens, GAME));
+        gameView.setReturnToMenuAction(() -> {
+            // Confirm only unfinished games. The controller owns the save guard.
+            Game current = controller.getGame();
+            if (current != null && !current.isFinished()
+                    && JOptionPane.showConfirmDialog(screens,
+                        "Leave this game? Unfinished games are not saved.",
+                        "Return to menu", JOptionPane.YES_NO_OPTION)
+                        != JOptionPane.YES_OPTION) return;
+
+            // A modal confirmation can process EDT callbacks while it is open.
+            // Never reset events or navigate before the controller allows leaving.
+            tryLeaveGame(controller, () -> {
+                gameView.endGameDisplay();
+                gameView.resetResultDisplay();
+                cards.show(screens, START);
+            });
+        });
 
         JFrame frame = new JFrame("TIGGER - Ludo Game");
         frame.setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE);
@@ -119,14 +224,36 @@ public final class Main {
         frame.addWindowListener(new WindowAdapter() {
             @Override
             public void windowClosing(WindowEvent event) {
-                if (!controller.tryAbandonGame()) {
+                if (adminController != null && adminController.isStorageBusy()) {
+                    JOptionPane.showMessageDialog(frame, "Please wait for the storage operation to finish.");
                     return;
                 }
-                eventController.reset();
-                publication.detach();
-                controller.setStateChangedAction(null);
-                controller.setGameView(null);
-                frame.dispose();
+                Game current = controller.getGame();
+                if (current != null && !current.isFinished()
+                        && JOptionPane.showConfirmDialog(frame,
+                            "Exit the unfinished game?", "Exit",
+                            JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return;
+
+                // Recheck after modal confirmation; storage may have started.
+                if (adminController != null && adminController.isStorageBusy()) {
+                    JOptionPane.showMessageDialog(frame, "Please wait for the storage operation to finish.");
+                    return;
+                }
+                // Also handles a finished game whose result has not yet been published.
+                boolean left = tryLeaveGame(controller, () -> {
+                    setupController.cancelPreparation();
+                    historyController.closeHistory();
+                    if (adminController != null) adminController.handleLogout();
+                    eventController.reset();
+                    gameView.endGameDisplay();
+                    publication.detach();
+                    controller.setStateChangedAction(null);
+                    controller.setGameView(null);
+                    frame.dispose();
+                });
+                if (!left && resultSaveInProgress(controller, gameView)) {
+                    JOptionPane.showMessageDialog(frame, "Please wait for the game result to finish saving.");
+                }
             }
         });
         Rectangle area = GraphicsEnvironment.getLocalGraphicsEnvironment()
@@ -141,6 +268,29 @@ public final class Main {
                 area.y + (area.height - height) / 2);
         cards.show(screens, START);
         frame.setVisible(true);
+        return new ApplicationWindow(frame, controller);
+    }
+
+    record ApplicationWindow(JFrame frame, GameController controller) {}
+
+    /** Runs navigation or final cleanup only after the controller grants departure. */
+    static boolean tryLeaveGame(GameController controller, Runnable afterExit) {
+        if (!controller.tryAbandonGame()) {
+            return false;
+        }
+        afterExit.run();
+        return true;
+    }
+
+    // UI-only status helper for exit feedback; the controller authorizes departure.
+    static boolean resultSaveInProgress(GameController controller, GameView view) {
+        Game game = controller.getGame();
+        return resultSaveInProgress(game == null ? null : game.getTurnManager().getPhase(),
+                view.isResultDisplayed(), view.isSavePending());
+    }
+
+    static boolean resultSaveInProgress(TurnPhase phase, boolean displayed, boolean pending) {
+        return pending || (phase == TurnPhase.GAME_FINISHED && !displayed);
     }
 
     /** Creates a publisher for each game; subscriptions never cross games. */
