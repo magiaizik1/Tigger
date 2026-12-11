@@ -8,6 +8,8 @@ import java.awt.GraphicsEnvironment;
 import java.awt.Rectangle;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
+import java.nio.file.Path;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Random;
 import java.util.logging.Level;
@@ -19,6 +21,7 @@ import javax.swing.SwingUtilities;
 import Model.BlockService;
 import Model.BoardGenerator;
 import Model.CaptureService;
+import Model.CsvGameHistoryRepository;
 import Model.DefaultQuestionRepository;
 import Model.Dice;
 import Model.Difficulty;
@@ -64,6 +67,8 @@ public final class Main {
 
         GameController controller = new GameController(dice, generator, movement);
         controller.configureIteration2(movement, landings, questions);
+        controller.setGameHistoryRepository(
+                new CsvGameHistoryRepository(Path.of("Game.csv"), ZoneOffset.UTC));
 
         StartView startView = new StartView();
         GameSetupView setupView = new GameSetupView();
@@ -93,7 +98,9 @@ public final class Main {
                 controller::handleSpecialSelection,
                 controller::handleEventError,
                 () -> {
-                    controller.abandonGame();
+                    if (!controller.tryAbandonGame()) {
+                        return;
+                    }
                     setupView.clearValidationError();
                     cards.show(screens, SETUP);
                 });
@@ -107,15 +114,19 @@ public final class Main {
         setupController.setOnGameStarted(() -> cards.show(screens, GAME));
 
         JFrame frame = new JFrame("TIGGER - Ludo Game");
-        frame.setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
+        frame.setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE);
         frame.setContentPane(screens);
         frame.addWindowListener(new WindowAdapter() {
             @Override
             public void windowClosing(WindowEvent event) {
+                if (!controller.tryAbandonGame()) {
+                    return;
+                }
                 eventController.reset();
                 publication.detach();
                 controller.setStateChangedAction(null);
                 controller.setGameView(null);
+                frame.dispose();
             }
         });
         Rectangle area = GraphicsEnvironment.getLocalGraphicsEnvironment()

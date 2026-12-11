@@ -13,6 +13,9 @@ import java.util.Objects;
  * special UltraBoost turns, and skip future player turns. Dice rules remain
  * in the model; moving tokens and resolving landing events belong to their
  * respective services.</p>
+ *
+ * <p>Iteration 3 introduces a terminal game phase and prevents finished
+ * players from receiving additional rolls after the completion boundary.</p>
  */
 public final class TurnManager {
 
@@ -68,6 +71,46 @@ public final class TurnManager {
         return phase;
     }
 
+    /** @return whether turn processing has permanently ended */
+    public boolean isGameFinished() {
+        return phase == TurnPhase.GAME_FINISHED;
+    }
+
+    /**
+     * Ends turn processing once the final ranking can be determined.
+     * Repeated calls for the same game are harmless.
+     *
+     * @param game the game owned by this turn manager
+     * @throws IllegalStateException if the game is not ready to finish
+     */
+    public void markGameFinished(Game game) {
+        requireOwnedGame(game);
+        if (isGameFinished()) {
+            return;
+        }
+        // Validate and freeze the result before mutating turn state.
+        game.finishGame();
+        game.clearCurrentRoll();
+        consecutiveSixes = 0;
+        extraRollPending = false;
+        pendingSpecialTurnCount = 0;
+        specialTurnActive = false;
+        phase = TurnPhase.GAME_FINISHED;
+    }
+
+    private void requireOwnedGame(Game game) {
+        Objects.requireNonNull(game, "game is required");
+        if (game.getTurnManager() != this) {
+            throw new IllegalArgumentException("Game does not belong to this turn manager");
+        }
+    }
+
+    private void requireActiveTurn() {
+        if (isGameFinished()) {
+            throw new IllegalStateException("The game has already finished");
+        }
+    }
+
     public int getConsecutiveSixes() {
         return consecutiveSixes;
     }
@@ -117,7 +160,7 @@ public final class TurnManager {
                     "Roll does not belong to this game");
         }
 
-        if (!canRoll()) {
+        if (game.isFinished() || game.isReadyToFinish() || !canRoll()) {
             throw new IllegalStateException(
                     "Cannot roll outside an active roll phase");
         }
@@ -183,7 +226,10 @@ public final class TurnManager {
     public boolean canSelectToken(Game game, Token token) {
         Objects.requireNonNull(game, "game is required");
 
-        if (phase != TurnPhase.WAITING_FOR_SELECTION
+        if (game.getTurnManager() != this || game.isFinished()
+                || game.isReadyToFinish()
+                || phase != TurnPhase.WAITING_FOR_SELECTION
+                || getCurrentPlayer().isFinished()
                 || token == null
                 || token.isFinished()
                 || !getCurrentPlayer().ownsToken(token)) {
@@ -206,7 +252,9 @@ public final class TurnManager {
     public TurnOutcome completeMockMove(Game game) {
         Objects.requireNonNull(game, "game is required");
 
-        if (phase != TurnPhase.WAITING_FOR_SELECTION
+        requireOwnedGame(game);
+        if (game.isFinished() || game.isReadyToFinish()
+                || phase != TurnPhase.WAITING_FOR_SELECTION
                 || game.getCurrentRoll() == null
                 || specialTurnActive) {
             throw new IllegalStateException(
@@ -245,7 +293,9 @@ public final class TurnManager {
         Objects.requireNonNull(game, "game is required");
         Objects.requireNonNull(result, "result is required");
 
-        if (phase != TurnPhase.WAITING_FOR_SELECTION
+        requireOwnedGame(game);
+        if (game.isFinished() || game.isReadyToFinish()
+                || phase != TurnPhase.WAITING_FOR_SELECTION
                 || game.getCurrentRoll() == null) {
             throw new IllegalStateException(
                     "Cannot complete movement without an active selection");
@@ -257,6 +307,11 @@ public final class TurnManager {
                     "Completed movement must belong to the current player");
         }
 
+        // Record completion at the actual player-selected move boundary.
+        // LandingResolver will register completion caused by direct effects.
+        if (getCurrentPlayer().isFinished()) {
+            game.registerFinishedPlayer(getCurrentPlayer());
+        }
         game.clearCurrentRoll();
         phase = TurnPhase.RESOLVING;
     }
@@ -283,10 +338,11 @@ public final class TurnManager {
      *
      * @param game current game
      * @return EXTRA_ROLL when either kind of roll is available, otherwise
-     *         NEXT_PLAYER. Use isSpecialTurnActive() to identify its kind.
+     *         NEXT_PLAYER, or GAME_FINISHED when the game is over.
+     *         Use isSpecialTurnActive() to identify the kind of extra roll.
      */
     public TurnOutcome completeSpecialEvents(Game game) {
-        Objects.requireNonNull(game, "game is required");
+        requireOwnedGame(game);
 
         if (phase != TurnPhase.RESOLVING
                 && phase != TurnPhase.WAITING_FOR_EVENT) {
@@ -296,6 +352,16 @@ public final class TurnManager {
         if (specialTurnActive) {
             throw new IllegalStateException(
                     "Finish the active special turn before advancing");
+        }
+
+        // Final completion takes precedence over both kinds of extra roll.
+        // This also handles a direct landing effect that finishes the actor.
+        if (!game.isFinished() && getCurrentPlayer().isFinished()) {
+            game.registerFinishedPlayer(getCurrentPlayer());
+        }
+        if (game.isFinished() || game.isReadyToFinish()) {
+            markGameFinished(game);
+            return TurnOutcome.GAME_FINISHED;
         }
 
         if (pendingSpecialTurnCount > 0 && !getCurrentPlayer().isFinished()) {
@@ -326,6 +392,7 @@ public final class TurnManager {
      */
     public void scheduleSkipNextTurn(Player player) {
         Objects.requireNonNull(player, "player is required");
+        requireActiveTurn();
 
         if (!players.contains(player)) {
             throw new IllegalArgumentException(
@@ -389,7 +456,7 @@ public final class TurnManager {
      * @param game current game
      */
     public void completeSpecialTurn(Game game) {
-        Objects.requireNonNull(game, "game is required");
+        requireOwnedGame(game);
 
         if (!specialTurnActive
                 || (phase != TurnPhase.RESOLVING
@@ -418,6 +485,7 @@ public final class TurnManager {
      * before another turn is offered.</p>
      */
     public void advanceToNextPlayer() {
+        requireActiveTurn();
         if (players.stream().allMatch(Player::isFinished)) {
             throw new IllegalStateException("No unfinished players remain");
         }
@@ -446,6 +514,7 @@ public final class TurnManager {
      * A player's accumulated future skipped turns are preserved.
      */
     public void resetTurnState() {
+        requireActiveTurn();
         consecutiveSixes = 0;
         extraRollPending = false;
         pendingSpecialTurnCount = 0;
