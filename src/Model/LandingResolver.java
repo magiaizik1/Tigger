@@ -784,7 +784,7 @@ public final class LandingResolver {
         requireActiveGame(game);
         requireGameToken(game, token);
 
-        if (token.isInCastle() || token.isFinished()) {
+        if (game.isReadyToFinish() || token.isInCastle() || token.isFinished()) {
             return finishChain(
                     game,
                     List.of(),
@@ -865,7 +865,7 @@ public final class LandingResolver {
         }
 
         /*
-         * D2: the active player answers even when an opponent's
+         * D2 assumption: the active player answers even when an opponent's
          * token caused the landing. The effect applies to the source token.
          */
         PendingEvent event = new PendingEvent(
@@ -1011,6 +1011,10 @@ public final class LandingResolver {
             QuestionAnswerResult answer,
             List<String> notices) {
 
+        if (token.isFinished() && token.getOwner().isFinished()) {
+            game.registerFinishedPlayer(token.getOwner());
+        }
+
         if (before.equals(TokenLocation.of(token))) {
             notices = new java.util.ArrayList<>(notices);
             notices.add("The movement effect could not be applied. "
@@ -1018,7 +1022,7 @@ public final class LandingResolver {
             return finishChain(game, List.of(moved), answer, notices);
         }
 
-        if (token.isInCastle() || token.isFinished()) {
+        if (game.isReadyToFinish() || token.isInCastle() || token.isFinished()) {
             return finishChain(
                     game,
                     List.of(moved),
@@ -1066,6 +1070,11 @@ public final class LandingResolver {
              * This does not advance the player or consume a queued turn.
              */
             game.getTurnManager().completeSpecialTurn(game);
+        }
+
+        // Finalize model and turn state together before publishing the result.
+        if (game.isReadyToFinish()) {
+            game.getTurnManager().markGameFinished(game);
         }
 
         LandingStatus status = eventEncountered

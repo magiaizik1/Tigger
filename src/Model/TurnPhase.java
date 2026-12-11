@@ -7,5 +7,8 @@ public enum TurnPhase {
     RESOLVING,
 
     // Iteration 2: an unresolved landing event blocks new user actions.
-    WAITING_FOR_EVENT
+    WAITING_FOR_EVENT,
+
+    // Iteration 3: terminal state; no further player actions.
+    GAME_FINISHED
 }

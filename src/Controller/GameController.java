@@ -5,15 +5,21 @@ import java.awt.event.HierarchyListener;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
 import java.util.function.Consumer;
 
 import javax.swing.SwingUtilities;
+import javax.swing.SwingWorker;
 
 import Model.Board;
 import Model.BoardGenerator;
 import Model.Dice;
 import Model.DiceRollResult;
 import Model.Game;
+import Model.GameHistoryRepository;
+import Model.GameResult;
 import Model.GameSettings;
 import Model.LandingResolution;
 import Model.LandingResolver;
@@ -30,6 +36,7 @@ import Model.PendingEventPhase;
 import Model.Difficulty;
 import Model.Player;
 import Model.PlayerConfig;
+import Model.Question;
 import Model.QuestionService;
 import Model.Token;
 import Model.TurnManager;
@@ -66,6 +73,29 @@ public final class GameController {
     private Game game;
     private GameView gameView;
     private boolean processingAction;
+    private GameHistoryRepository historyRepository;
+    private UUID resultHandledGameId;
+    private GameResult finalResult;
+    private SaveStatus saveStatus;
+
+    private enum SaveStatus {
+        SAVING, SAVED, FAILED
+    }
+
+    /** Prepared input that can be passed from a background worker to the EDT. */
+    public record PreparedGame(GameSettings settings, Board board, List<Question> questions) {
+        public PreparedGame {
+            Objects.requireNonNull(settings, "settings is required");
+            Objects.requireNonNull(board, "board is required");
+            questions = List.copyOf(questions);
+        }
+    }
+
+    /** Sets the history storage shared with the main-menu history controller. */
+    public void setGameHistoryRepository(GameHistoryRepository repository) {
+        requireViewThread();
+        historyRepository = Objects.requireNonNull(repository, "repository is required");
+    }
     private PendingEvent activePendingEvent;
     private QuestionController questionController;
     private boolean eventChainActive;
@@ -146,26 +176,44 @@ public final class GameController {
 
     /** Discards this game's controller state when the event UI aborts it. */
     public void abandonGame() {
+        tryAbandonGame();
+    }
+
+    /** Returns whether the caller may leave the current game screen. */
+    public boolean tryAbandonGame() {
         requireViewThread();
+        if (!canDiscardCurrentGame()) {
+            return false;
+        }
         if (gameView != null) {
             gameView.stopDisplayTimer();
         }
-        if (landingResolver != null) {
-            landingResolver.reset();
+        resetLandingState();
+        if (questionService != null) {
+            questionService.clearGameQuestions();
         }
         game = null;
-        eventChainActive = false;
+        clearResultState();
         processingAction = false;
-        activePendingEvent = null;
-        lastProducedResolution = null;
-        lastPublishedResolution = null;
-        lastNotifiedResolution = null;
-        lastAcknowledgedResolution = null;
-        boundSelectionGame = null;
-        boundSelectionRoll = null;
-        boundSelectionEvent = null;
         bindNormalRollAction();
         publishStateChange();
+        return true;
+    }
+
+    private boolean canDiscardCurrentGame() {
+        if (game == null || !game.isFinished()) {
+            return true;
+        }
+        if (!game.getGameId().equals(resultHandledGameId)) {
+            // An exit request can arrive before terminal feedback is acknowledged.
+            handleGameFinished();
+            return false;
+        }
+        if (saveStatus == SaveStatus.SAVING) {
+            showMessage("Please wait while the game result is saved.");
+            return false;
+        }
+        return true;
     }
 
     private boolean isCurrentResolution(LandingResolution resolution) {
@@ -278,7 +326,9 @@ public final class GameController {
         gameView.addHierarchyListener(visibilityListener);
         gameView.showDiceResult(game == null ? null : game.getCurrentRoll());
         refreshGameView();
-        if (game != null && gameView.isShowing()) {
+        if (finalResult != null) {
+            renderFinalResult();
+        } else if (game != null && !game.isFinished() && gameView.isShowing()) {
             gameView.startDisplayTimer(game::getElapsedSeconds);
         }
     }
@@ -322,13 +372,41 @@ public final class GameController {
         });
     }
 
-    /** Constructs a new game only after configuration and repository checks. */
-    public void startGame(GameSettings settings) {
-        requireViewThread();
+    /** Prepares the board and validates its question bank without changing the active game. */
+    public PreparedGame prepareGame(GameSettings settings) {
         Objects.requireNonNull(settings, "Game settings are required");
         settings.validate();
+        Board board = boardGenerator.createBoard(settings.getDifficulty());
+        if (board == null || board.getDifficulty() != settings.getDifficulty()) {
+            throw new IllegalStateException("Board must match selected difficulty");
+        }
+
+        List<Question> questions = questionService == null
+                ? List.of() : questionService.loadValidatedQuestionsForGame(board);
+        return new PreparedGame(settings, board, questions);
+    }
+
+    /** Preserves the synchronous entry point for standalone callers and tests. */
+    public void startGame(GameSettings settings) {
+        requireViewThread();
+        commitPreparedGame(prepareGame(settings));
+    }
+
+    /** Installs prepared input and starts the clock when the game becomes active. */
+    public void commitPreparedGame(PreparedGame prepared) {
+        requireViewThread();
+        Objects.requireNonNull(prepared, "Prepared game is required");
+        GameSettings settings = prepared.settings();
+        settings.validate();
+        if (prepared.board().getDifficulty() != settings.getDifficulty()) {
+            throw new IllegalArgumentException("Board must match selected difficulty");
+        }
         if (movementService != null && questionController == null) {
             throw new IllegalStateException("Attach QuestionController before starting Iteration 2");
+        }
+
+        if (!canDiscardCurrentGame()) {
+            throw new IllegalStateException("Wait for the previous game result to finish saving.");
         }
 
         List<Player> players = new ArrayList<>();
@@ -338,38 +416,19 @@ public final class GameController {
             players.add(player);
             firstTokenId += player.getTokens().size();
         }
-        Board board = boardGenerator.createBoard(settings.getDifficulty());
-        if (board == null || board.getDifficulty() != settings.getDifficulty()) {
-            throw new IllegalStateException("Board must match selected difficulty");
-        }
-        // FR-49: validate only the question levels actually used by this board.
-        // StorageException propagates to GameSetupController for display.
+        resetLandingState();
         if (questionService != null) {
-            questionService.validateRepositoryForGame(board);
+            questionService.setGameQuestions(prepared.questions());
         }
-
-        Game newGame = new Game(players, board,
-                settings.getDifficulty(), moveAvailability);
-        if (gameView != null) {
-            gameView.stopDisplayTimer();
-        }
-        if (questionController != null) {
-            questionController.reset();
-        } else if (landingResolver != null) {
-            landingResolver.reset();
-        }
-        game = newGame;
-        eventChainActive = false;
-        lastProducedResolution = null;
-        lastPublishedResolution = null;
-        lastNotifiedResolution = null;
-        lastAcknowledgedResolution = null;
+        game = new Game(players, prepared.board(), settings.getDifficulty(), moveAvailability);
+        clearResultState();
         processingAction = false;
-        activePendingEvent = null;
         if (questionView != null) {
             questionView.closeQuestion();
         }
         if (gameView != null) {
+            gameView.stopDisplayTimer();
+            gameView.resetResultDisplay();
             bindNormalRollAction();
             gameView.showDiceResult(null);
             refreshGameView();
@@ -379,6 +438,29 @@ public final class GameController {
             }
         }
         publishStateChange();
+    }
+
+    private void resetLandingState() {
+        if (questionController != null) {
+            questionController.reset();
+        } else if (landingResolver != null) {
+            landingResolver.reset();
+        }
+        eventChainActive = false;
+        activePendingEvent = null;
+        lastProducedResolution = null;
+        lastPublishedResolution = null;
+        lastNotifiedResolution = null;
+        lastAcknowledgedResolution = null;
+        boundSelectionGame = null;
+        boundSelectionRoll = null;
+        boundSelectionEvent = null;
+    }
+
+    private void clearResultState() {
+        resultHandledGameId = null;
+        finalResult = null;
+        saveStatus = null;
     }
 
     /** Preserves the existing normal-roll entry point. */
@@ -405,7 +487,7 @@ public final class GameController {
             showMessage("Start a game before rolling the dice.");
             return;
         }
-        if (processingAction) {
+        if (processingAction || game.isFinished()) {
             return;
         }
         TurnManager manager = game.getTurnManager();
@@ -509,7 +591,7 @@ public final class GameController {
             showMessage("Start a game before selecting a token.");
             return;
         }
-        if (processingAction) {
+        if (processingAction || game.isFinished()) {
             return;
         }
         processingAction = true;
@@ -658,7 +740,7 @@ public final class GameController {
     }
 
     private boolean isCurrentEvent(PendingEvent event, PendingEventType type) {
-        return game != null && eventChainActive && landingResolver != null
+        return game != null && !game.isFinished() && eventChainActive && landingResolver != null
                 && event != null && event == activePendingEvent
                 && landingResolver.getPendingEvent().orElse(null) == event
                 && event.getEventType() == type
@@ -677,6 +759,9 @@ public final class GameController {
                                 PendingEventType type,
                                 java.util.function.Supplier<LandingResolution> action) {
         requireViewThread();
+        if (game != null && game.isFinished()) {
+            return;
+        }
         if (processingAction || expectedGame != game
                 || !isCurrentEvent(expectedEvent, type)) {
             showMessage("There is no pending event for this action.");
@@ -716,9 +801,15 @@ public final class GameController {
                 || (landingResolver != null && landingResolver.hasPendingEvent())) {
             throw new IllegalStateException("Landing chain ended before its special event was completed");
         }
-        TurnOutcome outcome = manager.completeSpecialEvents(game);
+        TurnOutcome outcome = manager.isGameFinished()
+                ? TurnOutcome.GAME_FINISHED
+                : manager.completeSpecialEvents(game);
         eventChainActive = false;
         activePendingEvent = null;
+        if (outcome == TurnOutcome.GAME_FINISHED) {
+            handleGameFinished();
+            return;
+        }
         // The turn is already complete; display errors must not repeat it.
         try {
             showOutcome(outcome);
@@ -730,6 +821,97 @@ public final class GameController {
         } catch (RuntimeException displayFailure) {
             reportDisplayFailure(displayFailure);
         }
+    }
+
+    /** Takes one result snapshot and starts at most one save for this game. */
+    private void handleGameFinished() {
+        UUID gameId = game.getGameId();
+        if (gameId.equals(resultHandledGameId)) {
+            return;
+        }
+
+        GameResult result = buildGameResult();
+        GameHistoryRepository repository = historyRepository;
+        finalResult = result;
+        resultHandledGameId = gameId;
+        saveStatus = repository == null ? SaveStatus.FAILED : SaveStatus.SAVING;
+
+        try {
+            resetLandingState();
+            publishStateChange();
+        } catch (RuntimeException displayFailure) {
+            reportDisplayFailure(displayFailure);
+        }
+        try {
+            if (gameId.equals(resultHandledGameId)) {
+                renderFinalResult();
+            }
+        } catch (RuntimeException displayFailure) {
+            reportDisplayFailure(displayFailure);
+        } finally {
+            if (repository != null) {
+                saveGameResult(repository, result);
+            }
+        }
+    }
+
+    private GameResult buildGameResult() {
+        List<String> rankedNames = game.getFinalRanking().stream()
+                .map(Player::getName)
+                .toList();
+        return new GameResult(game.getGameId(), game.getDifficulty(),
+                game.getStartTime(), rankedNames, game.getDuration());
+    }
+
+    private void renderFinalResult() {
+        if (gameView != null) {
+            gameView.showGameResult(finalResult);
+            renderSaveStatus();
+        }
+    }
+
+    private void renderSaveStatus() {
+        if (gameView == null) {
+            return;
+        }
+        switch (saveStatus) {
+            case SAVING -> gameView.showSavePending();
+            case SAVED -> gameView.showSaveSuccess();
+            case FAILED -> gameView.showSaveError("The game result could not be saved.");
+        }
+    }
+
+    private void saveGameResult(GameHistoryRepository repository, GameResult result) {
+        new SwingWorker<Void, Void>() {
+            @Override
+            protected Void doInBackground() {
+                repository.append(result);
+                return null;
+            }
+
+            @Override
+            protected void done() {
+                if (!result.getGameId().equals(resultHandledGameId)) {
+                    return;
+                }
+
+                try {
+                    get();
+                    saveStatus = SaveStatus.SAVED;
+                } catch (InterruptedException failure) {
+                    Thread.currentThread().interrupt();
+                    saveStatus = SaveStatus.FAILED;
+                } catch (ExecutionException | CancellationException failure) {
+                    saveStatus = SaveStatus.FAILED;
+                }
+
+                try {
+                    renderSaveStatus();
+                } catch (RuntimeException displayFailure) {
+                    reportDisplayFailure(displayFailure);
+                }
+            }
+        }.execute();
     }
 
     /** Existing Iteration 1 rendering and state enablement. */
@@ -756,6 +938,12 @@ public final class GameController {
             gameView.updateElapsedTime(game.getElapsedSeconds());
             gameView.refreshGame();
         }
+        if (game.isFinished()) {
+            gameView.endGameDisplay();
+            gameView.setCurrentPlayer(null);
+            gameView.updateElapsedTime(game.getElapsedSeconds());
+            return;
+        }
         bindSelectionAction();
         // Apply the controller's additional UI gate after observer refresh.
         gameView.setRollEnabled(!eventChainActive && manager.canRoll());
@@ -780,7 +968,9 @@ public final class GameController {
         }
         if (game != null && gameView.isShowing()) {
             refreshGameView();
-            gameView.startDisplayTimer(game::getElapsedSeconds);
+            if (!game.isFinished()) {
+                gameView.startDisplayTimer(game::getElapsedSeconds);
+            }
         } else {
             gameView.stopDisplayTimer();
         }
@@ -788,6 +978,7 @@ public final class GameController {
 
     private void showOutcome(TurnOutcome outcome) {
         String message = switch (outcome) {
+            case GAME_FINISHED -> "Game finished.";
             case WAIT_FOR_EVENT -> "Resolving the special turn.";
             case WAIT_FOR_SELECTION ->
                     "Select a token to move.";

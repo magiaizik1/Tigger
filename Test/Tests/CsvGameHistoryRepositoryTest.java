@@ -1,0 +1,187 @@
+package Tests;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.nio.charset.MalformedInputException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import Model.CsvGameHistoryRepository;
+import Model.Difficulty;
+import Model.GameResult;
+import Model.StorageException;
+
+class CsvGameHistoryRepositoryTest {
+
+    private static final String HEADER = "gameID,difficulty,timestamp(DD/MM/YYYY; HH:MM:SS),"
+            + "1st_place_name,2nd_place_name,3rd_place_name,4rd_place_name,game_duration(HH:MM:SS)";
+    private static final Instant START = Instant.parse("2026-12-07T12:00:00Z");
+
+    @TempDir Path directory;
+    private Path file;
+    private CsvGameHistoryRepository repository;
+
+    @BeforeEach
+    void setUp() {
+        file = directory.resolve("Game.csv");
+        repository = new CsvGameHistoryRepository(file, ZoneOffset.UTC);
+    }
+
+    @Test
+    void missingFileReturnsEmpty() {
+        assertTrue(repository.loadAll().isEmpty());
+        assertFalse(Files.exists(file));
+    }
+
+    @Test
+    void firstAppendCreatesExactHeaderAndEightFields() throws Exception {
+        GameResult result = result(List.of("A", "B"), Duration.ofSeconds(75));
+        repository.append(result);
+
+        assertEquals(List.of(HEADER, result.getGameId()
+                + ",EASY,07/12/2026; 12:00:00,A,B,N/A,N/A,00:01:15"), Files.readAllLines(file));
+    }
+
+    @Test
+    void appendKeepsPriorRowsAndRoundTripsTwoThreeAndFourPlayers() {
+        List<GameResult> expected = List.of(
+                result(List.of("A", "B"), Duration.ZERO),
+                result(List.of("C", "D", "E"), Duration.ofHours(1)),
+                result(List.of("F", "G", "H", "I"), Duration.ofSeconds(2)));
+        expected.forEach(repository::append);
+
+        assertEquals(expected, new CsvGameHistoryRepository(file, ZoneOffset.UTC).loadAll());
+        assertThrows(UnsupportedOperationException.class, () -> repository.loadAll().clear());
+    }
+
+    @Test
+    void roundTripsCommaQuoteHebrewNewlineAndLiteralPlaceholder() {
+        GameResult result = result(List.of("רוני, מדמון", "שם \"כפול\"\r\nא", "N/A"),
+                Duration.ofHours(28).plusSeconds(65));
+        repository.append(result);
+
+        assertEquals(List.of(result), repository.loadAll());
+    }
+
+    @Test
+    void duplicateUsesCsvPrecisionAndConflictingResultLeavesFileUnchanged() throws Exception {
+        GameResult result = result(List.of("A", "B"), Duration.ofSeconds(75));
+        repository.append(result);
+        String original = Files.readString(file);
+        repository.append(new GameResult(result.getGameId(), Difficulty.EASY,
+                START.plusMillis(100), List.of("A", "B"), Duration.ofMillis(75_901)));
+        assertEquals(original, Files.readString(file));
+
+        GameResult conflict = new GameResult(result.getGameId(), Difficulty.EASY,
+                START, List.of("B", "A"), Duration.ofSeconds(75));
+        assertThrows(StorageException.class, () -> repository.append(conflict));
+        assertEquals(original, Files.readString(file));
+    }
+
+    @Test
+    void rejectsCorruptHistoryWithoutReturningPartialResultsOrOverwritingFile() throws Exception {
+        String timestamp = "07/12/2026; 12:00:00";
+        String valid = UUID.randomUUID() + ",EASY," + timestamp + ",A,B,N/A,N/A,00:01:15";
+        UUID nextId = UUID.randomUUID();
+        String prefix = nextId + ",EASY,";
+        String validHistory = HEADER + "\n" + valid + "\n";
+        List<String> invalidFiles = List.of(
+                "wrong,header\n",
+                validHistory + valid + "\n",
+                validHistory + prefix + "31/02/2026; 12:00:00,A,B,N/A,N/A,00:01:15",
+                validHistory + prefix + timestamp + ",A,B,N/A,D,00:01:15",
+                validHistory + prefix + timestamp + ",\"unclosed",
+                validHistory + "invalid-uuid,EASY," + timestamp + ",A,B,N/A,N/A,00:01:15",
+                validHistory + nextId + ",EXPERT," + timestamp + ",A,B,N/A,N/A,00:01:15",
+                validHistory + prefix + timestamp + ",A,B,N/A,N/A",
+                validHistory + prefix + timestamp + ",A,B,N/A,N/A,00:01:15,extra",
+                validHistory + prefix + timestamp + ",,B,N/A,N/A,00:01:15",
+                validHistory + prefix + timestamp + ",A,,N/A,N/A,00:01:15",
+                validHistory + prefix + timestamp + ",A,B,N/A,N/A,00:60:00",
+                validHistory + prefix + timestamp + ",A,B,N/A,N/A,-01:00:00");
+        for (String invalid : invalidFiles) {
+            Files.writeString(file, invalid);
+            assertThrows(StorageException.class, repository::loadAll,
+                    () -> "Expected the entire history to be rejected: " + invalid);
+            assertThrows(StorageException.class,
+                    () -> repository.append(result(List.of("A", "B"), Duration.ZERO)));
+            assertEquals(invalid, Files.readString(file));
+        }
+    }
+
+    @Test
+    void independentRepositoriesCanAppendToTheSameFileConcurrently() throws Exception {
+        GameResult first = result(List.of("A", "B"), Duration.ZERO);
+        GameResult second = result(List.of("C", "D"), Duration.ZERO);
+        var other = new CsvGameHistoryRepository(file, ZoneOffset.UTC);
+        var start = new CountDownLatch(1);
+
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            var firstWrite = workers.submit(() -> {
+                start.await();
+                repository.append(first);
+                return null;
+            });
+            var secondWrite = workers.submit(() -> {
+                start.await();
+                other.append(second);
+                return null;
+            });
+            start.countDown();
+            firstWrite.get(5, TimeUnit.SECONDS);
+            secondWrite.get(5, TimeUnit.SECONDS);
+        }
+
+        List<GameResult> saved = repository.loadAll();
+        assertEquals(2, saved.size());
+        assertTrue(saved.containsAll(List.of(first, second)));
+    }
+
+    @Test
+    void storageFailureLeavesExistingHistoryUnchanged() throws Exception {
+        GameResult result = result(List.of("A", "B"), Duration.ZERO);
+        repository.append(result);
+        String original = Files.readString(file);
+
+        Path lock = directory.resolve("Game.csv.lock");
+        Files.delete(lock);
+        Files.createDirectory(lock);
+
+        assertThrows(StorageException.class,
+                () -> repository.append(result(List.of("C", "D"), Duration.ZERO)));
+        assertEquals(original, Files.readString(file));
+    }
+
+    @Test
+    void temporaryFileWriteFailureLeavesExistingHistoryUnchanged() throws Exception {
+        GameResult saved = result(List.of("A", "B"), Duration.ZERO);
+        repository.append(saved);
+        byte[] original = Files.readAllBytes(file);
+
+        // UTF-8 encoding fails in the temporary file writer on an unpaired surrogate.
+        String malformedName = "A".repeat(16_384) + Character.MIN_HIGH_SURROGATE;
+        GameResult malformed = result(List.of(malformedName, "D"), Duration.ZERO);
+        StorageException failure = assertThrows(StorageException.class,
+                () -> repository.append(malformed));
+
+        assertInstanceOf(MalformedInputException.class, failure.getCause());
+        assertArrayEquals(original, Files.readAllBytes(file));
+        assertEquals(List.of(saved), repository.loadAll());
+    }
+
+    private static GameResult result(List<String> names, Duration duration) {
+        return new GameResult(UUID.randomUUID(), Difficulty.EASY, START, names, duration);
+    }
+}
