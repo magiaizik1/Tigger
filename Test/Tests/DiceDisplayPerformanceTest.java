@@ -5,11 +5,11 @@ import Controller.GameController;
 import View.GameView;
 import org.junit.jupiter.api.Test;
 import java.awt.GraphicsEnvironment;
-import java.awt.Robot;
 import javax.swing.*;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicLong;
 import static Tests.OfriTestSupport.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
@@ -18,7 +18,6 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
 class DiceDisplayPerformanceTest {
     @Test void PR01_atLeast95Of100DiceRollsDisplayedWithinOneSecond() throws Exception {
         assumeFalse(GraphicsEnvironment.isHeadless(), "Requires a visible desktop; run before submission.");
-        Robot robot = new Robot();
         AtomicReference<DiceRollResult> rolled = new AtomicReference<>();
         GameView view = edt(() -> {
             return new GameView() {
@@ -54,22 +53,39 @@ class DiceDisplayPerformanceTest {
                 }
                 rolled.set(null);
                 assertTrue(edt(() -> controller.getGame().getTurnManager().canRoll()));
-                long start = System.nanoTime();
-                edt(() -> button(view, "ROLL DICE").doClick(0));
-                await(() -> rolled.get() != null && find(view, JLabel.class,
-                        l -> l.isShowing() && l.getText().equals("Regular die: " + rolled.get().getRegularValue())) != null);
-                edt(() -> {
-                    // paintImmediately performs synchronous rendering, not a repaint request.
-                    assertTrue(view.isShowing());
-                    view.paintImmediately(view.getVisibleRect());
+                long start = edt(() -> {
+                    JButton roll = button(view, "ROLL DICE");
+                    assertTrue(roll.isEnabled());
+                    long requestedAt = System.nanoTime();
+                    roll.doClick(0);
+                    return requestedAt;
                 });
-                robot.waitForIdle();
-                java.awt.Toolkit.getDefaultToolkit().sync();
-                long elapsed = System.nanoTime() - start;
+                AtomicLong paintedAt = new AtomicLong();
+                await(() -> {
+                    DiceRollResult result = rolled.get();
+                    if (result == null || !view.isShowing()) return false;
+                    if (!visibleLabel(view, "Regular die: " + result.getRegularValue())
+                            || !visibleLabel(view, "Common: " + result.getCommonPathSteps()
+                                    + "    Home: " + result.getHomePathSteps())) return false;
+                    if (result.getMultiplierValue() != null) {
+                        String name = result.getDifficulty() == Difficulty.MEDIUM ? "Boost" : "UltraBoost";
+                        if (!visibleLabel(view, name + ": " + result.getMultiplierValue())) return false;
+                    }
+                    // End the measurement on the EDT, exactly at synchronous final paint.
+                    // Robot.waitForIdle() would include unrelated subsequent events.
+                    view.paintImmediately(view.getVisibleRect());
+                    paintedAt.set(System.nanoTime());
+                    return true;
+                });
+                long elapsed = paintedAt.get() - start;
                 if (elapsed <= 1_000_000_000L) passed++;
             }
             System.out.println("PR-01: " + passed + "/100 within 1000 ms");
             assertTrue(passed >= 95, "Only " + passed + "/100 within 1000 ms.");
         } finally { edt(() -> { controller.abandonGame(); controller.setGameView(null); frame.dispose(); }); }
+    }
+
+    private static boolean visibleLabel(GameView view, String text) {
+        return find(view, JLabel.class, l -> l.isShowing() && text.equals(l.getText())) != null;
     }
 }
