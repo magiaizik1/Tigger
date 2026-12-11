@@ -1,16 +1,277 @@
-# PR 2 — רק תיקונים נוספים
-הנחת בסיס: PR2 המקורי כבר בקומיטים מקומיים, ותיקוני PR1 כבר הוכנסו לפרויקט.
-**להחליף רק שני קבצים מלאים:** 
-- src/Controller/QuestionAdminController.java — החלפה: טיפול בחריגת ולידציה ללא הודעה, תוך שמירת תיקוני PR1.
-- Test/Tests/QuestionAdminControllerTest.java — החלפה: בדיקת רגרסיה לתרחיש, תוך שמירת תיקוני PR1.
-אין להחליף QuestionAdminService, QuestionAdminServiceTest, OfriTestSupport או QuestionAdminControllerTestAccess; הם כבר נמצאים בפרויקט לפי המצב שתיארת.
-Commit אחד:
+# TIGGER — Educational Ludo | Iteration 3
+
+A local multiplayer educational board game developed for the Software Engineering
+and Software Quality Assurance course at the University of Haifa. TIGGER combines
+Ludo gameplay with software-engineering questions and surprise events, providing a
+complete flow from game setup to final rankings and game history.
+
+**Technology:** Java 21 · Swing · MVC · SQLite · JUnit 5 · GitHub · Scrum
+
+**Team:** TIGGER — Ofri Moskovitz, Roni Madmon, Maggie Aizik, Adi Yadid.
+
+## 1. Quick start
+
+### Prerequisites
+
+- JDK 21 for development, or a compatible Java 21 runtime to play the packaged game.
+- A graphical desktop environment.
+- Eclipse IDE for development (the repository is a standard Eclipse Java project).
+- The JDBC and SLF4J libraries supplied in `lib/`. No database server or internet
+  connection is required during gameplay.
+
+### Run the packaged application
+
+Extract the complete release directory, keeping the `lib/` folder beside the JAR.
+Open a terminal in that directory:
+
+```sh
+java -version
+java -jar TIGGER.jar
 ```
-fix(admin): handle message-less validation errors and add regression coverage
+
+Use the actual JAR filename if the release uses a different name. Launch from the
+same working directory each time so the game history is read from the same file.
+The application entry point is `Controller.Main`.
+
+### Run from Eclipse
+
+1. Import the project using **File > Import > General > Existing Projects into Workspace**.
+   Select the folder containing `.project`, `.classpath`, `src`, `Test` and `lib`.
+2. Configure JDK 21 under **Window > Preferences > Java > Installed JREs**.
+3. Check **Project > Properties > Java Build Path**: JavaSE-21, JUnit 5 and the
+   supplied JARs in `lib/` must resolve. Do not add duplicate JUnit libraries.
+4. Select **Project > Clean** if necessary.
+5. Open `src/Controller/Main.java` and choose **Run As > Java Application**.
+
+The start screen provides **New Game**, **Game History** and **Question Management**.
+
+## 2. Gameplay
+
+1. Select **New Game**, choose two to four players, enter non-empty player names,
+   assign distinct colors and choose the difficulty.
+2. Roll the dice on the active player's turn and select one legal token.
+3. Follow the on-screen instructions for questions, surprises, opponent selection
+   and additional rolls.
+4. Complete the route with all four tokens. Finished players no longer receive
+   turns. The game ends when only one player remains unfinished; that player ranks last.
+5. The results screen displays the winner, full ranking, difficulty, elapsed time
+   and save status.
+
+### Difficulty and movement
+
+| Difficulty | Dice |
+| --- | --- |
+| EASY | Regular six-sided die |
+| MEDIUM | Regular die and Boost (1–3) |
+| HARD | Regular die and UltraBoost (1–6) |
+
+- A regular six permits castle exit, regardless of the multiplier. A six also
+  grants an additional roll subject to the consecutive-six and skip-turn rules.
+- On the common path, Boost/UltraBoost calculates movement as the regular value
+  multiplied by (multiplier − 1). The home path uses the regular value only.
+- The third consecutive normal six is cancelled without moving a token.
+- Movement respects legal routes, colored arrows, protected squares, captures,
+  Double Blocks and exact arrival at the finish.
+- A special UltraBoost turn uses the UltraBoost die and does not count towards
+  the normal consecutive-six sequence.
+- Question squares present four possible answers. Correct and incorrect answers
+  apply forward and backward movement effects according to question difficulty
+  (one, two or three steps), subject to the movement rules.
+
+### Surprise events
+
+| Event | Probability |
+| --- | ---: |
+| Direct finish | 10% |
+| Move an opponent's token backward | 10% |
+| Return to castle | 10% |
+| Move backward up to three steps | 30% |
+| Skip next turn | 30% |
+| Additional UltraBoost turn | 10% |
+
+Events are announced before their effect is applied. Follow the displayed prompts;
+additional landings may trigger further events. Invalid or repeated actions must
+not duplicate movement or advance the game incorrectly.
+
+## 3. Administrator access
+
+**Question Management** is protected by administrator authentication. Authorized
+users can view, add, edit and delete questions, with validation and confirmation
+before deletion. Logout invalidates the session.
+
+The administrator configuration is local to each installation:
+
+- Default: `~/.tigger/admin.properties`
+- Optional location override: `-Dtigger.dataDir=/path/to/config-directory`
+  (applies to administrator configuration, not the question database).
+- Configuration keys: `hash`, `salt` (Base64), and `iterations`.
+- The agreed authentication configuration uses PBKDF2-HMAC-SHA256, a random
+  16-byte salt, a 256-bit hash and 600,000 iterations. No plaintext administrator
+  password is embedded in the source code.
+
+If the administrator configuration is not already installed, Python 3 can be
+used once to create a local configuration with a password of your choice:
+
+```sh
+python -c "import os, base64, getpass, hashlib, secrets; from pathlib import Path; p=Path.home()/'.tigger'/'admin.properties'; password=getpass.getpass('Set administrator password: '); assert password, 'Password must not be empty'; salt=secrets.token_bytes(16); h=hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt, 600000, 32); p.parent.mkdir(parents=True, exist_ok=True); f=os.fdopen(os.open(p, os.O_WRONLY|os.O_CREAT|os.O_EXCL, 0o600),'w',encoding='ascii'); f.write('hash='+base64.b64encode(h).decode()+'\nsalt='+base64.b64encode(salt).decode()+'\niterations=600000\n'); f.close(); print(p)"
 ```
-אם תיקוני PR1 עדיין לא בקומיט, אפשר לבצע קומיט משותף עם תיקון PR2:
+
+This command refuses to overwrite an existing configuration. Restart TIGGER
+after creating it, open **Question Management** and enter the password you chose.
+Python is not required for ordinary play. If the configuration is missing or
+invalid, administrator access is disabled while ordinary games remain available.
+
+Never commit administrator credentials or a personal `admin.properties` file.
+For assessment, arrange the administrator configuration and access instructions
+through the course-approved submission channel.
+
+## 4. Data storage and history
+
+| Data | Location and behavior |
+| --- | --- |
+| Question seed | `src/Model/questions.tsv` — bundled UTF-8 resource for first-time database initialization |
+| Question database | `~/.tigger/questions.db` — persistent SQLite question bank |
+| Initialization marker | `~/.tigger/questions.initialized` — prevents silently recreating a missing initialized bank |
+| Game history | `Game.csv` in the application's working directory — UTF-8, UTC timestamps |
+| Administrator configuration | `~/.tigger/admin.properties` by default |
+
+The administrator and game share the same question repository. Changes are
+persisted to SQLite; each started game uses its own validated question snapshot.
+A missing or invalid question bank prevents starting a game that requires
+unavailable questions. Existing database contents are not overwritten by the
+bundled seed on subsequent launches.
+
+The history screen loads saved games asynchronously and provides refresh and
+return actions. Each completed game has a unique UUID and is saved once.
+Unfinished games are not recorded. A failed save displays an error without
+hiding the final ranking.
+
+### CSV format
+
+The history file uses the exact eight-column schema from SRS section 3.6.1:
+
+```csv
+gameID,difficulty,timestamp(DD/MM/YYYY; HH:MM:SS),1st_place_name,2nd_place_name,3rd_place_name,4rd_place_name,game_duration(HH:MM:SS)
 ```
-fix(admin): address review feedback and cover validation failure recovery
+
+- The timestamp represents the game start time in UTC, and duration is frozen
+  at completion. Unused ranking positions contain `N/A`.
+- The header deliberately retains the specified spelling `4rd_place_name`.
+- Names containing CSV delimiters, quotes or line breaks are escaped correctly.
+- History is created on the first successful save; existing records are preserved.
+- Corrupt history and write failures are surfaced to the user rather than reported
+  as successful operations.
+
+## 5. Project structure and architecture
+
+```text
+Tigger/
+├── src/
+│   ├── Controller/          Application entry point and interaction coordination
+│   ├── Model/               Game rules, data, services and persistence
+│   └── View/                Swing screens, board and event presentation
+├── Test/
+│   ├── Controller/          Controller-level integration and test access
+│   ├── Tests/               Unit, functional and component tests
+│   └── SystemTests/         End-to-end game-flow and regression scenarios
+├── lib/                     SQLite JDBC and SLF4J dependencies
+├── .classpath
+├── .project
+└── README.md
 ```
-לאחר בדיקות, בצעי Push לענף המקור של PR1 הפתוח. כל הקומיטים המקומיים של אותו ענף (כולל PR2 הקודם) ייכנסו ל־PR הפתוח. אין ליצור PR נוסף ואין לבצע force push. המתיני לאישור ומיזוג.
-תלויות: מגי — Auth/Login/QuestionRepository, עדי — AdminSession; OfriTestSupport הקיים תלוי גם ב־GameResult.
+
+The application follows MVC. The Model owns game state and rules. Controllers
+coordinate operations and asynchronous storage; Views display state and accept
+input. Swing updates occur on the Event Dispatch Thread (EDT), while repository
+I/O and game preparation are performed in background workers.
+
+| Design pattern | Participants |
+| --- | --- |
+| Factory Method | `BoardGenerator`, `BoardLayoutCreator` and difficulty-specific creators |
+| Template Method | `Dice`, `DiceRollProcedure`, `NormalDiceRoll`, `SpecialDiceRoll` |
+| Strategy | `SurpriseService`, `SurpriseEffect` and concrete surprise effects |
+| Observer | `GameStatePublisher`, `GameStateListener`, `BoardView`, `GameView` |
+| Singleton | `DefaultQuestionRepository`, shared through `QuestionRepository` |
+
+Key responsibilities include `TurnManager` for turn progression,
+`MovementService` for legal movement, `CaptureService` for capture,
+`LandingResolver` for event chains, `GameController` for gameplay coordination
+and result persistence, and `Main` for connecting the application components.
+
+## 6. Automated testing
+
+In Eclipse, right-click the entire `Test` source folder and select
+**Run As > JUnit Test**. If that option is unavailable, run all three packages:
+`Tests`, `SystemTests` and `Controller`.
+
+Coverage includes board generation, dice and turns, movement and captures,
+question and surprise effects, authentication and CRUD, SQLite persistence,
+game completion and ranking, CSV persistence, navigation and save protection.
+
+- Run graphical tests on a desktop, not in a headless JVM.
+- Record actual JUnit totals, failures, aborted tests and the tested commit.
+- Simulated storage or listener failures in negative tests may produce expected
+  warnings in the console; check the JUnit result.
+- Do not use production data when running destructive storage tests.
+- Verify PR-01 and PR-02: at least 95 of 100 dice displays and legal movement
+  updates, respectively, within one second under the defined SRS measurement rules.
+- Verify PR-03: display a valid history of 1,000 records within two seconds.
+  Record the operating system, Java version, hardware and measured results.
+
+## 7. Build the runnable JAR
+
+From the project root, using JDK 21 on PATH, run the following in Windows PowerShell.
+Only production sources are compiled into the JAR; the database driver remains
+in the accompanying `lib/` directory.
+
+```powershell
+$build = Join-Path ([IO.Path]::GetTempPath()) ("tigger-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $build | Out-Null
+$sources = @(Get-ChildItem src -Recurse -Filter '*.java' -File |
+    ForEach-Object { $_.FullName })
+& javac --release 21 -encoding UTF-8 -cp "lib/*" -d $build $sources
+if ($LASTEXITCODE -ne 0) { throw "Compilation failed" }
+Copy-Item src/Model/questions.tsv (Join-Path $build 'Model/questions.tsv')
+$manifest = Join-Path $build 'manifest.mf'
+@'
+Manifest-Version: 1.0
+Main-Class: Controller.Main
+Class-Path: lib/sqlite-jdbc-3.46.1.0.jar lib/slf4j-api-1.7.36.jar
+  lib/slf4j-nop-1.7.36.jar
+
+'@ | Set-Content -Path $manifest -Encoding ascii
+& jar --create --file TIGGER.jar --manifest $manifest -C $build Model -C $build Controller -C $build View
+if ($LASTEXITCODE -ne 0) { throw "JAR creation failed" }
+& jar --list --file TIGGER.jar | Select-String '^Model/questions\.tsv$'
+& java -jar TIGGER.jar
+```
+
+The manifest continuation uses two leading spaces so the separating space between
+library paths is retained. Keep the exact dependency filenames and directory
+layout used by the manifest. Do not distribute only the application JAR without
+its required libraries.
+
+Alternatively, Eclipse can export a runnable JAR using the launch configuration
+for `Controller.Main`. Verify that the packaged resource and JDBC dependencies
+are available and that test classes are not included in the release.
+
+## 8. Final delivery and team workflow
+
+Each developer works on an individual GitHub branch, makes focused commits and
+opens pull requests. Merge only after review and successful checks.
+
+Before submitting Iteration 3, verify the following against the same merged commit:
+
+- The standalone JAR opens outside Eclipse and the entire game flow works.
+- Authentication, question CRUD, SQLite persistence, rankings, CSV writing,
+  history viewing and error handling operate correctly.
+- The delivered question bank contains at least 40 original course-related
+  questions, and the supplied seed initializes them in a clean database.
+- The complete JUnit regression suite and performance measurements are recorded,
+  with no unexplained failures or skipped tests.
+- The source, runnable JAR, dependencies, Scrum report, system report and testing
+  report correspond to the same verified build.
+
+Submission items follow the assignment naming convention:
+`iteration3_TIGGER`, `iteration3_scrumReport_TIGGER`,
+`iteration3_report_TIGGER` and `iteration3_tests_TIGGER`.
