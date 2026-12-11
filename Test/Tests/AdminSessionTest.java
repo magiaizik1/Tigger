@@ -1,13 +1,19 @@
-
 package Tests;
 
+import Model.AdminAuthService;
 import Model.AdminSession;
 
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Modifier;
+import java.security.GeneralSecurityException;
+import java.util.Arrays;
 
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
+
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import java.lang.reflect.Modifier;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -17,16 +23,46 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class AdminSessionTest {
 
+    private static final int ITERATIONS = 1000;
     private AdminSession session;
 
     @BeforeEach
-    void setUp() throws ReflectiveOperationException {
-        Constructor<AdminSession> constructor =
-            AdminSession.class.getDeclaredConstructor();
+    void setUp() throws GeneralSecurityException {
+        byte[] salt = {
+            1, 2, 3, 4, 5, 6, 7, 8,
+            9, 10, 11, 12, 13, 14, 15, 16
+        };
+        char[] password = "TestPassword123".toCharArray();
+        byte[] hash = null;
+        PBEKeySpec specification = new PBEKeySpec(
+            password, salt, ITERATIONS, 256
+        );
 
-        constructor.setAccessible(true);
+        try {
+            hash = SecretKeyFactory
+                .getInstance("PBKDF2WithHmacSHA256")
+                .generateSecret(specification)
+                .getEncoded();
 
-        session = constructor.newInstance();
+            AdminAuthService authService =
+                new AdminAuthService(hash, salt, ITERATIONS);
+
+            session = authService.authenticate(password).orElseThrow();
+        } finally {
+            specification.clearPassword();
+            Arrays.fill(password, '\0');
+            Arrays.fill(salt, (byte) 0);
+            if (hash != null) {
+                Arrays.fill(hash, (byte) 0);
+            }
+        }
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (session != null) {
+            session.invalidate();
+        }
     }
 
     // UT-A-14
@@ -74,20 +110,20 @@ class AdminSessionTest {
         assertFalse(session.isAuthenticated());
     }
 
- // UT-A-28
- @Test
- void constructorHasPackagePrivateAccess()
-         throws NoSuchMethodException {
+    // UT-A-28
+    @Test
+    void constructorHasPackagePrivateAccess()
+            throws NoSuchMethodException {
 
-     Constructor<AdminSession> constructor =
-         AdminSession.class.getDeclaredConstructor();
+        Constructor<AdminSession> constructor =
+            AdminSession.class.getDeclaredConstructor();
 
-     int modifiers = constructor.getModifiers();
+        int modifiers = constructor.getModifiers();
 
-     assertFalse(Modifier.isPublic(modifiers));
-     assertFalse(Modifier.isPrivate(modifiers));
-     assertFalse(Modifier.isProtected(modifiers));
+        assertFalse(Modifier.isPublic(modifiers));
+        assertFalse(Modifier.isPrivate(modifiers));
+        assertFalse(Modifier.isProtected(modifiers));
 
-     assertEquals(0, AdminSession.class.getConstructors().length);
- }
+        assertEquals(0, AdminSession.class.getConstructors().length);
+    }
 }
