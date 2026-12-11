@@ -16,6 +16,12 @@ import Model.AdminAuthConfig;
 import Model.AdminAuthService;
 import Model.AdminSession;
 import Model.StorageException;
+import java.io.FilterOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.util.function.UnaryOperator;
 
 class AdminAuthConfigTest {
 
@@ -374,5 +380,72 @@ class AdminAuthConfigTest {
         AdminAuthConfig.initialize(nestedPath, password.clone());
 
         assertTrue(Files.isRegularFile(nestedPath));
+    }
+    @Test
+    void failedWriteRemovesIncompleteConfigurationAndAllowsRetry()
+            throws Exception {
+
+        Method initialize = AdminAuthConfig.class.getDeclaredMethod(
+                "initialize",
+                Path.class,
+                char[].class,
+                UnaryOperator.class);
+
+        initialize.setAccessible(true);
+
+        UnaryOperator<OutputStream> failingWrapper =
+                output -> new FilterOutputStream(output) {
+
+                    @Override
+                    public void write(int value) throws IOException {
+
+                        out.write(value);
+
+                        throw new IOException(
+                                "Simulated configuration write failure.");
+                    }
+
+                    @Override
+                    public void write(
+                            byte[] data, int offset, int length)
+                            throws IOException {
+
+                        if (length > 0) {
+                            write(data[offset]);
+                        }
+                    }
+                };
+
+        char[] input = password.clone();
+
+        InvocationTargetException failure = assertThrows(
+                InvocationTargetException.class,
+                () -> initialize.invoke(
+                        null, configPath, input, failingWrapper));
+
+        StorageException storageFailure = assertInstanceOf(
+                StorageException.class,
+                failure.getCause());
+
+        assertInstanceOf(
+                IOException.class,
+                storageFailure.getCause());
+
+        assertFalse(Files.exists(configPath));
+
+        assertArrayEquals(new char[input.length], input);
+
+        assertDoesNotThrow(this::initializeConfig);
+
+        assertTrue(Files.isRegularFile(configPath));
+
+        AdminAuthService service = AdminAuthConfig
+                .load(configPath)
+                .orElseThrow();
+
+        session = service.authenticate(password.clone())
+                .orElseThrow();
+
+        assertTrue(service.isAuthorized(session));
     }
 }

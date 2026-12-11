@@ -92,15 +92,46 @@ class QuestionServiceTest {
 
     @Test
     void selectionCanReachEveryQuestionAtARequestedLevel() {
-        // The random source is controlled only to make boundary selection deterministic.
-        List<Question> data = List.of(question(1, Difficulty.HARD, 0),
-                question(2, Difficulty.HARD, 1), question(3, Difficulty.HARD, 2));
-        Random lastIndex = new Random() {
-            private static final long serialVersionUID = 1L;
-            @Override public int nextInt(int bound) { return bound - 1; }
-        };
-        assertEquals(3, new QuestionService(repository(data), lastIndex)
-                .selectQuestion(Difficulty.HARD).orElseThrow().getId());
+
+        List<Question> data = bank(10);
+
+        for (Difficulty level : Difficulty.values()) {
+
+            List<Question> candidates = data.stream()
+                    .filter(question ->
+                            question.getDifficulty() == level)
+                    .toList();
+
+            for (int index = 0;
+                    index < candidates.size();
+                    index++) {
+
+                final int selectedIndex = index;
+
+                Random controlledRandom = new Random() {
+
+                    private static final long serialVersionUID = 1L;
+
+                    @Override
+                    public int nextInt(int bound) {
+
+                        assertEquals(candidates.size(), bound);
+
+                        return selectedIndex;
+                    }
+                };
+
+                QuestionService service = new QuestionService(
+                        repository(data), controlledRandom);
+
+                Question selected = service.selectQuestion(level)
+                        .orElseThrow();
+
+                assertSame(candidates.get(index), selected);
+
+                assertEquals(level, selected.getDifficulty());
+            }
+        }
     }
 
     @Test
@@ -149,18 +180,53 @@ class QuestionServiceTest {
 
     @Test
     void mediumAndHardRequireMinimumThirtyQuestionsAndAllRequiredLevels() {
-        for (Difficulty gameLevel : List.of(Difficulty.MEDIUM, Difficulty.HARD)) {
+
+        List<Question> twentyNine =
+                new ArrayList<>(bank(10));
+
+        twentyNine.remove(twentyNine.size() - 1);
+
+        List<Question> thirty = bank(10);
+
+        List<Question> thirtyOne =
+                new ArrayList<>(bank(10));
+
+        thirtyOne.add(question(31, Difficulty.EASY, 0));
+
+        assertEquals(29, twentyNine.size());
+        assertEquals(30, thirty.size());
+        assertEquals(31, thirtyOne.size());
+
+        for (Difficulty gameLevel :
+                List.of(Difficulty.MEDIUM, Difficulty.HARD)) {
+
             assertThrows(StorageException.class,
-                    () -> service(bank(9)).validateRepositoryForGame(gameLevel),
-                    "29 or fewer questions must not pass");
-            assertDoesNotThrow(() -> service(bank(10)).validateRepositoryForGame(gameLevel));
-            List<Question> thirtyWithoutHard = new ArrayList<>();
+                    () -> service(twentyNine)
+                            .validateRepositoryForGame(gameLevel));
+
+            assertDoesNotThrow(
+                    () -> service(thirty)
+                            .validateRepositoryForGame(gameLevel));
+
+            assertDoesNotThrow(
+                    () -> service(thirtyOne)
+                            .validateRepositoryForGame(gameLevel));
+
+            List<Question> thirtyWithoutHard =
+                    new ArrayList<>();
+
             for (int i = 0; i < 15; i++) {
-                thirtyWithoutHard.add(question(i + 1, Difficulty.EASY, 0));
-                thirtyWithoutHard.add(question(i + 16, Difficulty.MEDIUM, 1));
+
+                thirtyWithoutHard.add(
+                        question(i + 1, Difficulty.EASY, 0));
+
+                thirtyWithoutHard.add(
+                        question(i + 16, Difficulty.MEDIUM, 1));
             }
+
             assertThrows(StorageException.class,
-                    () -> service(thirtyWithoutHard).validateRepositoryForGame(gameLevel),
+                    () -> service(thirtyWithoutHard)
+                            .validateRepositoryForGame(gameLevel),
                     "A large bank cannot compensate for an absent required level");
         }
     }

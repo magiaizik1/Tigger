@@ -9,6 +9,7 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.List;
+import java.util.Arrays;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -252,5 +253,94 @@ class QuestionRepositoryPersistenceTest {
                     repository::loadAll,
                     "Invalid stored index: " + invalidValue);
         }
+    }
+    @Test
+    void duplicateIdsRejectedAtomically() {
+
+        Path database = tempDirectory.resolve("questions.db");
+
+        SqliteQuestionRepository repository =
+                new SqliteQuestionRepository(database);
+
+        List<Question> original = initialQuestions();
+
+        repository.initializeIfFirstRun(original);
+
+        List<Question> duplicates = List.of(
+                question(10, Difficulty.EASY),
+                question(10, Difficulty.HARD));
+
+        assertThrows(StorageException.class,
+                () -> repository.saveAll(duplicates));
+
+        SqliteQuestionRepository reopened =
+                new SqliteQuestionRepository(database);
+
+        assertQuestionsMatch(original, reopened.loadAll());
+    }
+
+    @Test
+    void unavailablePathRaisesStorageException()
+            throws Exception {
+
+        Path blockedParent =
+                tempDirectory.resolve("blocked-parent");
+
+        Files.writeString(blockedParent, "Existing file");
+
+        byte[] original = Files.readAllBytes(blockedParent);
+
+        Path database = blockedParent.resolve("questions.db");
+
+        SqliteQuestionRepository repository =
+                new SqliteQuestionRepository(database);
+
+        assertThrows(StorageException.class,
+                () -> repository.initializeIfFirstRun(
+                        initialQuestions()));
+
+        assertThrows(StorageException.class,
+                repository::loadAll);
+
+        assertThrows(StorageException.class,
+                () -> repository.saveAll(initialQuestions()));
+
+        assertFalse(Files.exists(database));
+
+        assertArrayEquals(
+                original,
+                Files.readAllBytes(blockedParent));
+    }
+
+    @Test
+    void invalidQuestionRejectedBeforeWrite()
+            throws Exception {
+
+        Path database = tempDirectory.resolve("questions.db");
+
+        SqliteQuestionRepository repository =
+                new SqliteQuestionRepository(database);
+
+        List<Question> original = initialQuestions();
+
+        repository.initializeIfFirstRun(original);
+
+        byte[] originalContent = Files.readAllBytes(database);
+
+        List<Question> invalid = Arrays.asList(
+                question(10, Difficulty.EASY),
+                null);
+
+        assertThrows(StorageException.class,
+                () -> repository.saveAll(invalid));
+
+        assertArrayEquals(
+                originalContent,
+                Files.readAllBytes(database));
+
+        SqliteQuestionRepository reopened =
+                new SqliteQuestionRepository(database);
+
+        assertQuestionsMatch(original, reopened.loadAll());
     }
 }

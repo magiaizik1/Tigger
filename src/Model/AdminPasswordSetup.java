@@ -3,11 +3,21 @@ package Model;
 import java.io.Console;
 import java.util.Arrays;
 
+/**
+ * Initializes the local administrator password configuration
+ * through a system terminal without storing plaintext passwords.
+ */
 public final class AdminPasswordSetup {
 
     private AdminPasswordSetup() {
     }
 
+    /**
+     * Prompts for an administrator password and its confirmation,
+     * then creates the local authentication configuration.
+     *
+     * @param args command-line arguments, not used
+     */
     public static void main(String[] args) {
 
         Console console = System.console();

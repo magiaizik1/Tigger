@@ -12,10 +12,16 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.function.UnaryOperator;
 
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
 
+/**
+ * Manages the local administrator authentication configuration.
+ * Stores password hashes, salts and hashing parameters without
+ * storing plaintext passwords.
+ */
 public final class AdminAuthConfig {
 
     private static final int ITERATIONS = 600_000;
@@ -89,10 +95,18 @@ public final class AdminAuthConfig {
     }
 
     public static void initialize(Path path, char[] password) {
+        initialize(path, password, UnaryOperator.identity());
+    }
 
-        byte[] salt = new byte[SALT_LENGTH];
-        byte[] hash = null;
-        PBEKeySpec specification = null;
+    static void initialize(
+            Path path,
+            char[] password,
+            UnaryOperator<OutputStream> outputWrapper) {
+
+    	byte[] salt = new byte[SALT_LENGTH];
+    	byte[] hash = null;
+    	PBEKeySpec specification = null;
+    	boolean created = false;
 
         try {
             if (password == null || password.length == 0) {
@@ -131,14 +145,24 @@ public final class AdminAuthConfig {
                     path, StandardOpenOption.CREATE_NEW,
                     StandardOpenOption.WRITE)) {
 
-                properties.store(output, null);
+                created = true;
+
+                properties.store(outputWrapper.apply(output), null);
             }
 
-        } catch (IOException | GeneralSecurityException failure) {
+            } catch (IOException | GeneralSecurityException failure) {
 
-            throw new StorageException(
-                    "Unable to initialize administrator configuration.",
-                    failure);
+                if (created) {
+                    try {
+                        Files.deleteIfExists(path);
+                    } catch (IOException | SecurityException cleanupFailure) {
+                        failure.addSuppressed(cleanupFailure);
+                    }
+                }
+
+                throw new StorageException(
+                        "Unable to initialize administrator configuration.",
+                        failure);
 
         } finally {
 

@@ -9,7 +9,8 @@ import java.awt.image.BufferedImage;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicLong;import java.awt.Point;
+import java.awt.event.MouseEvent;
 
 import javax.swing.JLabel;
 import javax.swing.SwingUtilities;
@@ -20,6 +21,13 @@ import Model.*;
 import View.BoardView;
 import View.GameView;
 
+/**
+ * Measures the time required to update and paint the game
+ * after a legal move using offscreen rendering.
+ *
+ * These measurements do not include physical screen presentation
+ * or the complete on-screen GUI response time.
+ */
 class BoardDisplayPerformanceTest {
 
     private static final int TOTAL_MOVES = 100;
@@ -27,6 +35,11 @@ class BoardDisplayPerformanceTest {
 
     private static final long TIME_LIMIT_NANOS =
             TimeUnit.SECONDS.toNanos(1);
+    private enum MovementScenario {
+        NORMAL,
+        CAPTURE,
+        HOME_ENTRY
+    }
 
     @Test
     void PR02_atLeast95Of100LegalMovesRenderedWithinOneSecond()
@@ -41,7 +54,12 @@ class BoardDisplayPerformanceTest {
             Difficulty difficulty =
                     Difficulty.values()[index % Difficulty.values().length];
 
-            long duration = measureLegalMove(difficulty);
+            MovementScenario scenario =
+                    MovementScenario.values()[
+                            (index / Difficulty.values().length)
+                            % MovementScenario.values().length];
+
+            long duration = measureLegalMove(difficulty, scenario);
 
             totalDuration.addAndGet(duration);
 
@@ -76,7 +94,9 @@ class BoardDisplayPerformanceTest {
                         + successfulMoves.get());
     }
 
-    private long measureLegalMove(Difficulty difficulty)
+    private long measureLegalMove(
+            Difficulty difficulty,
+            MovementScenario scenario)
             throws Exception {
 
         AtomicLong startTime = new AtomicLong();
@@ -92,10 +112,52 @@ class BoardDisplayPerformanceTest {
 
         Board board = TestBoards.create(difficulty);
 
-        Token mover = red.getTokens().get(0);
 
-        mover.enterCommonPath(
-                TestBoards.pos(TestBoards.outer(difficulty), 40));
+        Token mover = red.getTokens().get(0);
+        Token opponent = blue.getTokens().get(0);
+
+        BoardPosition expectedDestination;
+
+        switch (scenario) {
+
+            case NORMAL -> {
+
+                mover.enterCommonPath(
+                        TestBoards.pos(
+                                TestBoards.outer(difficulty), 40));
+
+                expectedDestination = TestBoards.pos(
+                        TestBoards.outer(difficulty), 42);
+            }
+
+            case CAPTURE -> {
+
+                mover.enterCommonPath(
+                        TestBoards.pos(
+                                TestBoards.outer(difficulty), 40));
+
+                expectedDestination = TestBoards.pos(
+                        TestBoards.outer(difficulty), 42);
+
+                opponent.enterCommonPath(expectedDestination);
+            }
+
+            case HOME_ENTRY -> {
+
+                int arrowIndex =
+                        difficulty == Difficulty.EASY ? 38 : 51;
+
+                mover.enterCommonPath(
+                        TestBoards.pos(
+                                BoardPath.COMMON_52, arrowIndex));
+
+                expectedDestination = TestBoards.pos(
+                        BoardPath.homeId(PlayerColor.RED), 1);
+            }
+
+            default -> throw new IllegalStateException(
+                    "Unsupported movement scenario");
+        }
 
         BoardPosition originalPosition = mover.getPosition();
 
@@ -110,6 +172,7 @@ class BoardDisplayPerformanceTest {
             GameView view = new GameView();
 
             BoardView boardView = view.getBoardView();
+            AtomicInteger selectedToken = new AtomicInteger(-1);
 
             GameStatePublisher publisher = new GameStatePublisher();
 
@@ -129,6 +192,14 @@ class BoardDisplayPerformanceTest {
                 paintView(view, image);
 
                 assertTrue(containsLabel(view, "Red's turn"));
+                boardView.setEnabled(true);
+                boardView.setTokenSelectionHandler(selectedToken::set);
+
+                Point originalPoint = findRenderedToken(
+                        boardView, selectedToken, mover.getId());
+
+                assertNotNull(originalPoint,
+                        "The token must be rendered at its original position.");
 
                 DiceRollResult roll = new DiceRollResult(
                         difficulty,
@@ -160,10 +231,52 @@ class BoardDisplayPerformanceTest {
                 paintView(view, image);
 
                 endTime.set(System.nanoTime());
+                assertEquals(
+                        expectedDestination,
+                        mover.getPosition());
+
+                if (scenario == MovementScenario.CAPTURE) {
+
+                    assertEquals(
+                            List.of(opponent),
+                            result.getCapturedTokens());
+
+                    assertTrue(opponent.isInCastle());
+
+                } else {
+
+                    assertTrue(result.getCapturedTokens().isEmpty());
+                }
+
+                if (scenario == MovementScenario.HOME_ENTRY) {
+
+                    assertTrue(mover.isOnHomePath());
+                }
 
                 assertNotEquals(
                         originalPosition,
                         mover.getPosition());
+                boardView.setEnabled(true);
+                boardView.setTokenSelectionHandler(selectedToken::set);
+
+                Point expectedPoint = findExpectedTokenPosition(
+                        boardView, board, red, mover.getPosition());
+
+                assertNotNull(expectedPoint,
+                        "The expected destination must be visible.");
+
+                assertNotEquals(originalPoint, expectedPoint,
+                        "The rendered token position must change.");
+
+                assertEquals(
+                        mover.getId(),
+                        clickToken(boardView, selectedToken, expectedPoint),
+                        "The token must be rendered at its expected destination.");
+
+                assertNotEquals(
+                        mover.getId(),
+                        clickToken(boardView, selectedToken, originalPoint),
+                        "The token must no longer be rendered at its original position.");
 
                 assertTrue(
                         containsLabel(view, "Blue's turn"));
@@ -236,5 +349,102 @@ class BoardDisplayPerformanceTest {
         }
 
         return false;
+    }
+    private Point findRenderedToken(
+            BoardView view,
+            AtomicInteger selectedToken,
+            int expectedId) {
+
+        for (int y = 0; y < view.getHeight(); y += 2) {
+
+            for (int x = 0; x < view.getWidth(); x += 2) {
+
+                Point point = new Point(x, y);
+
+                if (clickToken(view, selectedToken, point)
+                        == expectedId) {
+
+                    return point;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private Point findExpectedTokenPosition(
+            BoardView actualView,
+            Board board,
+            Player owner,
+            BoardPosition position) {
+
+        BoardView probe = new BoardView();
+
+        Player probeOwner = new Player(
+                owner.getName(), owner.getColor(), 1001);
+
+        Token probeToken = probeOwner.getTokens().get(0);
+
+        if (position.pathId().equals(
+                BoardPath.homeId(owner.getColor()))) {
+
+            probeToken.enterHomePath(position);
+
+        } else {
+
+            probeToken.enterCommonPath(position);
+        }
+
+        AtomicInteger selectedToken = new AtomicInteger(-1);
+
+        probe.setSize(
+                actualView.getWidth(),
+                actualView.getHeight());
+
+        probe.setBoard(board);
+        probe.setTokens(List.of(probeToken));
+        probe.setCurrentPlayer(probeOwner);
+        probe.setTokenSelectionHandler(selectedToken::set);
+
+        BufferedImage image = new BufferedImage(
+                probe.getWidth(),
+                probe.getHeight(),
+                BufferedImage.TYPE_INT_ARGB);
+
+        Graphics2D graphics = image.createGraphics();
+
+        try {
+
+            probe.paint(graphics);
+
+            return findRenderedToken(
+                    probe, selectedToken, probeToken.getId());
+
+        } finally {
+
+            graphics.dispose();
+            image.flush();
+        }
+    }
+
+    private int clickToken(
+            BoardView view,
+            AtomicInteger selectedToken,
+            Point point) {
+
+        selectedToken.set(-1);
+
+        view.dispatchEvent(new MouseEvent(
+                view,
+                MouseEvent.MOUSE_CLICKED,
+                0,
+                0,
+                point.x,
+                point.y,
+                1,
+                false,
+                MouseEvent.BUTTON1));
+
+        return selectedToken.get();
     }
 }

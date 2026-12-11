@@ -272,4 +272,63 @@ class GameBoardComplianceTest {
                 .filter(square -> square.getType() == type)
                 .count();
     }
+    @Test
+    void randomizedSpecialSquaresVaryAcrossSeeds() {
+
+        for (Difficulty difficulty : Difficulty.values()) {
+
+            Set<Set<BoardPosition>> safeLayouts = new HashSet<>();
+            Set<Set<BoardPosition>> questionLayouts = new HashSet<>();
+            Set<Set<BoardPosition>> surpriseLayouts = new HashSet<>();
+
+            for (int seed = 0; seed < 100; seed++) {
+
+                Board board = new BoardGenerator(new Random(seed))
+                        .createBoard(difficulty);
+
+                verifyFixedPositions(board, difficulty);
+
+                safeLayouts.add(
+                        positionsOfType(board, SquareType.SAFE));
+
+                questionLayouts.add(
+                        positionsOfType(board, SquareType.QUESTION));
+
+                surpriseLayouts.add(
+                        positionsOfType(board, SquareType.SURPRISE));
+            }
+
+            assertTrue(safeLayouts.size() > 1,
+                    "Safe square positions must vary: " + difficulty);
+
+            if (difficulty != Difficulty.EASY) {
+
+                assertTrue(questionLayouts.size() > 1,
+                        "Question square positions must vary: " + difficulty);
+
+                assertTrue(surpriseLayouts.size() > 1,
+                        "Surprise square positions must vary: " + difficulty);
+            }
+        }
+    }
+
+    private Set<BoardPosition> positionsOfType(
+            Board board, SquareType type) {
+
+        Set<BoardPosition> positions = new HashSet<>();
+
+        for (BoardPath path : board.getCommonPaths()) {
+
+            for (int index = 0; index < path.size(); index++) {
+
+                if (path.getSquare(index).getType() == type) {
+
+                    positions.add(
+                            new BoardPosition(path.getId(), index));
+                }
+            }
+        }
+
+        return positions;
+    }
 }
