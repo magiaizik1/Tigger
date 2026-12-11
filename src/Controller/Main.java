@@ -8,14 +8,9 @@ import java.awt.GraphicsEnvironment;
 import java.awt.Rectangle;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
-import java.io.IOException;
-import java.io.InputStream;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.ZoneOffset;
-import java.util.Base64;
 import java.util.List;
-import java.util.Properties;
 import java.util.Random;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -25,6 +20,7 @@ import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
 
+import Model.AdminAuthConfig;
 import Model.AdminAuthService;
 import Model.BlockService;
 import Model.BoardGenerator;
@@ -62,9 +58,6 @@ public final class Main {
     private static final String ADMIN = "admin";
     private static final String HISTORY = "history";
     private static AdminAuthService configuredAuth;
-    private static final Path DATA_DIRECTORY = Path.of(
-            System.getProperty("tigger.dataDir",
-                    Path.of(System.getProperty("user.home"), ".tigger").toString()));
     private static final int PREFERRED_WINDOW_WIDTH = 1180;
     private static final int PREFERRED_WINDOW_HEIGHT = 860;
     private static final Color BACKGROUND = new Color(22, 28, 46);
@@ -77,19 +70,9 @@ public final class Main {
         SwingUtilities.invokeLater(Main::createAndShowApplication);
     }
 
-    private static AdminAuthService loadAdminAuth() {
-        Path path = DATA_DIRECTORY.resolve("admin.properties");
-        Properties properties = new Properties();
-        try (InputStream input = Files.newInputStream(path)) {
-            properties.load(input);
-            byte[] hash = Base64.getDecoder().decode(properties.getProperty("hash"));
-            byte[] salt = Base64.getDecoder().decode(properties.getProperty("salt"));
-            int iterations = Integer.parseInt(properties.getProperty("iterations"));
-            return new AdminAuthService(hash, salt, iterations);
-        } catch (IOException | RuntimeException ex) {
-            // Fail closed without disclosing credentials or preventing ordinary games.
-            return null;
-        }
+    // Package-private for integration tests; configuration is validated by Model.
+    static AdminAuthService loadAdminAuth() {
+        return AdminAuthConfig.load().orElse(null);
     }
 
     private static void createAndShowApplication() {
