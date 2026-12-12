@@ -9,8 +9,15 @@ import java.awt.image.BufferedImage;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;import java.awt.Point;
+import java.util.concurrent.atomic.AtomicLong;
+import java.awt.Point;
 import java.awt.event.MouseEvent;
+import java.awt.GraphicsEnvironment;
+import java.awt.Toolkit;
+import java.util.Arrays;
+import javax.swing.JFrame;
+
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 import javax.swing.JLabel;
 import javax.swing.SwingUtilities;
@@ -22,11 +29,11 @@ import View.BoardView;
 import View.GameView;
 
 /**
- * Measures the time required to update and paint the game
- * after a legal move using offscreen rendering.
+ * Measures movement rendering and turn updates in a visible
+ * Swing window after a legal move has been calculated.
  *
- * These measurements do not include physical screen presentation
- * or the complete on-screen GUI response time.
+ * Reports the average, maximum and 95th percentile rendering
+ * times across 100 legal movements.
  */
 class BoardDisplayPerformanceTest {
 
@@ -45,14 +52,21 @@ class BoardDisplayPerformanceTest {
     void PR02_atLeast95Of100LegalMovesRenderedWithinOneSecond()
             throws Exception {
 
+        assumeFalse(
+                GraphicsEnvironment.isHeadless(),
+                "Requires a visible desktop.");
+
         AtomicInteger successfulMoves = new AtomicInteger();
         AtomicLong totalDuration = new AtomicLong();
         AtomicLong maximumDuration = new AtomicLong();
 
+        long[] durations = new long[TOTAL_MOVES];
+
         for (int index = 0; index < TOTAL_MOVES; index++) {
 
             Difficulty difficulty =
-                    Difficulty.values()[index % Difficulty.values().length];
+                    Difficulty.values()[
+                            index % Difficulty.values().length];
 
             MovementScenario scenario =
                     MovementScenario.values()[
@@ -60,6 +74,8 @@ class BoardDisplayPerformanceTest {
                             % MovementScenario.values().length];
 
             long duration = measureLegalMove(difficulty, scenario);
+
+            durations[index] = duration;
 
             totalDuration.addAndGet(duration);
 
@@ -70,8 +86,17 @@ class BoardDisplayPerformanceTest {
             }
         }
 
+        Arrays.sort(durations);
+
+        int percentileIndex =
+                (int) Math.ceil(0.95 * TOTAL_MOVES) - 1;
+
+        double p95Millis =
+                durations[percentileIndex] / 1_000_000.0;
+
         double averageMillis =
-                totalDuration.get() / (double) TOTAL_MOVES / 1_000_000;
+                totalDuration.get()
+                / (double) TOTAL_MOVES / 1_000_000;
 
         double maximumMillis =
                 maximumDuration.get() / 1_000_000.0;
@@ -85,6 +110,10 @@ class BoardDisplayPerformanceTest {
                 averageMillis);
 
         System.out.printf(
+                "P95 rendering time: %.3f ms%n",
+                p95Millis);
+
+        System.out.printf(
                 "Maximum rendering time: %.3f ms%n",
                 maximumMillis);
 
@@ -92,8 +121,11 @@ class BoardDisplayPerformanceTest {
                 successfulMoves.get() >= REQUIRED_SUCCESSFUL_MOVES,
                 "Expected at least 95 of 100 moves within one second, but got "
                         + successfulMoves.get());
-    }
 
+        assertTrue(
+                durations[percentileIndex] <= TIME_LIMIT_NANOS,
+                "P95 rendering time exceeded one second.");
+    }
     private long measureLegalMove(
             Difficulty difficulty,
             MovementScenario scenario)
@@ -179,17 +211,28 @@ class BoardDisplayPerformanceTest {
             publisher.addListener(boardView);
             publisher.addListener(view);
 
-            BufferedImage image = new BufferedImage(
-                    1200, 800, BufferedImage.TYPE_INT_ARGB);
+            JFrame frame = new JFrame("PR-02 Board Performance");
+
+            frame.setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
+            frame.setContentPane(view);
+            frame.setSize(1200, 800);
+            frame.setLocationRelativeTo(null);
 
             try {
 
-                view.setSize(1200, 800);
+            	publisher.publish(game);
 
-                publisher.publish(game);
+            	frame.setVisible(true);
+            	frame.validate();
 
-                layoutComponents(view);
-                paintView(view, image);
+            	layoutComponents(view);
+
+            	assertTrue(frame.isShowing());
+            	assertTrue(view.isShowing());
+            	assertTrue(boardView.isShowing());
+
+            	view.paintImmediately(view.getVisibleRect());
+            	Toolkit.getDefaultToolkit().sync();
 
                 assertTrue(containsLabel(view, "Red's turn"));
                 boardView.setEnabled(true);
@@ -228,7 +271,9 @@ class BoardDisplayPerformanceTest {
                 publisher.publish(game);
 
                 layoutComponents(view);
-                paintView(view, image);
+
+                view.paintImmediately(view.getVisibleRect());
+                Toolkit.getDefaultToolkit().sync();
 
                 endTime.set(System.nanoTime());
                 assertEquals(
@@ -294,7 +339,7 @@ class BoardDisplayPerformanceTest {
 
                 view.stopDisplayTimer();
 
-                image.flush();
+                frame.dispose();
             }
         });
 
@@ -304,18 +349,7 @@ class BoardDisplayPerformanceTest {
         return endTime.get() - startTime.get();
     }
 
-    private void paintView(
-            GameView view,
-            BufferedImage image) {
-
-        Graphics2D graphics = image.createGraphics();
-
-        try {
-            view.paint(graphics);
-        } finally {
-            graphics.dispose();
-        }
-    }
+   
 
     private void layoutComponents(Container container) {
 

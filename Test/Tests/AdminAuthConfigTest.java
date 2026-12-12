@@ -448,4 +448,72 @@ class AdminAuthConfigTest {
 
         assertTrue(service.isAuthorized(session));
     }
+    @Test
+    void defaultConfigurationPathUsesUserHome() {
+
+        String previous = System.getProperty("tigger.dataDir");
+
+        try {
+
+            System.clearProperty("tigger.dataDir");
+
+            assertEquals(
+                    Path.of(
+                            System.getProperty("user.home"),
+                            ".tigger",
+                            "admin.properties"),
+                    AdminAuthConfig.getDefaultPath());
+
+        } finally {
+
+            if (previous == null) {
+                System.clearProperty("tigger.dataDir");
+            } else {
+                System.setProperty("tigger.dataDir", previous);
+            }
+        }
+    }
+
+    @Test
+    void customDataDirectorySupportsInitializationAndLoading() {
+
+        String previous = System.getProperty("tigger.dataDir");
+
+        Path directory = configPath.getParent()
+                .resolve("custom admin directory");
+
+        try {
+
+            System.setProperty(
+                    "tigger.dataDir",
+                    directory.toString());
+
+            Path expectedPath =
+                    directory.resolve("admin.properties");
+
+            assertEquals(
+                    expectedPath,
+                    AdminAuthConfig.getDefaultPath());
+
+            AdminAuthConfig.initialize(password.clone());
+
+            assertTrue(Files.isRegularFile(expectedPath));
+
+            AdminAuthService service =
+                    AdminAuthConfig.load().orElseThrow();
+
+            session = service.authenticate(password.clone())
+                    .orElseThrow();
+
+            assertTrue(service.isAuthorized(session));
+
+        } finally {
+
+            if (previous == null) {
+                System.clearProperty("tigger.dataDir");
+            } else {
+                System.setProperty("tigger.dataDir", previous);
+            }
+        }
+    }
 }
