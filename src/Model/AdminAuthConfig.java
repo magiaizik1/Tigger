@@ -32,10 +32,16 @@ public final class AdminAuthConfig {
     }
 
     public static Path getDefaultPath() {
-        return Path.of(
+
+        String defaultDirectory = Path.of(
                 System.getProperty("user.home"),
-                ".tigger",
-                "admin.properties");
+                ".tigger").toString();
+
+        return Path.of(
+                System.getProperty(
+                        "tigger.dataDir",
+                        defaultDirectory))
+                .resolve("admin.properties");
     }
 
     public static Optional<AdminAuthService> load() {
