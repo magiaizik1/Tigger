@@ -32,20 +32,20 @@ public final class AdminAuthConfig {
     }
 
     public static Path getDefaultPath() {
-
-        String defaultDirectory = Path.of(
-                System.getProperty("user.home"),
-                ".tigger").toString();
-
-        return Path.of(
-                System.getProperty(
-                        "tigger.dataDir",
-                        defaultDirectory))
-                .resolve("admin.properties");
+        String override = System.getProperty("tigger.dataDir");
+        Path directory = override == null
+                ? Path.of(System.getProperty("user.home"), ".tigger")
+                : Path.of(override);
+        return directory.resolve("admin.properties");
     }
 
     public static Optional<AdminAuthService> load() {
-        return load(getDefaultPath());
+        try {
+            return load(getDefaultPath());
+        } catch (IllegalArgumentException | SecurityException failure) {
+            // Invalid path overrides must not prevent ordinary gameplay.
+            return Optional.empty();
+        }
     }
 
     public static Optional<AdminAuthService> load(Path path) {
