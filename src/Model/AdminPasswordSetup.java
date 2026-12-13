@@ -53,7 +53,7 @@ public final class AdminPasswordSetup {
             System.out.println(
                     "Administrator configuration created successfully.");
 
-        } catch (StorageException | SecurityException failure) {
+        } catch (StorageException | SecurityException | IllegalArgumentException failure) {
 
             System.err.println(
                     "Unable to create administrator configuration.");

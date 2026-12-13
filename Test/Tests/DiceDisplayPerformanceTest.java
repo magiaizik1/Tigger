@@ -7,6 +7,8 @@ import org.junit.jupiter.api.Test;
 import java.awt.GraphicsEnvironment;
 import javax.swing.*;
 import java.util.List;
+import java.util.Arrays;
+import java.util.Locale;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicLong;
@@ -43,6 +45,7 @@ class DiceDisplayPerformanceTest {
             f.setVisible(true); return f;
         });
         int passed = 0;
+        long[] samples = new long[100];
         try {
             for (int i = 0; i < 100; i++) {
                 if (i == 0 || i == 34 || i == 67) {
@@ -78,9 +81,17 @@ class DiceDisplayPerformanceTest {
                     return true;
                 });
                 long elapsed = paintedAt.get() - start;
+                samples[i] = elapsed;
                 if (elapsed <= 1_000_000_000L) passed++;
             }
-            System.out.println("PR-01: " + passed + "/100 within 1000 ms");
+            for (int i = 0; i < samples.length; i++) {
+                System.out.printf(Locale.ROOT, "PR-01 roll %d: %.2f ms%n",
+                        i + 1, samples[i] / 1_000_000.0);
+            }
+            long[] sorted = samples.clone();
+            Arrays.sort(sorted);
+            System.out.printf(Locale.ROOT, "PR-01: %d/100 within 1000 ms; p95: %.2f ms%n",
+                    passed, sorted[94] / 1_000_000.0);
             assertTrue(passed >= 95, "Only " + passed + "/100 within 1000 ms.");
         } finally { edt(() -> { controller.abandonGame(); controller.setGameView(null); frame.dispose(); }); }
     }
