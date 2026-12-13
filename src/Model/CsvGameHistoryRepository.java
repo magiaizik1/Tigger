@@ -32,7 +32,11 @@ public final class CsvGameHistoryRepository implements GameHistoryRepository {
             "1st_place_name", "2nd_place_name", "3rd_place_name", "4rd_place_name",
             "game_duration(HH:MM:SS)");
     private static final DateTimeFormatter TIMESTAMP = DateTimeFormatter
-            .ofPattern("dd/MM/uuuu; HH:mm:ss", Locale.ROOT)
+            .ofPattern("dd/MM/uuuu;HH:mm:ss", Locale.ROOT)
+            .withResolverStyle(ResolverStyle.STRICT);
+    // Accept the optional space used in history files written by earlier versions.
+    private static final DateTimeFormatter READ_TIMESTAMP = DateTimeFormatter
+            .ofPattern("dd/MM/uuuu;[ ]HH:mm:ss", Locale.ROOT)
             .withResolverStyle(ResolverStyle.STRICT);
     private static final Pattern DURATION = Pattern.compile("[0-9]{2,}:[0-5][0-9]:[0-5][0-9]");
     private static final String MISSING_PLACE = "N/A";
@@ -58,7 +62,7 @@ public final class CsvGameHistoryRepository implements GameHistoryRepository {
         try (PushbackReader reader = new PushbackReader(Files.newBufferedReader(filePath))) {
             List<Field> record = readRecord(reader);
             if (record == null) {
-                return List.of();
+                throw new IllegalArgumentException("Missing history header");
             }
             if (!record.stream().map(Field::value).toList().equals(HEADER)) {
                 throw new IllegalArgumentException("Unexpected history header");
@@ -158,7 +162,7 @@ public final class CsvGameHistoryRepository implements GameHistoryRepository {
             throw new IllegalArgumentException("Invalid game ID");
         }
         Difficulty difficulty = Difficulty.valueOf(fields.get(1).value());
-        LocalDateTime timestamp = LocalDateTime.parse(fields.get(2).value(), TIMESTAMP);
+        LocalDateTime timestamp = LocalDateTime.parse(fields.get(2).value(), READ_TIMESTAMP);
         if (zone.getRules().getValidOffsets(timestamp).isEmpty()) {
             throw new IllegalArgumentException("History timestamp is in a clock gap");
         }

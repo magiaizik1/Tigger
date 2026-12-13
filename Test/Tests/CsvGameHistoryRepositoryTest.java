@@ -51,7 +51,24 @@ class CsvGameHistoryRepositoryTest {
         repository.append(result);
 
         assertEquals(List.of(HEADER, result.getGameId()
-                + ",EASY,07/12/2026; 12:00:00,A,B,N/A,N/A,00:01:15"), Files.readAllLines(file));
+                + ",EASY,07/12/2026;12:00:00,A,B,N/A,N/A,00:01:15"), Files.readAllLines(file));
+    }
+
+    @Test
+    void readsAndPreservesLegacyHistoryWhenAppending() throws Exception {
+        GameResult existing = result(List.of("A", "B"), Duration.ofSeconds(75));
+        Files.write(file, List.of(HEADER, existing.getGameId()
+                + ",EASY,07/12/2026; 12:00:00,A,B,N/A,N/A,00:01:15"));
+        assertEquals(List.of(existing), repository.loadAll());
+
+        GameResult next = result(List.of("C", "D"), Duration.ZERO);
+        repository.append(next);
+
+        assertEquals(List.of(existing, next), repository.loadAll());
+        assertEquals(List.of(HEADER,
+                existing.getGameId() + ",EASY,07/12/2026;12:00:00,A,B,N/A,N/A,00:01:15",
+                next.getGameId() + ",EASY,07/12/2026;12:00:00,C,D,N/A,N/A,00:00:00"),
+                Files.readAllLines(file));
     }
 
     @Test
@@ -92,15 +109,16 @@ class CsvGameHistoryRepositoryTest {
 
     @Test
     void rejectsCorruptHistoryWithoutReturningPartialResultsOrOverwritingFile() throws Exception {
-        String timestamp = "07/12/2026; 12:00:00";
+        String timestamp = "07/12/2026;12:00:00";
         String valid = UUID.randomUUID() + ",EASY," + timestamp + ",A,B,N/A,N/A,00:01:15";
         UUID nextId = UUID.randomUUID();
         String prefix = nextId + ",EASY,";
         String validHistory = HEADER + "\n" + valid + "\n";
         List<String> invalidFiles = List.of(
+                "",
                 "wrong,header\n",
                 validHistory + valid + "\n",
-                validHistory + prefix + "31/02/2026; 12:00:00,A,B,N/A,N/A,00:01:15",
+                validHistory + prefix + "31/02/2026;12:00:00,A,B,N/A,N/A,00:01:15",
                 validHistory + prefix + timestamp + ",A,B,N/A,D,00:01:15",
                 validHistory + prefix + timestamp + ",\"unclosed",
                 validHistory + "invalid-uuid,EASY," + timestamp + ",A,B,N/A,N/A,00:01:15",
