@@ -154,14 +154,32 @@ class QuestionServiceTest {
 
     @Test
     void validatesDependenciesAndInvalidArguments() {
-        assertThrows(RuntimeException.class, () -> new QuestionService(null, new Random()));
-        assertThrows(RuntimeException.class, () -> new QuestionService(repository(bank(10)), null));
+
+        assertThrows(NullPointerException.class,
+                () -> new QuestionService(null, new Random()));
+
+        assertThrows(NullPointerException.class,
+                () -> new QuestionService(
+                        repository(bank(10)), null));
+
         QuestionService service = service(bank(10));
-        assertThrows(RuntimeException.class, () -> service.selectQuestion(null));
-        assertThrows(RuntimeException.class, () -> service.checkAnswer(null, 0));
-        assertThrows(RuntimeException.class, () -> service.calculateMovementDelta(null, true));
-        assertThrows(RuntimeException.class, () -> service.validateRepositoryForGame((Difficulty) null));
-        assertThrows(RuntimeException.class, () -> service.validateRepositoryForGame((Board) null));
+
+        assertThrows(NullPointerException.class,
+                () -> service.selectQuestion(null));
+
+        assertThrows(NullPointerException.class,
+                () -> service.checkAnswer(null, 0));
+
+        assertThrows(NullPointerException.class,
+                () -> service.calculateMovementDelta(null, true));
+
+        assertThrows(NullPointerException.class,
+                () -> service.validateRepositoryForGame(
+                        (Difficulty) null));
+
+        assertThrows(NullPointerException.class,
+                () -> service.validateRepositoryForGame(
+                        (Board) null));
     }
 
     @Test
