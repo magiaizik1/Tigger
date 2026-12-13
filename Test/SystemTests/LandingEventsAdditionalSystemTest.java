@@ -135,7 +135,7 @@ class LandingEventsAdditionalSystemTest {
             f.acknowledge();
             f.click("Roll");
             f.acknowledge();
-            f.click("Token " + f.blueToken().getId() + " (BLUE)");
+            f.click("Token 1 (BLUE)");
             f.acknowledge();
 
             assertTrue(f.hasQuestion());
