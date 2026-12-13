@@ -14,6 +14,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
+import javax.swing.SwingUtilities;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -22,11 +24,13 @@ import Model.CsvGameHistoryRepository;
 import Model.Difficulty;
 import Model.GameResult;
 import Model.StorageException;
+import View.GameHistoryTableModel;
 
 class CsvGameHistoryRepositoryTest {
 
     private static final String HEADER = "gameID,difficulty,timestamp(DD/MM/YYYY; HH:MM:SS),"
             + "1st_place_name,2nd_place_name,3rd_place_name,4rd_place_name,game_duration(HH:MM:SS)";
+    private static final String STAFF_ROW = "1,hard,19/10/2026;12:01:00 ,Mor,Noy,Safa,Muhammed,01:05:04";
     private static final Instant START = Instant.parse("2026-12-07T12:00:00Z");
 
     @TempDir Path directory;
@@ -69,6 +73,48 @@ class CsvGameHistoryRepositoryTest {
                 existing.getGameId() + ",EASY,07/12/2026;12:00:00,A,B,N/A,N/A,00:01:15",
                 next.getGameId() + ",EASY,07/12/2026;12:00:00,C,D,N/A,N/A,00:00:00"),
                 Files.readAllLines(file));
+    }
+
+    @Test
+    void readsStaffTemplateAndDisplaysItsOriginalGameId() throws Exception {
+        Files.writeString(file, HEADER + "\n" + STAFF_ROW + "\n");
+
+        List<GameResult> results = repository.loadAll();
+        assertEquals(1, results.size());
+        GameResult result = results.getFirst();
+        assertEquals("1", result.getHistoryGameId());
+        assertEquals(Difficulty.HARD, result.getDifficulty());
+        assertEquals(Instant.parse("2026-10-19T12:01:00Z"), result.getStartedAt());
+        assertEquals(List.of("Mor", "Noy", "Safa", "Muhammed"), result.getRankedPlayerNames());
+        assertEquals(Duration.ofHours(1).plusMinutes(5).plusSeconds(4), result.getDuration());
+
+        SwingUtilities.invokeAndWait(() -> {
+            var table = new GameHistoryTableModel(ZoneOffset.UTC);
+            table.setResults(results);
+            assertEquals(1, table.getRowCount());
+            assertEquals("1", table.getValueAt(0, 0));
+        });
+    }
+
+    @Test
+    void appendPreservesNumericAndUuidIdentifiersAndRemainsIdempotent() throws Exception {
+        GameResult previous = result(List.of("A", "B"), Duration.ZERO);
+        String previousRow = previous.getGameId() + ",EASY,07/12/2026;12:00:00,A,B,N/A,N/A,00:00:00";
+        Files.write(file, List.of(HEADER, STAFF_ROW, previousRow));
+        GameResult imported = repository.loadAll().getFirst();
+        GameResult next = result(List.of("C", "D"), Duration.ofSeconds(75));
+
+        repository.append(next);
+        var reopened = new CsvGameHistoryRepository(file, ZoneOffset.UTC);
+        assertEquals(List.of(imported, previous, next), reopened.loadAll());
+        assertEquals(List.of(HEADER, "1,hard,19/10/2026;12:01:00,Mor,Noy,Safa,Muhammed,01:05:04",
+                previousRow, next.getGameId() + ",EASY,07/12/2026;12:00:00,C,D,N/A,N/A,00:01:15"),
+                Files.readAllLines(file));
+
+        byte[] saved = Files.readAllBytes(file);
+        reopened.append(imported);
+        reopened.append(next);
+        assertArrayEquals(saved, Files.readAllBytes(file));
     }
 
     @Test
@@ -118,6 +164,7 @@ class CsvGameHistoryRepositoryTest {
                 "",
                 "wrong,header\n",
                 validHistory + valid + "\n",
+                HEADER + "\n" + STAFF_ROW + "\n" + STAFF_ROW + "\n",
                 validHistory + prefix + "31/02/2026;12:00:00,A,B,N/A,N/A,00:01:15",
                 validHistory + prefix + timestamp + ",A,B,N/A,D,00:01:15",
                 validHistory + prefix + timestamp + ",\"unclosed",

@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.PushbackReader;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
@@ -38,6 +39,7 @@ public final class CsvGameHistoryRepository implements GameHistoryRepository {
     private static final DateTimeFormatter READ_TIMESTAMP = DateTimeFormatter
             .ofPattern("dd/MM/uuuu;[ ]HH:mm:ss", Locale.ROOT)
             .withResolverStyle(ResolverStyle.STRICT);
+    private static final Pattern LEGACY_GAME_ID = Pattern.compile("[0-9]+");
     private static final Pattern DURATION = Pattern.compile("[0-9]{2,}:[0-5][0-9]:[0-5][0-9]");
     private static final String MISSING_PLACE = "N/A";
 
@@ -69,10 +71,10 @@ public final class CsvGameHistoryRepository implements GameHistoryRepository {
             }
 
             List<GameResult> results = new ArrayList<>();
-            Set<UUID> ids = new HashSet<>();
+            Set<String> ids = new HashSet<>();
             while ((record = readRecord(reader)) != null) {
                 GameResult result = parseRecord(record);
-                if (!ids.add(result.getGameId())) {
+                if (!ids.add(result.getHistoryGameId())) {
                     throw new IllegalArgumentException("Duplicate game ID in history");
                 }
                 results.add(result);
@@ -109,10 +111,11 @@ public final class CsvGameHistoryRepository implements GameHistoryRepository {
     private void appendLocked(GameResult result, Path directory) throws IOException {
         List<GameResult> previous = loadAll();
         String row = serialize(result);
+        String gameId = result.getHistoryGameId();
         for (GameResult existing : previous) {
-            if (existing.getGameId().equals(result.getGameId())) {
+            if (existing.getHistoryGameId().equals(gameId)) {
                 if (!serialize(existing).equals(row)) {
-                    throw new StorageException("Conflicting result for game " + result.getGameId());
+                    throw new StorageException("Conflicting result for game " + gameId);
                 }
                 return;
             }
@@ -139,8 +142,11 @@ public final class CsvGameHistoryRepository implements GameHistoryRepository {
 
     private String serialize(GameResult result) {
         List<String> fields = new ArrayList<>(8);
-        fields.add(result.getGameId().toString());
-        fields.add(result.getDifficulty().name());
+        String gameId = result.getHistoryGameId();
+        fields.add(gameId);
+        String difficulty = result.getDifficulty().name();
+        fields.add(LEGACY_GAME_ID.matcher(gameId).matches()
+                ? difficulty.toLowerCase(Locale.ROOT) : difficulty);
         fields.add(TIMESTAMP.format(result.getStartedAt().atZone(zone)));
         List<String> names = result.getRankedPlayerNames();
         for (int index = 0; index < 4; index++) {
@@ -157,12 +163,11 @@ public final class CsvGameHistoryRepository implements GameHistoryRepository {
             throw new IllegalArgumentException("History record must contain eight fields");
         }
         String idText = fields.get(0).value();
-        UUID id = UUID.fromString(idText);
-        if (!id.toString().equalsIgnoreCase(idText)) {
-            throw new IllegalArgumentException("Invalid game ID");
-        }
-        Difficulty difficulty = Difficulty.valueOf(fields.get(1).value());
-        LocalDateTime timestamp = LocalDateTime.parse(fields.get(2).value(), READ_TIMESTAMP);
+        boolean legacyId = LEGACY_GAME_ID.matcher(idText).matches();
+        UUID id = parseGameId(idText, legacyId);
+        Difficulty difficulty = Difficulty.valueOf(fields.get(1).value().toUpperCase(Locale.ROOT));
+        LocalDateTime timestamp = LocalDateTime.parse(
+                fields.get(2).value().stripTrailing(), READ_TIMESTAMP);
         if (zone.getRules().getValidOffsets(timestamp).isEmpty()) {
             throw new IllegalArgumentException("History timestamp is in a clock gap");
         }
@@ -188,7 +193,22 @@ public final class CsvGameHistoryRepository implements GameHistoryRepository {
         Duration elapsed = Duration.ofHours(Long.parseLong(parts[0]))
                 .plusMinutes(Integer.parseInt(parts[1]))
                 .plusSeconds(Integer.parseInt(parts[2]));
-        return new GameResult(id, difficulty, timestamp.atZone(zone).toInstant(), names, elapsed);
+        return new GameResult(id, difficulty, timestamp.atZone(zone).toInstant(), names, elapsed,
+                legacyId ? idText : null);
+    }
+
+    private static UUID parseGameId(String idText, boolean legacyId) {
+        if (legacyId) {
+            // Give imported rows a stable internal UUID while keeping the original CSV ID.
+            return UUID.nameUUIDFromBytes(
+                    ("tigger:legacy-history:" + idText).getBytes(StandardCharsets.UTF_8));
+        }
+
+        UUID id = UUID.fromString(idText);
+        if (!id.toString().equalsIgnoreCase(idText)) {
+            throw new IllegalArgumentException("Invalid game ID");
+        }
+        return id;
     }
 
     private static String escapeName(String name) {
