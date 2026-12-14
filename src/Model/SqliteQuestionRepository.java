@@ -259,6 +259,31 @@ public final class SqliteQuestionRepository
             """;
 
     @Override
+    public synchronized void insertDraft(String text, List<String> options, int correctIndex, Difficulty difficulty) {
+        // Validate before acquiring the database write lock.
+        Question draft = new Question(1, text, options, correctIndex, difficulty);
+        String sql = """
+                INSERT INTO questions (id, difficulty, text, option0, option1, option2, option3, correct_index)
+                SELECT CASE
+                    WHEN COALESCE(MAX(id), 0) < 2147483647 THEN COALESCE(MAX(id), 0) + 1
+                    ELSE (SELECT MIN(candidate) FROM (
+                        SELECT 1 AS candidate
+                        UNION ALL
+                        SELECT id + 1 FROM questions WHERE id < 2147483647
+                    ) AS candidates
+                    WHERE NOT EXISTS (SELECT 1 FROM questions AS existing WHERE existing.id = candidates.candidate))
+                END, ?, ?, ?, ?, ?, ?, ?
+                FROM questions
+                HAVING COALESCE(MAX(id), 0) < 2147483647
+                    OR NOT EXISTS (SELECT 1 FROM questions WHERE id = 1)
+                    OR EXISTS (SELECT 1 FROM questions AS q WHERE q.id < 2147483647
+                        AND NOT EXISTS (SELECT 1 FROM questions AS next WHERE next.id = q.id + 1))
+                """;
+        executeQuestionChange(sql, statement -> bindQuestion(statement, 1, draft, false),
+                "No free question ID is available.");
+    }
+
+    @Override
     public synchronized void insertQuestion(Question question) {
         validateQuestions(List.of(question));
         executeQuestionChange(INSERT_QUESTION + " ON CONFLICT(id) DO NOTHING",

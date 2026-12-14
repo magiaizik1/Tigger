@@ -53,10 +53,14 @@ public final class QuestionAdminService {
 
     public synchronized int nextQuestionId(AdminSession session) {
         requireAuthorized(session);
-        int max = 0;
-        for (Question q : repository.loadAll()) max = Math.max(max, q.getId());
-        if (max == Integer.MAX_VALUE) throw new IllegalStateException("No new sequential ID is available.");
-        return max + 1;
+        return QuestionRepository.freeQuestionId(repository.loadAll());
+    }
+
+    /** Allocate and persist the question without a separate ID reservation. */
+    public synchronized void addDraft(AdminSession session, String text, List<String> options,
+                                      int correctIndex, Difficulty difficulty) {
+        requireAuthorized(session);
+        repository.insertDraft(text, options, correctIndex, difficulty);
     }
 
     private void requireAuthorized(AdminSession session) {

@@ -101,6 +101,12 @@ public final class DefaultQuestionRepository
     }
 
     @Override
+    public void insertDraft(String text, List<String> options, int correctIndex, Difficulty difficulty) {
+        ensureInitialized();
+        repository.insertDraft(text, options, correctIndex, difficulty);
+    }
+
+    @Override
     public void insertQuestion(Question question) {
         ensureInitialized();
         repository.insertQuestion(question);

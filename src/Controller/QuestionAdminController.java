@@ -158,13 +158,7 @@ public final class QuestionAdminController {
     }
     public void refreshQuestions() { runOperation(null, null); }
     public void handleAddDraft(String text, List<String> options, int correctIndex, Difficulty difficulty) {
-        // Allocate and save under the same service monitor: no ID race.
-        runOperation(s -> {
-            synchronized (service) {
-                int id = service.nextQuestionId(s);
-                service.addQuestion(s, new Question(id, text, options, correctIndex, difficulty));
-            }
-        }, "Question added.");
+        runOperation(s -> service.addDraft(s, text, options, correctIndex, difficulty), "Question added.");
     }
 
     @FunctionalInterface private interface Mutation { void apply(AdminSession s); }

@@ -19,6 +19,30 @@ public interface QuestionRepository {
      */
     void saveAll(List<Question> questions);
 
+    /** Choose a positive ID, preferring the next sequential value. */
+    static int freeQuestionId(List<Question> questions) {
+        var ids = new java.util.TreeSet<Integer>();
+        for (Question question : questions) ids.add(question.getId());
+        if (ids.isEmpty()) return 1;
+        if (ids.last() < Integer.MAX_VALUE) return ids.last() + 1;
+        long candidate = 1;
+        for (int id : ids) {
+            if (id > candidate) break;
+            if (id == candidate) candidate++;
+        }
+        if (candidate > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("No free question ID is available.");
+        }
+        return (int) candidate;
+    }
+
+    /** Allocate and insert a draft in one repository operation. */
+    default void insertDraft(String text, List<String> options, int correctIndex, Difficulty difficulty) {
+        synchronized (this) {
+            insertQuestion(new Question(freeQuestionId(loadAll()), text, options, correctIndex, difficulty));
+        }
+    }
+
     /** Insert without replacing unrelated questions. */
     default void insertQuestion(Question question) {
         synchronized (this) {
