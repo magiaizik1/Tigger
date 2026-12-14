@@ -103,6 +103,8 @@ public class BoardView extends JPanel implements GameStateListener {
     private static final Color NORMAL_CELL = new Color(248, 243, 231);
     private static final Color CELL_BORDER = new Color(63, 72, 94);
 
+    private static final HardSquareRenderer HARD_SQUARES = new HardSquareRenderer(NORMAL_CELL, INK, GOLD, CELL_BORDER);
+
     private Board board;
     private List<Token> tokens = new ArrayList<>();
     private Player currentPlayer;
@@ -398,6 +400,13 @@ public class BoardView extends JPanel implements GameStateListener {
                         point.getY() - size / 2,
                         size,
                         size);
+
+                if (board.getDifficulty() == Difficulty.HARD
+                        && HARD_SQUARES.paint(graphics, square, point, size,
+                                square.getOwnerColor() == null ? INK : darkColor(square.getOwnerColor()),
+                                arrowSymbol(square.getOwnerColor()))) {
+                    continue;
+                }
 
                 graphics.setColor(squareColor(square));
                 graphics.fill(cell);
