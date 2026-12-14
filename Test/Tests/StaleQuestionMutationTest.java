@@ -32,15 +32,16 @@ class StaleQuestionMutationTest {
             var right = new QuestionAdminService(second, authentication);
             Question stale = left.getQuestions(session).get(1);
             right.deleteQuestion(session, stale);
-            right.addQuestion(session, question(2, "Replacement"));
+            right.addDraft(session, "Replacement", List.of("One", "Two", "Three", "Four"), 2, Difficulty.EASY);
             right.updateQuestion(session, question(1, "Keep"), question(1, "Unrelated edit"));
             assertThrows(IllegalArgumentException.class,
                     () -> left.updateQuestion(session, stale, question(2, "Old draft")));
             assertThrows(IllegalArgumentException.class,
                     () -> left.deleteQuestion(session, stale));
             var reopened = new SqliteQuestionRepository(database).loadAll();
-            assertEquals(List.of("Unrelated edit", "Replacement"),
-                    reopened.stream().map(Question::getText).toList());
+            assertEquals(List.of(fields(question(1, "Unrelated edit")),
+                    fields(new Question(2, "Replacement", List.of("One", "Two", "Three", "Four"), 2, Difficulty.EASY))),
+                    reopened.stream().map(StaleQuestionMutationTest::fields).toList());
         } finally {
             authentication.logout(session);
         }
@@ -66,7 +67,29 @@ class StaleQuestionMutationTest {
         }
         assertThrows(StorageException.class, () -> first.removeQuestion(changed));
         assertThrows(IllegalArgumentException.class, () -> second.removeQuestion(original));
-        assertEquals(List.of("Updated", "Other changed"),
-                new SqliteQuestionRepository(database).loadAll().stream().map(Question::getText).toList());
+        assertEquals(List.of(fields(changed), fields(question(2, "Other changed"))),
+                new SqliteQuestionRepository(database).loadAll().stream().map(StaleQuestionMutationTest::fields).toList());
+    }
+    private static List<Object> fields(Question q) {
+        return List.of(q.getId(), q.getText(), q.getDifficulty(), q.getOptions(), q.getCorrectOptionIndex());
+    }
+
+    @Test
+    void deletedQuestionWithoutReplacementCannotBeUpdatedOrDeletedAgain() {
+        Path database = directory.resolve("removed.db");
+        var first = new SqliteQuestionRepository(database);
+        var removed = question(1, "Removed");
+        var retained = question(2, "Retained");
+        first.initializeIfFirstRun(List.of(removed, retained));
+        var second = new SqliteQuestionRepository(database);
+        second.removeQuestion(removed);
+        var updateFailure = assertThrows(IllegalArgumentException.class,
+                () -> first.replaceQuestion(removed, question(1, "Stale update")));
+        var deleteFailure = assertThrows(IllegalArgumentException.class,
+                () -> first.removeQuestion(removed));
+        assertTrue(updateFailure.getMessage().contains("reload"));
+        assertTrue(deleteFailure.getMessage().contains("reload"));
+        assertEquals(List.of(fields(retained)),
+                second.loadAll().stream().map(StaleQuestionMutationTest::fields).toList());
     }
 }
