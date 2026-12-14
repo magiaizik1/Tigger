@@ -43,7 +43,7 @@ public final class SqliteQuestionRepository
             """;
 
     private static final String SELECT_QUESTIONS = """
-            SELECT id, difficulty, text,
+            SELECT id, typeof(id) AS id_type, difficulty, text,
                    option0, option1, option2, option3,
                    correct_index,
                    typeof(correct_index) AS correct_index_type
@@ -125,11 +125,6 @@ public final class SqliteQuestionRepository
                     failure);
         }
     }
-
-    /**
-     * Loads all questions in ascending ID order.
-     * Returns an immutable list of validated questions.
-     */
     @Override
     public synchronized List<Question> loadAll() {
 
@@ -143,6 +138,11 @@ public final class SqliteQuestionRepository
              ResultSet result = statement.executeQuery()) {
 
             while (result.next()) {
+
+                if (!"integer".equals(result.getString("id_type"))) {
+                    throw new StorageException(
+                            "Invalid question ID type in database.");
+                }
 
                 long id = result.getLong("id");
 
