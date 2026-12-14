@@ -7,7 +7,9 @@ public class PlayerConfig {
 
     public PlayerConfig(String name, PlayerColor color) {
 
-        if (name == null || name.trim().isEmpty()) {
+        // trim alone accepts non-breaking spaces and other Unicode separators.
+        if (name == null || name.trim().codePoints().allMatch(
+                ch -> Character.isWhitespace(ch) || Character.isSpaceChar(ch))) {
             throw new IllegalArgumentException(
                 "Player name cannot be empty."
             );
