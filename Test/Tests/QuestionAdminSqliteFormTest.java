@@ -182,4 +182,154 @@ class QuestionAdminSqliteFormTest {
             edt(controller::handleLogout);
         }
     }
+    private static List<List<Object>> contents(Path database) {
+        return new SqliteQuestionRepository(database).loadAll().stream()
+                .map(q -> List.<Object>of(q.getId(), q.getText(), q.getDifficulty(),
+                        q.getOptions(), q.getCorrectOptionIndex())).toList();
+    }
+
+    private static void fillDraft(TestView view, String text, List<String> answers, Difficulty level) {
+        view.clearForm();
+        find(view, JTextArea.class, t -> true).setText(text);
+        var fields = components(view, JTextField.class);
+        for (int i = 0; i < 4; i++) fields.get(i).setText(answers.get(i));
+        components(view, JRadioButton.class).get(0).doClick();
+        find(view, JComboBox.class, b -> true).setSelectedItem(level);
+    }
+
+    @Test void invalidUnicodeDraftsNeverWriteAndStaleUpdateRequiresReload() throws Exception {
+        Path database = directory.resolve("invalid-and-stale.db");
+        var repository = new SqliteQuestionRepository(database);
+        repository.initializeIfFirstRun(List.of(
+                new Question(1, "Original", List.of("A", "B", "C", "D"), 0, Difficulty.EASY)));
+        var authentication = auth();
+        var login = edt(AdminLoginView::new);
+        var view = edt(TestView::new);
+        var controller = edt(() -> QuestionAdminControllerTestAccess.create(
+                new QuestionAdminService(repository, authentication), authentication,
+                login, view, authentication::authenticate));
+        try {
+            edt(() -> {
+                find(login, JPasswordField.class, f -> true).setText(TEST_PASSWORD);
+                button(login, "LOGIN").doClick();
+            });
+            await(() -> !controller.isBusy() && find(view, JTable.class, t -> true).getRowCount() == 1);
+            var before = contents(database);
+            List<List<String>> invalidAnswers = List.of(
+                    List.of("A", "B", "C", "D"),
+                    List.of("A", "\u00A0", "C", "D"),
+                    List.of("First", "\u202FFIRST\u00A0", "C", "D"));
+            for (int i = 0; i < invalidAnswers.size(); i++) {
+                int index = i;
+                edt(() -> {
+                    view.status = "";
+                    fillDraft(view, index == 0 ? "\u2003\u00A0" : "Valid question?",
+                            invalidAnswers.get(index), Difficulty.EASY);
+                    button(view, "Add").doClick();
+                });
+                await(() -> !controller.isBusy() && view.status.startsWith("ERROR:"));
+                assertEquals(before, contents(database), "Invalid form submission " + index);
+            }
+
+            var original = read(database, 1);
+            var replacement = new Question(1, "Changed elsewhere", List.of("W", "X", "Y", "Z"),
+                    2, Difficulty.EASY);
+            new SqliteQuestionRepository(database).replaceQuestion(original, replacement);
+            var current = contents(database);
+            edt(() -> {
+                selectId(view, 1);
+                view.status = "";
+                find(view, JTextArea.class, t -> true).setText("Stale form edit");
+                button(view, "Update").doClick();
+            });
+            await(() -> !controller.isBusy() && view.status.startsWith("ERROR:"));
+            edt(() -> {
+                assertTrue(view.status.contains("reload"));
+                assertNotNull(find(view, JLabel.class,
+                        label -> label.getText() != null && label.getText().contains("reload")));
+                assertFalse(button(view, "Update").isEnabled());
+                assertFalse(button(view, "Delete").isEnabled());
+            });
+            assertEquals(current, contents(database));
+        } finally {
+            edt(controller::handleLogout);
+        }
+    }
+
+    @Test void lastDifficultyChangeRequiresConfirmationAndRepairDoesNot() throws Exception {
+        Path database = directory.resolve("levels.db");
+        var repository = new SqliteQuestionRepository(database);
+        var seed = new ArrayList<Question>();
+        for (int id = 1; id <= 30; id++) {
+            seed.add(new Question(id, "Seed " + id, List.of("A", "B", "C", "D"), 0,
+                    id == 1 ? Difficulty.HARD : id == 2 ? Difficulty.EASY : Difficulty.MEDIUM));
+        }
+        repository.initializeIfFirstRun(seed);
+        var authentication = auth();
+        var login = edt(AdminLoginView::new);
+        var view = edt(TestView::new);
+        var controller = edt(() -> QuestionAdminControllerTestAccess.create(
+                new QuestionAdminService(repository, authentication), authentication,
+                login, view, authentication::authenticate));
+        try {
+            edt(() -> {
+                find(login, JPasswordField.class, f -> true).setText(TEST_PASSWORD);
+                button(login, "LOGIN").doClick();
+            });
+            await(() -> !controller.isBusy() && find(view, JTable.class, t -> true).getRowCount() == 30);
+            var before = contents(database);
+            edt(() -> {
+                selectId(view, 1);
+                find(view, JComboBox.class, b -> true).setSelectedItem(Difficulty.MEDIUM);
+                view.allowImpact = false;
+                button(view, "Update").doClick();
+                assertFalse(controller.isBusy());
+                assertEquals(1, view.impactPrompts);
+            });
+            assertEquals(before, contents(database));
+            edt(() -> {
+                view.allowImpact = true;
+                button(view, "Update").doClick();
+            });
+            await(() -> !controller.isBusy() && view.status.startsWith("Question updated."));
+            assertEquals(Difficulty.MEDIUM, read(database, 1).getDifficulty());
+            assertEquals(2, edt(() -> view.impactPrompts).intValue());
+            var questions = new QuestionService(repository, new java.util.Random(1));
+            assertDoesNotThrow(() -> questions.validateRepositoryForGame(Difficulty.EASY));
+            assertThrows(StorageException.class, () -> questions.validateRepositoryForGame(Difficulty.MEDIUM));
+            assertThrows(StorageException.class, () -> questions.validateRepositoryForGame(Difficulty.HARD));
+
+            edt(() -> {
+                selectId(view, 1);
+                find(view, JComboBox.class, b -> true).setSelectedItem(Difficulty.HARD);
+                view.allowImpact = false;
+                button(view, "Update").doClick();
+            });
+            await(() -> !controller.isBusy() && view.status.startsWith("Question updated."));
+            assertEquals(2, edt(() -> view.impactPrompts).intValue());
+            assertEquals(before, contents(database));
+
+            edt(() -> {
+                selectId(view, 3);
+                view.allowDelete = true;
+                view.allowImpact = true;
+                button(view, "Delete").doClick();
+            });
+            await(() -> !controller.isBusy() && view.status.startsWith("Question deleted."));
+            assertEquals(29, contents(database).size());
+            edt(() -> {
+                view.allowImpact = false;
+                fillDraft(view, "Repair", List.of("A", "B", "C", "D"), Difficulty.MEDIUM);
+                button(view, "Add").doClick();
+            });
+            await(() -> !controller.isBusy() && view.status.startsWith("Question added."));
+            assertEquals(30, contents(database).size());
+            assertEquals(3, edt(() -> view.impactPrompts).intValue());
+            assertDoesNotThrow(() -> questions.validateRepositoryForGame(Difficulty.MEDIUM));
+            assertDoesNotThrow(() -> questions.validateRepositoryForGame(Difficulty.HARD));
+        } finally {
+            edt(controller::handleLogout);
+        }
+    }
+
 }
