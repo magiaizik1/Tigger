@@ -103,6 +103,47 @@ class FinalGameFlowSystemTest {
     }
 
     @Test
+    void generatedColorSuffixCannotHideTheWinnerBehindAnIdenticalLabel(@TempDir Path directory)
+            throws Exception {
+        try (Fixture f = new Fixture(Difficulty.EASY)) {
+            Path csv = directory.resolve("Game.csv");
+            var history = new CsvGameHistoryRepository(csv, ZoneOffset.UTC);
+            ResultViewSpy view = attachResultView(f);
+            edt(() -> {
+                f.controller.setGameHistoryRepository(history);
+                f.controller.startGame(new GameSettings(List.of(
+                        new PlayerConfig("Dana", PlayerColor.RED),
+                        new PlayerConfig("Dana", PlayerColor.BLUE),
+                        new PlayerConfig("Dana (BLUE)", PlayerColor.GREEN)), Difficulty.EASY));
+                return null;
+            });
+            Player green = f.game().getPlayers().get(2);
+
+            f.roll(1, null); // RED passes, then BLUE finishes first.
+            assertSame(f.blue(), f.game().getCurrentPlayer());
+            finishOnHomeSquare(f, f.blue());
+            assertSame(green, f.game().getCurrentPlayer());
+            f.roll(1, null);
+            assertSame(f.red(), f.game().getCurrentPlayer());
+            finishOnHomeSquare(f, f.red());
+
+            assertCompleted(f, List.of(f.blue(), f.red(), green));
+            assertTrue(view.successDisplayed.await(5, TimeUnit.SECONDS));
+            String summary = f.messages();
+            assertTrue(summary.contains("Winner: BLUE: Dana\n\nFinal ranking:\n"
+                    + "1. BLUE: Dana\n2. RED: Dana\n3. GREEN: Dana (BLUE)\n"), summary);
+            List<String> originalNames = List.of("Dana", "Dana", "Dana (BLUE)");
+            assertEquals(originalNames, history.loadAll().getFirst().getRankedPlayerNames());
+            List<String> rows = Files.readAllLines(csv);
+            assertEquals(2, rows.size());
+            List<String> fields = List.of(rows.get(1).split(",", -1));
+            assertEquals(8, fields.size());
+            assertEquals(originalNames, fields.subList(3, 6));
+            f.assertHealthy();
+        }
+    }
+
+    @Test
     void directFinishSurpriseAppliesOnlyAfterNoticeAcknowledgement() {
         try (Fixture f = new Fixture(Difficulty.MEDIUM, eventBoard(Difficulty.MEDIUM, Difficulty.EASY))) {
             f.start();

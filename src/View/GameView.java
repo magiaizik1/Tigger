@@ -891,6 +891,12 @@ private void animateDiceRoll() {
             }
             labels.add(name);
         }
+        // A literal name can match another player's name after adding the suffix.
+        if (!colors.isEmpty() && labels.stream().distinct().count() < labels.size()) {
+            for (int i = 0; i < names.size(); i++) {
+                labels.set(i, colors.get(i).name() + ": " + names.get(i));
+            }
+        }
         StringBuilder summary = new StringBuilder("Winner: ")
                 .append(labels.getFirst()).append("\n\nFinal ranking:\n");
         for (int i = 0; i < labels.size(); i++) {
