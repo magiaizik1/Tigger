@@ -99,51 +99,24 @@ not duplicate movement or advance the game incorrectly.
 users can view, add, edit and delete questions, with validation and confirmation
 before deletion. Logout invalidates the session.
 
-The administrator configuration is local to each installation:
+### Assessment login
 
-- Default: `~/.tigger/admin.properties`
-- Optional location override: `-Dtigger.dataDir=/path/to/config-directory`
-  (applies to administrator configuration, not the question database).
-- Configuration keys: `hash`, `salt` (Base64), and `iterations`.
-- The agreed authentication configuration uses PBKDF2-HMAC-SHA256, a random
-  16-byte salt, a 256-bit hash and 600,000 iterations. No plaintext administrator
-  password is embedded in the source code.
+On a fresh installation, open **Question Management** and enter:
 
-Before using **Question Management** for the first time on a computer, create
-the local administrator configuration using the supplied Java setup utility.
-No Python installation is required.
+- Username: `admin`
+- Password: `Tigger123`
 
-**From the packaged release:** open a system terminal in the directory containing
-`TIGGER.jar` (use the actual JAR filename if different), then run:
+No command-line setup, Python or external configuration is required. These are
+public demonstration credentials for the local academic assessment, not a
+production secret. Only a PBKDF2-HMAC-SHA256 hash and salt are bundled in the
+application (600,000 iterations, 256-bit hash). Each management operation checks
+the active administrator session; logout invalidates it.
 
-```sh
-java -cp TIGGER.jar Model.AdminPasswordSetup
-```
-
-**From Eclipse on Windows:** build the project first, then open Command Prompt
-or PowerShell in the project root and run:
-
-```cmd
-java -cp "bin;lib/*" Model.AdminPasswordSetup
-```
-
-Replace `bin` if the Eclipse Java Build Path uses a different output directory.
-On macOS/Linux use `"bin:lib/*"` as the classpath instead.
-
-Use a system terminal, not the Eclipse Run console, because the utility requires
-`System.console()`. Enter a non-empty password and confirm it when prompted.
-Password characters are not displayed while typing. On success the utility
-prints `Administrator configuration created successfully.`
-
-The utility refuses to overwrite an existing configuration. Restart TIGGER,
-select **Question Management** and enter the password you chose. If you use the
-optional `tigger.dataDir` override, pass the same property to both the setup
-utility and the game. If the configuration is missing or invalid, administrator
-access remains disabled while ordinary games remain available.
-
-Never commit administrator credentials or a personal `admin.properties` file.
-For assessment, arrange the administrator configuration and access instructions
-through the course-approved submission channel.
+An existing local configuration at `~/.tigger/admin.properties` retains its
+previous password. An explicit `-Dtigger.dataDir` configuration also takes
+precedence. Invalid existing or explicitly selected configurations remain
+disabled rather than silently falling back to the demonstration password.
+Never commit a personal administrator configuration.
 
 ## 4. Data storage and history
 
