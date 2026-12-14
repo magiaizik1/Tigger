@@ -157,6 +157,15 @@ class QuestionAdminSqliteFormTest {
             });
             assertEquals(30, new SqliteQuestionRepository(database).loadAll().size());
 
+            edt(() -> {
+                selectId(view, 1);
+                view.allowImpact = true;
+                button(view, "Delete").doClick();
+            });
+            await(() -> !controller.isBusy() && view.status.startsWith("Question deleted."));
+            assertEquals(29, new SqliteQuestionRepository(database).loadAll().size());
+            assertEquals(2, edt(() -> view.impactPrompts).intValue());
+
             edt(() -> button(view, "Logout").doClick());
             assertEquals(1, start.get());
             assertFalse(authentication.isAuthorized(session.get()));
@@ -168,7 +177,7 @@ class QuestionAdminSqliteFormTest {
                 controller.handleDeleteQuestion(1);
                 assertFalse(controller.isBusy());
             });
-            assertEquals(30, new SqliteQuestionRepository(database).loadAll().size());
+            assertEquals(29, new SqliteQuestionRepository(database).loadAll().size());
         } finally {
             edt(controller::handleLogout);
         }
