@@ -48,6 +48,21 @@ class HardSquareRendererTest {
             BufferedImage image = paint(square, arrow);
             assertEquals(owner(color).getRGB(), image.getRGB(30,30));
             assertEquals(paper.getRGB(), image.getRGB(9,9));
+            // A point inside the wide arrowhead, and its reflected point
+            // outside the narrow shaft. These distinguish all four rotations.
+            int dx = switch (color) {
+                case RED -> 1; case GREEN -> 0; case YELLOW -> -1; case BLUE -> 0;
+            };
+            int dy = switch (color) {
+                case RED -> 0; case GREEN -> 1; case YELLOW -> 0; case BLUE -> -1;
+            };
+            int acrossX = -dy * 9, acrossY = dx * 9;
+            assertEquals(owner(color).getRGB(),
+                    image.getRGB(30 + dx * 3 + acrossX, 30 + dy * 3 + acrossY),
+                    "Arrowhead direction at " + position);
+            assertEquals(paper.getRGB(),
+                    image.getRGB(30 - dx * 3 + acrossX, 30 - dy * 3 + acrossY),
+                    "Arrow shaft direction at " + position);
         });
         assertEquals(4, layout.getStartPositions().size());
         layout.getStartPositions().forEach((color, position) -> {
