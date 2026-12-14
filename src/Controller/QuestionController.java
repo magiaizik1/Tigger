@@ -366,7 +366,8 @@ public final class QuestionController {
                         "Roll: " + event.getOpponentRoll()
                                 + " — choose an opponent token",
                         choices,
-                        token -> "Token " + token.getId()
+                        token -> "Token "
+                                + (token.getOwner().getTokens().indexOf(token) + 1)
                                 + " (" + token.getOwner().getName() + ")",
                         token -> runInput(
                                 event,

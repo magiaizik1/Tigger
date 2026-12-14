@@ -153,7 +153,7 @@ class LandingEventsSystemTest {
             f.common(f.redToken(), 48); f.common(f.blueToken(), 60); f.surprise(10);
             f.roll(1, 2); f.select(f.redToken()); f.acknowledge();
             f.click("BLUE (BLUE)"); f.acknowledge(); f.click("Roll"); f.acknowledge();
-            f.click("Token " + f.blueToken().getId() + " (BLUE)"); f.acknowledge();
+            f.click("Token 1 (BLUE)"); f.acknowledge();
             f.assertPosition(f.blueToken(), destination); f.assertPosition(f.redToken(), 49);
             f.assertBlueTurn(); f.assertHealthy();
         }
