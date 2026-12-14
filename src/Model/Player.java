@@ -23,7 +23,7 @@ public final class Player {
     private int skippedTurnCount;
 
     public Player(String name, PlayerColor color, int firstTokenId) {
-        if (name == null || name.isBlank()) {
+        if (!PlayerConfig.hasVisibleName(name)) {
             throw new IllegalArgumentException("Player name is required");
         }
 
@@ -117,3 +117,4 @@ public final class Player {
         return true;
     }
 }
+

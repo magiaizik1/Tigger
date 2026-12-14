@@ -7,9 +7,7 @@ public class PlayerConfig {
 
     public PlayerConfig(String name, PlayerColor color) {
 
-        // trim alone accepts non-breaking spaces and other Unicode separators.
-        if (name == null || name.trim().codePoints().allMatch(
-                ch -> Character.isWhitespace(ch) || Character.isSpaceChar(ch))) {
+        if (!hasVisibleName(name)) {
             throw new IllegalArgumentException(
                 "Player name cannot be empty."
             );
@@ -23,6 +21,12 @@ public class PlayerConfig {
 
         this.name = name.trim();
         this.color = color;
+    }
+
+    // Shared by setup validation and the domain player constructor.
+    static boolean hasVisibleName(String name) {
+        return name != null && name.trim().codePoints().anyMatch(
+                ch -> !Character.isWhitespace(ch) && !Character.isSpaceChar(ch));
     }
 
     public String getName() {

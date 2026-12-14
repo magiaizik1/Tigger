@@ -67,8 +67,7 @@ public class GameSettings {
                 );
             }
 
-            if (player.getName() == null ||
-                player.getName().trim().isEmpty()) {
+            if (!PlayerConfig.hasVisibleName(player.getName())) {
                 throw new IllegalArgumentException(
                     "Player name cannot be empty."
                 );
@@ -88,3 +87,4 @@ public class GameSettings {
         }
     }
 }
+
