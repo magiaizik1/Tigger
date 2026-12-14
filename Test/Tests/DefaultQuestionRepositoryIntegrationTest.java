@@ -3,9 +3,9 @@ package Tests;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
@@ -22,6 +22,7 @@ import Model.Board;
 import Model.BoardGenerator;
 import Model.DefaultQuestionRepository;
 import Model.Difficulty;
+import Model.FileQuestionRepository;
 import Model.Question;
 import Model.QuestionAdminService;
 import Model.QuestionService;
@@ -156,7 +157,7 @@ class DefaultQuestionRepositoryIntegrationTest {
 
     public static final class RepositoryProbe {
 
-        public static void main(String[] args) {
+        public static void main(String[] args) throws IOException {
 
             DefaultQuestionRepository repository =
                     DefaultQuestionRepository.getInstance();
@@ -185,23 +186,32 @@ class DefaultQuestionRepositoryIntegrationTest {
 
             List<Question> questions = repository.loadAll();
 
+            List<Question> seedQuestions =
+                    new FileQuestionRepository().loadAll();
+
             require(
-                    questions.size() == 40,
-                    "Expected 40 initial questions.");
+                    questions.size() >= 40,
+                    "Expected at least 40 initial questions.");
 
-            Set<Integer> expectedIds = new HashSet<>();
+            require(
+                    questions.size() == seedQuestions.size(),
+                    "Database size must match the packaged question bank.");
 
-            for (int id = 1; id <= 40; id++) {
-                expectedIds.add(id);
-            }
+            Set<Integer> expectedIds = seedQuestions.stream()
+                    .map(Question::getId)
+                    .collect(Collectors.toSet());
 
             Set<Integer> actualIds = questions.stream()
                     .map(Question::getId)
                     .collect(Collectors.toSet());
 
             require(
+                    actualIds.size() == questions.size(),
+                    "Question IDs must be unique.");
+
+            require(
                     expectedIds.equals(actualIds),
-                    "Question IDs must be unique and complete.");
+                    "Database question IDs must match the TSV question bank.");
 
             for (Difficulty difficulty : Difficulty.values()) {
 
@@ -212,8 +222,16 @@ class DefaultQuestionRepositoryIntegrationTest {
             }
         }
 
+        private static Path verificationDataPath() {
+
+            return Path.of(
+                    System.getProperty("user.home"),
+                    "repository-verification.txt");
+        }
+
         private static void modifyQuestions(
-                DefaultQuestionRepository repository) {
+                DefaultQuestionRepository repository)
+                throws IOException {
 
             Path configuration = Path.of(
                     System.getProperty("user.home"),
@@ -237,26 +255,60 @@ class DefaultQuestionRepositoryIntegrationTest {
 
             try {
 
+                List<Question> initialQuestions =
+                        service.getQuestions(session);
+
+                int initialCount = initialQuestions.size();
+
+                require(
+                        initialCount >= 40,
+                        "Expected at least 40 initial questions.");
+
+                int deletedId = initialQuestions.get(0).getId();
+                int updatedId = initialQuestions.get(1).getId();
+                int addedId = service.nextQuestionId(session);
+
+                require(
+                        initialQuestions.stream().noneMatch(
+                                question -> question.getId() == addedId),
+                        "The generated question ID must be available.");
+
+                Files.write(
+                        verificationDataPath(),
+                        List.of(
+                                Integer.toString(initialCount),
+                                Integer.toString(deletedId),
+                                Integer.toString(updatedId),
+                                Integer.toString(addedId)));
+
                 service.addQuestion(
                         session,
                         new Question(
-                                41,
+                                addedId,
                                 "New integration question",
                                 List.of("A", "B", "C", "D"),
                                 1,
                                 Difficulty.EASY));
 
+                require(
+                        repository.loadAll().size() == initialCount + 1,
+                        "Adding a question must increase the count by one.");
+
                 service.updateQuestion(
                         session,
                         new Question(
-                                2,
+                                updatedId,
                                 "Updated integration question",
                                 List.of("First", "Second",
                                         "Third", "Fourth"),
                                 2,
                                 Difficulty.HARD));
 
-                service.deleteQuestion(session, 1);
+                require(
+                        repository.loadAll().size() == initialCount + 1,
+                        "Updating a question must preserve the count.");
+
+                service.deleteQuestion(session, deletedId);
 
                 verifyPersistedChanges(repository);
 
@@ -267,21 +319,30 @@ class DefaultQuestionRepositoryIntegrationTest {
         }
 
         private static void verifyPersistedChanges(
-                DefaultQuestionRepository repository) {
+                DefaultQuestionRepository repository)
+                throws IOException {
+
+            List<String> verificationData =
+                    Files.readAllLines(verificationDataPath());
+
+            int initialCount = Integer.parseInt(verificationData.get(0));
+            int deletedId = Integer.parseInt(verificationData.get(1));
+            int updatedId = Integer.parseInt(verificationData.get(2));
+            int addedId = Integer.parseInt(verificationData.get(3));
 
             List<Question> questions = repository.loadAll();
 
             require(
-                    questions.size() == 40,
-                    "Unexpected number of persisted questions.");
+                    questions.size() == initialCount,
+                    "Question count must match the original count after CRUD operations.");
 
             require(
                     questions.stream().noneMatch(
-                            question -> question.getId() == 1),
+                            question -> question.getId() == deletedId),
                     "Deleted question was restored.");
 
             Question updated = questions.stream()
-                    .filter(question -> question.getId() == 2)
+                    .filter(question -> question.getId() == updatedId)
                     .findFirst()
                     .orElseThrow();
 
@@ -305,7 +366,7 @@ class DefaultQuestionRepositoryIntegrationTest {
                     "Updated answer options were not persisted.");
 
             Question added = questions.stream()
-                    .filter(question -> question.getId() == 41)
+                    .filter(question -> question.getId() == addedId)
                     .findFirst()
                     .orElseThrow();
 
