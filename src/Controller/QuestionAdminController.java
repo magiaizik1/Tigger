@@ -155,8 +155,9 @@ public final class QuestionAdminController {
         Question original;
         try { original = displayedQuestion(question.getId()); }
         catch (IllegalArgumentException ex) { adminView.showError(ex.getMessage()); return; }
-        if (!confirmImpact(original, question)) return;
-        runOperation(s -> service.updateQuestion(s, original, question), "Question updated.");
+        QuestionBankImpact.Preview preview = confirmImpact(original, question);
+        if (preview == null) return;
+        runOperation(s -> service.updateQuestion(s, original, question, preview), "Question updated.");
     }
     public void handleDeleteQuestion(int questionId) {
         if (!SwingUtilities.isEventDispatchThread()) {
@@ -167,8 +168,9 @@ public final class QuestionAdminController {
         Question original;
         try { original = displayedQuestion(questionId); }
         catch (IllegalArgumentException ex) { adminView.showError(ex.getMessage()); return; }
-        if (!confirmImpact(original, null)) return;
-        runOperation(s -> service.deleteQuestion(s, original), "Question deleted.");
+        QuestionBankImpact.Preview preview = confirmImpact(original, null);
+        if (preview == null) return;
+        runOperation(s -> service.deleteQuestion(s, original, preview), "Question deleted.");
     }
     private boolean canPreviewChange() {
         if (busy) return false;
@@ -183,13 +185,13 @@ public final class QuestionAdminController {
         return true;
     }
 
-    private boolean confirmImpact(Question original, Question replacement) {
+    private QuestionBankImpact.Preview confirmImpact(Question original, Question replacement) {
         var proposed = new java.util.ArrayList<>(displayedQuestions);
         proposed.removeIf(q -> q.getId() == original.getId());
         if (replacement != null) proposed.add(replacement);
         QuestionBankImpact before = QuestionBankImpact.from(displayedQuestions);
         QuestionBankImpact after = QuestionBankImpact.from(proposed);
-        return !after.worsens(before) || adminView.confirmBankImpact(after.description());
+        return !after.worsens(before) || adminView.confirmBankImpact(after.description()) ? new QuestionBankImpact.Preview(before, after) : null;
     }
 
     private Question displayedQuestion(int id) {
@@ -248,7 +250,7 @@ public final class QuestionAdminController {
                             invalidateQuestionBank();
                             adminView.showError(success + " Refresh failed. Reopen management to reload.");
                         } else {
-                            if (mutation == null) invalidateQuestionBank();
+                            if (mutation == null || result.error().contains("Reopen management to reload")) invalidateQuestionBank();
                             adminView.showError(result.error());
                         }
                         return;

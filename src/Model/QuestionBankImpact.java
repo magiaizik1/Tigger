@@ -7,6 +7,21 @@ import java.util.Set;
 /** Describes the consequences of an administrative question-bank change. */
 public record QuestionBankImpact(int questionCount, Set<Difficulty> missingLevels) {
 
+    public static final int MINIMUM_QUESTION_COUNT = 30;
+
+    public record Preview(QuestionBankImpact before, QuestionBankImpact after) {
+        public Preview {
+            java.util.Objects.requireNonNull(before);
+            java.util.Objects.requireNonNull(after);
+        }
+    }
+
+    static void requirePreview(QuestionBankImpact expected, QuestionBankImpact actual) {
+        if (!java.util.Objects.requireNonNull(expected).equals(actual)) {
+            throw new IllegalArgumentException("Question bank changed. Reopen management to reload and confirm again.");
+        }
+    }
+
     public QuestionBankImpact {
         missingLevels = Set.copyOf(missingLevels);
     }
@@ -18,12 +33,12 @@ public record QuestionBankImpact(int questionCount, Set<Difficulty> missingLevel
     }
 
     public boolean supportsQuestionGames() {
-        return questionCount >= 30 && missingLevels.isEmpty();
+        return questionCount >= MINIMUM_QUESTION_COUNT && missingLevels.isEmpty();
     }
 
     /** Warn only when a change introduces or worsens a requirement deficit. */
     public boolean worsens(QuestionBankImpact previous) {
-        return Math.max(0, 30 - questionCount) > Math.max(0, 30 - previous.questionCount)
+        return Math.max(0, MINIMUM_QUESTION_COUNT - questionCount) > Math.max(0, MINIMUM_QUESTION_COUNT - previous.questionCount)
                 || !previous.missingLevels.containsAll(missingLevels);
     }
 
@@ -31,7 +46,7 @@ public record QuestionBankImpact(int questionCount, Set<Difficulty> missingLevel
         String missing = java.util.Arrays.stream(Difficulty.values())
                 .filter(missingLevels::contains).map(Enum::name)
                 .collect(java.util.stream.Collectors.joining(", "));
-        return "Questions: " + questionCount + " / 30 minimum. Missing levels: "
+        return "Questions: " + questionCount + " / " + MINIMUM_QUESTION_COUNT + " minimum. Missing levels: "
                 + (missing.isEmpty() ? "none" : missing) + "."
                 + (supportsQuestionGames() ? "" : " MEDIUM and HARD cannot start. EASY remains available.");
     }

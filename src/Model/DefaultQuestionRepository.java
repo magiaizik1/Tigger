@@ -125,6 +125,18 @@ public final class DefaultQuestionRepository
     }
 
     @Override
+    public void replaceQuestion(Question expected, Question replacement, QuestionBankImpact.Preview preview) {
+        ensureInitialized();
+        repository.replaceQuestion(expected, replacement, preview);
+    }
+
+    @Override
+    public void removeQuestion(Question expected, QuestionBankImpact.Preview preview) {
+        ensureInitialized();
+        repository.removeQuestion(expected, preview);
+    }
+
+    @Override
     public void saveAll(List<Question> questions) {
 
         ensureInitialized();

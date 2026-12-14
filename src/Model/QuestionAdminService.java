@@ -24,12 +24,16 @@ public final class QuestionAdminService {
         repository.insertQuestion(question);
     }
 
+    /** Compatibility API for immediate, non-UI operations; cannot validate an earlier display. */
+    @Deprecated
     public synchronized void updateQuestion(AdminSession session, Question question) {
         requireAuthorized(session);
         validate(question);
         updateQuestion(session, currentQuestion(question.getId()), question);
     }
 
+    /** Compatibility API for immediate, non-UI operations; cannot validate an earlier display. */
+    @Deprecated
     public synchronized void deleteQuestion(AdminSession session, int questionId) {
         requireAuthorized(session);
         if (questionId <= 0) throw new IllegalArgumentException("Invalid question ID.");
@@ -51,6 +55,22 @@ public final class QuestionAdminService {
         repository.removeQuestion(expected);
     }
 
+    /** UI mutations must carry the exact resulting readiness preview. */
+    public synchronized void updateQuestion(AdminSession session, Question expected, Question replacement,
+                                            QuestionBankImpact.Preview preview) {
+        requireAuthorized(session);
+        validate(expected);
+        validate(replacement);
+        repository.replaceQuestion(expected, replacement, Objects.requireNonNull(preview));
+    }
+
+    public synchronized void deleteQuestion(AdminSession session, Question expected, QuestionBankImpact.Preview preview) {
+        requireAuthorized(session);
+        validate(expected);
+        repository.removeQuestion(expected, Objects.requireNonNull(preview));
+    }
+
+    /** Informational only; this does not reserve an ID. Use addDraft to insert. */
     public synchronized int nextQuestionId(AdminSession session) {
         requireAuthorized(session);
         return QuestionRepository.freeQuestionId(repository.loadAll());

@@ -81,6 +81,28 @@ public interface QuestionRepository {
         }
     }
 
+    /** Commit only when the resulting readiness equals the preview shown to the user. */
+    default void replaceQuestion(Question expected, Question replacement, QuestionBankImpact.Preview preview) {
+        synchronized (this) {
+            if (expected.getId() != replacement.getId()) throw new IllegalArgumentException("Question ID cannot change.");
+            List<Question> current = new java.util.ArrayList<>(loadAll());
+            QuestionBankImpact.requirePreview(preview.before(), QuestionBankImpact.from(current));
+            current.set(matchingIndex(current, expected), replacement);
+            QuestionBankImpact.requirePreview(preview.after(), QuestionBankImpact.from(current));
+            saveAll(List.copyOf(current));
+        }
+    }
+
+    default void removeQuestion(Question expected, QuestionBankImpact.Preview preview) {
+        synchronized (this) {
+            List<Question> current = new java.util.ArrayList<>(loadAll());
+            QuestionBankImpact.requirePreview(preview.before(), QuestionBankImpact.from(current));
+            current.remove(matchingIndex(current, expected));
+            QuestionBankImpact.requirePreview(preview.after(), QuestionBankImpact.from(current));
+            saveAll(List.copyOf(current));
+        }
+    }
+
     private static int matchingIndex(List<Question> current, Question expected) {
         for (int index = 0; index < current.size(); index++) {
             Question question = current.get(index);
