@@ -225,6 +225,28 @@ public class Board {
         validateHomePaths();
         validateStartPositions();
         validateSquaresAndCounts();
+        validateArrowsPerPath();
+    }
+
+    /**
+     * Requires one arrow for each player color on every common path.
+     * The layout-specific coordinates remain the generator's responsibility.
+     */
+    private void validateArrowsPerPath() {
+        for (BoardPath path : commonPaths) {
+            Set<PlayerColor> colors = EnumSet.noneOf(PlayerColor.class);
+            for (Square square : path.getSquares()) {
+                if (square.getType() == SquareType.ARROW
+                        && !colors.add(square.getOwnerColor())) {
+                    throw new IllegalArgumentException(
+                            "Duplicate ARROW color on " + path.getId());
+                }
+            }
+            if (colors.size() != PlayerColor.values().length) {
+                throw new IllegalArgumentException(
+                        "Missing ARROW color on " + path.getId());
+            }
+        }
     }
 
     /**

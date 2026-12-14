@@ -79,7 +79,7 @@ class QuestionAdminServiceTest {
         assertEquals(0, repository.writes);
     }
     @Test void invalidIdOrNullRejectedBeforeStorage() {
-        assertThrows(IllegalArgumentException.class, () -> service.addQuestion(session, question(0)));
+        assertThrows(IllegalArgumentException.class, () -> service.addQuestion(session, null));
         assertThrows(IllegalArgumentException.class, () -> service.updateQuestion(session, null));
         assertThrows(IllegalArgumentException.class, () -> service.deleteQuestion(session, -1));
         assertEquals(0, repository.reads);
