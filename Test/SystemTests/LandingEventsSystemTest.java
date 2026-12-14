@@ -47,6 +47,14 @@ class LandingEventsSystemTest {
                 assertTrue(components(f.eventHost, javax.swing.JLabel.class).stream()
                     .anyMatch(label -> ("B".equals(answer) ? "Correct answer" : "Incorrect answer")
                         .equals(label.getText())));
+                JButton correct = button(f.eventHost, "B");
+                assertEquals("Correct option", correct.getAccessibleContext().getAccessibleDescription());
+                JButton other = button(f.eventHost, "A");
+                assertNotEquals(correct.getBackground(), other.getBackground());
+                if ("A".equals(answer)) {
+                    assertEquals("Your selection, incorrect",
+                        other.getAccessibleContext().getAccessibleDescription());
+                }
                 assertTrue(components(f.eventHost, JButton.class).stream()
                     .filter(b -> java.util.List.of("A", "B", "C", "D").contains(b.getText()))
                     .noneMatch(JButton::isEnabled));

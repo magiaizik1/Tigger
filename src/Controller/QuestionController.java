@@ -413,14 +413,14 @@ public final class QuestionController {
 
         var token = event.getSourceToken();
         int tokenNumber = token.getOwner().getTokens().indexOf(token) + 1;
-        // A fixed prefix keeps a player-supplied <html> tag literal in JLabel.
         holder[0].setQuestionContext("Player " + event.getActingPlayer().getName()
                 + " answers — effect applies to " + token.getOwner().getName()
                 + ", Token " + tokenNumber);
 
         holder[0].showQuestion(
                 event.getQuestion().getText(),
-                event.getQuestion().getOptions());
+                event.getQuestion().getOptions(),
+                event.getQuestion().getCorrectOptionIndex());
 
         install(holder[0]);
     }
