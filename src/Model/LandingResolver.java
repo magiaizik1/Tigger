@@ -363,8 +363,8 @@ public final class LandingResolver {
      * Opens selection after a registered special roll returns
      * WAIT_FOR_SELECTION.
      *
-     * TurnManager already completes special rolls with no legal move.
-     * Do not open a pending event for that case.
+     * GameController completes a special roll with no legal move through
+     * TurnManager without opening a pending event.
      */
     public LandingResolution beginSpecialTurnSelection(
             Game game) {
