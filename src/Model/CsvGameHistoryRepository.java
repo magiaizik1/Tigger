@@ -176,7 +176,10 @@ public final class CsvGameHistoryRepository implements GameHistoryRepository {
         boolean omittedPlace = false;
         for (int index = 3; index <= 6; index++) {
             Field field = fields.get(index);
-            if (index >= 5 && !field.quoted() && MISSING_PLACE.equals(field.value())) {
+            if (!field.quoted() && MISSING_PLACE.equals(field.value())) {
+                if (index < 5) {
+                    throw new IllegalArgumentException("The first two ranking positions are required");
+                }
                 omittedPlace = true;
             } else if (omittedPlace || field.value().isBlank()) {
                 throw new IllegalArgumentException("Invalid ranking in history record");
