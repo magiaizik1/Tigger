@@ -252,6 +252,80 @@ public final class SqliteQuestionRepository
         }
     }
 
+    private static final String EXPECTED_QUESTION = """
+            id = ? AND difficulty = ? AND text = ?
+            AND option0 = ? AND option1 = ? AND option2 = ? AND option3 = ?
+            AND correct_index = ?
+            """;
+
+    @Override
+    public synchronized void insertQuestion(Question question) {
+        validateQuestions(List.of(question));
+        executeQuestionChange(INSERT_QUESTION + " ON CONFLICT(id) DO NOTHING",
+                statement -> bindQuestion(statement, 1, question, true),
+                "Question ID already exists.");
+    }
+
+    @Override
+    public synchronized void replaceQuestion(Question expected, Question replacement) {
+        validateQuestions(List.of(expected));
+        validateQuestions(List.of(replacement));
+        if (expected.getId() != replacement.getId()) {
+            throw new IllegalArgumentException("Question ID cannot change.");
+        }
+        executeQuestionChange("""
+                UPDATE questions SET difficulty = ?, text = ?,
+                    option0 = ?, option1 = ?, option2 = ?, option3 = ?, correct_index = ?
+                WHERE
+                """ + EXPECTED_QUESTION, statement -> {
+                    bindQuestion(statement, 1, replacement, false);
+                    bindQuestion(statement, 8, expected, true);
+                }, "Question changed or was deleted. Reopen management to reload.");
+    }
+
+    @Override
+    public synchronized void removeQuestion(Question expected) {
+        validateQuestions(List.of(expected));
+        executeQuestionChange("DELETE FROM questions WHERE " + EXPECTED_QUESTION,
+                statement -> bindQuestion(statement, 1, expected, true),
+                "Question changed or was deleted. Reopen management to reload.");
+    }
+
+    @FunctionalInterface
+    private interface StatementBinding {
+        void bind(PreparedStatement statement) throws SQLException;
+    }
+
+    private void executeQuestionChange(String sql, StatementBinding binding, String conflictMessage) {
+        ensureDatabaseExists();
+        try (Connection connection = openConnection()) {
+            connection.setAutoCommit(false);
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                binding.bind(statement);
+                if (statement.executeUpdate() != 1) {
+                    throw new IllegalArgumentException(conflictMessage);
+                }
+                connection.commit();
+            } catch (SQLException | RuntimeException failure) {
+                rollback(connection, failure);
+                throw failure;
+            }
+        } catch (SQLException failure) {
+            throw new StorageException("Cannot change the question database.", failure);
+        }
+    }
+
+    private void bindQuestion(PreparedStatement statement, int index,
+                              Question question, boolean includeId) throws SQLException {
+        if (includeId) statement.setInt(index++, question.getId());
+        statement.setString(index++, question.getDifficulty().name());
+        statement.setString(index++, question.getText());
+        for (String option : question.getOptions()) {
+            statement.setString(index++, option);
+        }
+        statement.setInt(index, question.getCorrectOptionIndex());
+    }
+
     /**
      * Opens a connection to the configured SQLite database.
      */

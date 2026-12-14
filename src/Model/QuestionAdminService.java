@@ -1,6 +1,5 @@
 package Model;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
@@ -22,31 +21,34 @@ public final class QuestionAdminService {
     public synchronized void addQuestion(AdminSession session, Question question) {
         requireAuthorized(session);
         validate(question);
-        List<Question> questions = new ArrayList<>(repository.loadAll());
-        if (indexOfId(questions, question.getId()) >= 0)
-            throw new IllegalArgumentException("Question ID already exists.");
-        questions.add(question);
-        repository.saveAll(List.copyOf(questions));
+        repository.insertQuestion(question);
     }
 
     public synchronized void updateQuestion(AdminSession session, Question question) {
         requireAuthorized(session);
         validate(question);
-        List<Question> questions = new ArrayList<>(repository.loadAll());
-        int index = indexOfId(questions, question.getId());
-        if (index < 0) throw new IllegalArgumentException("Question ID does not exist.");
-        questions.set(index, question);
-        repository.saveAll(List.copyOf(questions));
+        updateQuestion(session, currentQuestion(question.getId()), question);
     }
 
     public synchronized void deleteQuestion(AdminSession session, int questionId) {
         requireAuthorized(session);
         if (questionId <= 0) throw new IllegalArgumentException("Invalid question ID.");
-        List<Question> questions = new ArrayList<>(repository.loadAll());
-        int index = indexOfId(questions, questionId);
-        if (index < 0) throw new IllegalArgumentException("Question ID does not exist.");
-        questions.remove(index);
-        repository.saveAll(List.copyOf(questions));
+        deleteQuestion(session, currentQuestion(questionId));
+    }
+
+    /** Update using the immutable question originally displayed to the administrator. */
+    public synchronized void updateQuestion(AdminSession session, Question expected, Question replacement) {
+        requireAuthorized(session);
+        validate(expected);
+        validate(replacement);
+        repository.replaceQuestion(expected, replacement);
+    }
+
+    /** Delete using the immutable question originally displayed to the administrator. */
+    public synchronized void deleteQuestion(AdminSession session, Question expected) {
+        requireAuthorized(session);
+        validate(expected);
+        repository.removeQuestion(expected);
     }
 
     public synchronized int nextQuestionId(AdminSession session) {
@@ -66,9 +68,8 @@ public final class QuestionAdminService {
             throw new IllegalArgumentException("A question with a positive ID is required.");
     }
 
-    private int indexOfId(List<Question> questions, int id) {
-        for (int i = 0; i < questions.size(); i++)
-            if (questions.get(i).getId() == id) return i;
-        return -1;
+    private Question currentQuestion(int id) {
+        return repository.loadAll().stream().filter(q -> q.getId() == id)
+                .findFirst().orElseThrow(() -> new IllegalArgumentException("Question ID does not exist."));
     }
 }

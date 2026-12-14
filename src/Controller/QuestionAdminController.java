@@ -23,6 +23,7 @@ public final class QuestionAdminController {
     private boolean busy;
     private boolean loggingIn;
     private boolean questionBankLoaded;
+    private List<Question> displayedQuestions = List.of();
     private volatile long requestVersion;
     private final Object loginLock = new Object();
     private Runnable showAdmin = () -> {};
@@ -127,6 +128,7 @@ public final class QuestionAdminController {
         if (session != null) auth.logout(session);
         session = null;
         questionBankLoaded = false;
+        displayedQuestions = List.of();
         busy = loggingIn = false;
         loginView.setBusy(false);
         loginView.clearPassword();
@@ -144,10 +146,15 @@ public final class QuestionAdminController {
         runOperation(s -> service.addQuestion(s, question), "Question added.");
     }
     public void handleUpdateQuestion(Question question) {
-        runOperation(s -> service.updateQuestion(s, question), "Question updated.");
+        runOperation(s -> service.updateQuestion(s, displayedQuestion(question.getId()), question), "Question updated.");
     }
     public void handleDeleteQuestion(int questionId) {
-        runOperation(s -> service.deleteQuestion(s, questionId), "Question deleted.");
+        runOperation(s -> service.deleteQuestion(s, displayedQuestion(questionId)), "Question deleted.");
+    }
+    private Question displayedQuestion(int id) {
+        return displayedQuestions.stream().filter(q -> q.getId() == id)
+                .findFirst().orElseThrow(() -> new IllegalArgumentException(
+                        "Question no longer displayed. Reopen management to reload."));
     }
     public void refreshQuestions() { runOperation(null, null); }
     public void handleAddDraft(String text, List<String> options, int correctIndex, Difficulty difficulty) {
@@ -211,7 +218,8 @@ public final class QuestionAdminController {
                         }
                         return;
                     }
-                    adminView.setQuestions(result.questions());
+                    displayedQuestions = List.copyOf(result.questions());
+                    adminView.setQuestions(displayedQuestions);
                     questionBankLoaded = true;
                     String warning = bankWarning(result.questions());
                     if (success != null || !warning.isEmpty())
@@ -230,6 +238,7 @@ public final class QuestionAdminController {
 
     private void invalidateQuestionBank() {
         questionBankLoaded = false;
+        displayedQuestions = List.of();
         adminView.clearQuestions();
     }
 

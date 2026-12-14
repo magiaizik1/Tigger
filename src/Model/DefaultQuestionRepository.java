@@ -101,6 +101,24 @@ public final class DefaultQuestionRepository
     }
 
     @Override
+    public void insertQuestion(Question question) {
+        ensureInitialized();
+        repository.insertQuestion(question);
+    }
+
+    @Override
+    public void replaceQuestion(Question expected, Question replacement) {
+        ensureInitialized();
+        repository.replaceQuestion(expected, replacement);
+    }
+
+    @Override
+    public void removeQuestion(Question expected) {
+        ensureInitialized();
+        repository.removeQuestion(expected);
+    }
+
+    @Override
     public void saveAll(List<Question> questions) {
 
         ensureInitialized();
