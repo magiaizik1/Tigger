@@ -72,11 +72,17 @@ The start screen provides **New Game**, **Game History** and **Question Manageme
 - The third consecutive normal six is cancelled without moving a token.
 - Movement respects legal routes, colored arrows, protected squares, captures,
   Double Blocks and exact arrival at the finish.
+- Backward movement stops at the first home square once a token enters its home path;
+  common-path backward movement still stops at the player's start square.
 - A special UltraBoost turn uses the UltraBoost die and does not count towards
   the normal consecutive-six sequence.
 - Question squares present four possible answers. Correct and incorrect answers
   apply forward and backward movement effects according to question difficulty
   (one, two or three steps), subject to the movement rules.
+
+The proposed HARD finish presentation uses four owner-colored triangles in a
+3×3 area. This is a visual change only: all six logical home positions and exact
+finish rules remain unchanged. Final team approval and graphical acceptance are pending.
 
 ### Surprise events
 
@@ -99,24 +105,51 @@ not duplicate movement or advance the game incorrectly.
 users can view, add, edit and delete questions, with validation and confirmation
 before deletion. Logout invalidates the session.
 
-### Assessment login
+The administrator configuration is local to each installation:
 
-On a fresh installation, open **Question Management** and enter:
+- Default: `~/.tigger/admin.properties`
+- Optional location override: `-Dtigger.dataDir=/path/to/config-directory`
+  (applies to administrator configuration, not the question database).
+- Configuration keys: `hash`, `salt` (Base64), and `iterations`.
+- The agreed authentication configuration uses PBKDF2-HMAC-SHA256, a random
+  16-byte salt, a 256-bit hash and 600,000 iterations. No plaintext administrator
+  password is embedded in the source code.
 
-- Username: `admin`
-- Password: `Tigger123`
+Before using **Question Management** for the first time on a computer, create
+the local administrator configuration using the supplied Java setup utility.
+No Python installation is required.
 
-No command-line setup, Python or external configuration is required. These are
-public demonstration credentials for the local academic assessment, not a
-production secret. Only a PBKDF2-HMAC-SHA256 hash and salt are bundled in the
-application (600,000 iterations, 256-bit hash). Each management operation checks
-the active administrator session; logout invalidates it.
+**From the packaged release:** open a system terminal in the directory containing
+`TIGGER.jar` (use the actual JAR filename if different), then run:
 
-An existing local configuration at `~/.tigger/admin.properties` retains its
-previous password. An explicit `-Dtigger.dataDir` configuration also takes
-precedence. Invalid existing or explicitly selected configurations remain
-disabled rather than silently falling back to the demonstration password.
-Never commit a personal administrator configuration.
+```sh
+java -cp TIGGER.jar Model.AdminPasswordSetup
+```
+
+**From Eclipse on Windows:** build the project first, then open Command Prompt
+or PowerShell in the project root and run:
+
+```cmd
+java -cp "bin;lib/*" Model.AdminPasswordSetup
+```
+
+Replace `bin` if the Eclipse Java Build Path uses a different output directory.
+On macOS/Linux use `"bin:lib/*"` as the classpath instead.
+
+Use a system terminal, not the Eclipse Run console, because the utility requires
+`System.console()`. Enter a non-empty password and confirm it when prompted.
+Password characters are not displayed while typing. On success the utility
+prints `Administrator configuration created successfully.`
+
+The utility refuses to overwrite an existing configuration. Restart TIGGER,
+select **Question Management** and enter the password you chose. If you use the
+optional `tigger.dataDir` override, pass the same property to both the setup
+utility and the game. If the configuration is missing or invalid, administrator
+access remains disabled while ordinary games remain available.
+
+Never commit administrator credentials or a personal `admin.properties` file.
+For assessment, arrange the administrator configuration and access instructions
+through the course-approved submission channel.
 
 ## 4. Data storage and history
 
@@ -130,6 +163,14 @@ Never commit a personal administrator configuration.
 
 The administrator and game share the same question repository. Changes are
 persisted to SQLite; each started game uses its own validated question snapshot.
+MEDIUM and HARD require at least 30 valid questions and every required difficulty level.
+EASY does not require the question bank. The runtime minimum is distinct from the
+submission requirement of at least 40 original questions.
+The proposed administrator policy warns before a change introduces or worsens a
+readiness deficit and requires explicit confirmation. If bank readiness changes
+before a mutation commits, the mutation is rejected and must be reviewed again.
+Repair operations remain available. Team approval of the warning policy is pending.
+Simultaneous first-run initialization by separate application processes is not verified.
 A missing or invalid question bank prevents starting a game that requires
 unavailable questions. Existing database contents are not overwritten by the
 bundled seed on subsequent launches.
@@ -166,7 +207,8 @@ Tigger/
 ├── Test/
 │   ├── Controller/          Controller-level integration and test access
 │   ├── Tests/               Unit, functional and component tests
-│   └── SystemTests/         End-to-end game-flow and regression scenarios
+│   ├── SystemTests/         End-to-end game-flow and regression scenarios
+│   └── View/                Renderer regression tests
 ├── lib/                     SQLite JDBC and SLF4J dependencies
 ├── .classpath
 ├── .project
@@ -194,8 +236,8 @@ and result persistence, and `Main` for connecting the application components.
 ## 6. Automated testing
 
 In Eclipse, right-click the entire `Test` source folder and select
-**Run As > JUnit Test**. If that option is unavailable, run all three packages:
-`Tests`, `SystemTests` and `Controller`.
+**Run As > JUnit Test**. If that option is unavailable, run all four packages:
+`Tests`, `SystemTests`, `Controller` and `View`.
 
 Coverage includes board generation, dice and turns, movement and captures,
 question and surprise effects, authentication and CRUD, SQLite persistence,
