@@ -149,6 +149,9 @@ public class GameView extends JPanel implements GameStateListener {
 
     private final JTextArea messageArea;
     private final JButton rollButton;
+    private final JPanel tokenBar = transparentPanel(new GridLayout(1, Player.TOKEN_COUNT, 4, 0));
+    private final JButton[] tokenButtons = new JButton[Player.TOKEN_COUNT];
+    private IntConsumer tokenAction;
     private static final int SIDEBAR_WIDTH = 500;
 
     private final JPanel controls;
@@ -181,6 +184,7 @@ public class GameView extends JPanel implements GameStateListener {
 
         currentPlayerLabel = createLabel(
                 "Waiting for players", 22, Font.BOLD, TEXT);
+        currentPlayerLabel.putClientProperty("html.disable", Boolean.TRUE);
 
         playerColorLabel = createLabel(
                 "Color: -", 13, Font.BOLD, MUTED);
@@ -289,14 +293,34 @@ public class GameView extends JPanel implements GameStateListener {
         statusCard.add(messages, BorderLayout.CENTER);
         statusCard.add(buttonPanel, BorderLayout.EAST);
 
-        JLabel simulationLabel = createLabel(
-                "Gold outline: selected token / double block.",
-                11, Font.PLAIN, MUTED);
+        tokenBar.setVisible(false);
+        for (int i = 0; i < tokenButtons.length; i++) {
+            int index = i;
+            JButton choice = new JButton(String.valueOf(i + 1));
+            choice.setBackground(CARD);
+            choice.setForeground(GOLD);
+            choice.setToolTipText("Select token " + (i + 1));
+            choice.getAccessibleContext().setAccessibleName(choice.getToolTipText());
+            choice.setEnabled(false);
+            choice.addActionListener(e -> {
+                if (choice.isEnabled() && boardView.isEnabled() && tokenAction != null
+                        && displayedPlayer != null) {
+                    Token token = displayedPlayer.getTokens().get(index);
+                    if (!token.isFinished()) tokenAction.accept(token.getId());
+                }
+            });
+            tokenButtons[i] = choice;
+            tokenBar.add(choice);
+        }
 
         JPanel actions = transparentPanel(new BorderLayout(0, 6));
         actions.add(diceCard, BorderLayout.NORTH);
         actions.add(statusCard, BorderLayout.CENTER);
-        boardCard.add(simulationLabel, BorderLayout.SOUTH);
+        JPanel boardFooter = transparentPanel(new BorderLayout());
+        boardFooter.add(createLabel("Gold outline: double block.", 11, Font.PLAIN, MUTED),
+                BorderLayout.NORTH);
+        boardFooter.add(tokenBar, BorderLayout.CENTER);
+        boardCard.add(boardFooter, BorderLayout.SOUTH);
 
         controls = transparentPanel(new BorderLayout(0, 4));
         controls.add(actions, BorderLayout.NORTH);
@@ -354,10 +378,15 @@ public class GameView extends JPanel implements GameStateListener {
             layout.removeLayoutComponent(controls);
             layout.addLayoutComponent(controls,
                     useSidebar ? BorderLayout.EAST : BorderLayout.SOUTH);
-            controls.setPreferredSize(useSidebar ? new Dimension(SIDEBAR_WIDTH, 0) : null);
-
+            if (!useSidebar) controls.setPreferredSize(null);
         }
-        int controlsWidth = useSidebar ? SIDEBAR_WIDTH
+        // Give compact HARD boards more space, retaining the full event panel for questions.
+        int sidebar = displayedDifficulty == Difficulty.HARD && eventHost.getComponentCount() == 0
+                ? Math.clamp(getWidth() - 420, 380, SIDEBAR_WIDTH) : SIDEBAR_WIDTH;
+        if (useSidebar && controls.getPreferredSize().width != sidebar) {
+            controls.setPreferredSize(new Dimension(sidebar, 0));
+        }
+        int controlsWidth = useSidebar ? sidebar
                 : getWidth() - getInsets().left - getInsets().right;
         eventHost.setSize(Math.max(0, controlsWidth), eventHost.getHeight());
         super.doLayout();
@@ -431,6 +460,7 @@ public class GameView extends JPanel implements GameStateListener {
         boardView.setBoard(board);
         displayedDifficulty = board == null
                 ? null : board.getDifficulty();
+        updateTokenButtons();
 
         difficultyLabel.setText(
                 "Difficulty: " + (displayedDifficulty == null
@@ -473,6 +503,7 @@ public class GameView extends JPanel implements GameStateListener {
         displayedPlayer = player;
         updatePlayerLabels(player);
         boardView.setCurrentPlayer(player);
+        updateTokenButtons();
     }
 
     private void updatePlayerLabels(Player player) {
@@ -484,7 +515,7 @@ public class GameView extends JPanel implements GameStateListener {
                 : player.getName() + "'s turn");
         currentPlayerLabel.setForeground(accent);
         currentPlayerLabel.setToolTipText(
-                player == null ? null : player.getName());
+                player == null ? null : "Player: " + player.getName());
 
         playerColorLabel.setText(player == null
                 ? "Color: -"
@@ -604,6 +635,8 @@ public class GameView extends JPanel implements GameStateListener {
             return;
         }
 
+        tokenAction = handler;
+        updateTokenButtons();
         if (handler == null) {
             boardView.setTokenSelectionHandler(null);
             boardView.setSelectedToken(null);
@@ -670,6 +703,16 @@ public class GameView extends JPanel implements GameStateListener {
         applyControlAvailability();
     }
 
+    // Use the same controller gate and owner-relative numbering as the board.
+    private void updateTokenButtons() {
+        tokenBar.setVisible(displayedDifficulty == Difficulty.HARD);
+        boolean available = tokenBar.isVisible() && boardView.isEnabled() && selectionAllowed
+                && tokenAction != null && displayedPlayer != null;
+        for (int i = 0; i < tokenButtons.length; i++) {
+            tokenButtons[i].setEnabled(available && !displayedPlayer.getTokens().get(i).isFinished());
+        }
+    }
+
     /**
      * Temporary animation locks do not overwrite controller availability.
      */
@@ -681,6 +724,7 @@ public class GameView extends JPanel implements GameStateListener {
 
         rollButton.setEnabled(canRoll);
         boardView.setEnabled(!finished && selectionAllowed && !diceAnimating);
+        updateTokenButtons();
 
         rollButton.setText(diceAnimating ? "ROLLING..." : "ROLL DICE");
         rollButton.setBackground(canRoll ? GOLD : new Color(65, 74, 94));
