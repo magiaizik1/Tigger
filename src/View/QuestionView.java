@@ -5,7 +5,14 @@ import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.Insets;
 import java.awt.Font;
-import java.awt.GridLayout;
+import java.awt.Component;
+import java.awt.Container;
+import java.awt.Graphics;
+import java.awt.LayoutManager;
+import java.awt.Point;
+import java.awt.Rectangle;
+import java.awt.event.FocusAdapter;
+import java.awt.event.FocusEvent;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.IntConsumer;
@@ -13,6 +20,9 @@ import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
+import javax.swing.JScrollPane;
+import javax.swing.Scrollable;
+import javax.swing.SwingConstants;
 import javax.swing.JTextArea;
 
 /** Displays a pending question and its feedback on the Swing EDT. */
@@ -29,31 +39,21 @@ public final class QuestionView extends JPanel {
     private static final Color BUTTON_TEXT = new Color(55, 32, 17);
     private static final Color DISABLED_BUTTON = new Color(65, 74, 94);
 
-    private final JTextArea prompt = new JTextArea() {
-        @Override
-        public Dimension getPreferredSize() {
-            if (QuestionView.this.getParent() == null
-                    || QuestionView.this.getParent().getWidth() <= 0) {
-                return super.getPreferredSize();
-            }
-            Insets cardInsets = QuestionView.this.getInsets();
-            Insets textInsets = getInsets();
-            int width = Math.max(1, QuestionView.this.getParent().getWidth()
-                    - cardInsets.left - cardInsets.right);
+    private static final int ROW_GAP = 4;
+    private static final int DEFAULT_CONTENT_WIDTH = 460;
+    // Keep the question card from taking over the board in the stacked layout.
+    private static final int MAX_PREFERRED_SCROLL_HEIGHT = 220;
 
-            // Measure wrapping before BorderLayout allocates the question header.
-            javax.swing.text.View textView = getUI().getRootView(this);
-            textView.setSize(Math.max(1, width - textInsets.left - textInsets.right),
-                    Integer.MAX_VALUE);
-            int height = (int) Math.ceil(textView.getPreferredSpan(
-                    javax.swing.text.View.Y_AXIS)) + textInsets.top + textInsets.bottom;
-            return new Dimension(width, height);
-        }
-    };
+    private final JTextArea prompt = new JTextArea();
     private final JLabel context = new JLabel();
     private final JLabel feedback = new JLabel(" ");
     private final JButton continueButton = new JButton("Continue");
-    private final JButton[] answers = new JButton[4];
+    private final AnswerButton[] answers = new AnswerButton[4];
+    private final QuestionContent content = new QuestionContent();
+    private final JScrollPane scroll = new JScrollPane(content,
+            JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED,
+            JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+    private int viewportWidth;
     private Runnable continueAction;
 
     public QuestionView(IntConsumer onAnswer) {
@@ -73,19 +73,12 @@ public final class QuestionView extends JPanel {
         prompt.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 13));
         context.setForeground(TEXT);
         context.setVisible(false);
-        JPanel header = new JPanel(new BorderLayout(0, 4));
-        header.setOpaque(false);
-        header.add(context, BorderLayout.NORTH);
-        header.add(prompt, BorderLayout.CENTER);
-        add(header, BorderLayout.NORTH);
-
-        JPanel answerPanel = new JPanel(new GridLayout(0, 1, 0, 4));
-        answerPanel.setOpaque(false);
+        content.add(context);
+        content.add(prompt);
         for (int index = 0; index < answers.length; index++) {
             int selectedIndex = index;
-            JButton button = new JButton();
-            styleButton(button, BACKGROUND, TEXT);
-            button.setHorizontalAlignment(JButton.LEFT);
+            AnswerButton button = new AnswerButton();
+            button.setName("question.answer." + index);
             button.addActionListener(event -> {
                 if (button.isEnabled()) {
                     // Lock all answers before notifying the controller.
@@ -94,9 +87,21 @@ public final class QuestionView extends JPanel {
                 }
             });
             answers[index] = button;
-            answerPanel.add(button);
+            content.add(button);
         }
-        add(answerPanel, BorderLayout.CENTER);
+        scroll.setBorder(BorderFactory.createEmptyBorder());
+        scroll.setOpaque(false);
+        scroll.getViewport().setOpaque(false);
+        scroll.getViewport().addChangeListener(event -> {
+            int width = scroll.getViewport().getExtentSize().width;
+            if (width != viewportWidth) {
+                viewportWidth = width;
+                // Re-measure wrapping when the window or scrollbar changes the width.
+                content.revalidate();
+                scroll.revalidate();
+            }
+        });
+        add(scroll, BorderLayout.CENTER);
 
         feedback.setForeground(MUTED);
         feedback.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 13));
@@ -121,6 +126,7 @@ public final class QuestionView extends JPanel {
     public void setQuestionContext(String text) {
         context.setText(Objects.requireNonNull(text, "context"));
         context.setVisible(!text.isBlank());
+        content.revalidate();
     }
 
     public void showQuestion(String text, List<String> options) {
@@ -132,13 +138,17 @@ public final class QuestionView extends JPanel {
         prompt.setText(text);
         feedback.setText(" ");
         for (int index = 0; index < answers.length; index++) {
-            JButton button = answers[index];
-            button.setText(options.get(index));
+            AnswerButton button = answers[index];
+            button.setAnswer(options.get(index));
             button.setBackground(BACKGROUND);
             button.setForeground(TEXT);
             button.setEnabled(true);
         }
         setVisible(true);
+        scroll.getViewport().setViewPosition(new Point());
+        content.revalidate();
+        revalidate();
+        repaint();
     }
 
     public void showFeedback(boolean correct) {
@@ -163,6 +173,146 @@ public final class QuestionView extends JPanel {
         clearContinue();
         disableAnswers();
         setVisible(false);
+    }
+
+    /** Measure a wrapped text area at its allocated width, including its insets. */
+    private static int wrappedHeight(JTextArea area, int width) {
+        Insets insets = area.getInsets();
+        javax.swing.text.View view = area.getUI().getRootView(area);
+        view.setSize(Math.max(1, width - insets.left - insets.right), Integer.MAX_VALUE);
+        return (int) Math.ceil(view.getPreferredSpan(javax.swing.text.View.Y_AXIS))
+                + insets.top + insets.bottom;
+    }
+
+    /** A real button with a non-interactive, plain-text wrapping label. */
+    private static final class AnswerButton extends JButton {
+        private static final long serialVersionUID = 1L;
+        private final JTextArea label = new JTextArea() {
+            @Override
+            public boolean contains(int x, int y) {
+                // The whole answer remains a single mouse/keyboard target.
+                return false;
+            }
+        };
+
+        AnswerButton() {
+            styleButton(this, BACKGROUND, TEXT);
+            putClientProperty("html.disable", Boolean.TRUE);
+            setHorizontalAlignment(JButton.LEFT);
+            setLayout(new BorderLayout());
+            label.setEditable(false);
+            label.setFocusable(false);
+            label.setHighlighter(null);
+            label.setOpaque(false);
+            label.setBorder(null);
+            label.setMargin(new Insets(0, 0, 0, 0));
+            label.setLineWrap(true);
+            label.setWrapStyleWord(true);
+            label.setFont(getFont());
+            label.setForeground(getForeground());
+            addPropertyChangeListener("foreground", event -> label.setForeground(getForeground()));
+            addPropertyChangeListener("font", event -> label.setFont(getFont()));
+            add(label, BorderLayout.CENTER);
+            addFocusListener(new FocusAdapter() {
+                @Override
+                public void focusGained(FocusEvent event) {
+                    scrollRectToVisible(new Rectangle(0, 0, getWidth(), getHeight()));
+                }
+            });
+        }
+
+        void setAnswer(String text) {
+            // Keep getText(), accessibility and existing answer selection contracts unchanged.
+            setText(text);
+            label.setText(text);
+        }
+
+        int heightAt(int width) {
+            Insets insets = getInsets();
+            return wrappedHeight(label, Math.max(1, width - insets.left - insets.right))
+                    + insets.top + insets.bottom;
+        }
+
+        @Override
+        protected void paintComponent(Graphics graphics) {
+            // Paint the button background, then Swing paints the wrapping child label.
+            // Do not paint the default single-line button text a second time.
+            Graphics g = graphics.create();
+            try {
+                g.setColor(getModel().isArmed() && getModel().isPressed()
+                        ? getBackground().darker() : getBackground());
+                g.fillRect(0, 0, getWidth(), getHeight());
+                if (isFocusPainted() && hasFocus()) {
+                    g.setColor(GOLD);
+                    g.drawRect(2, 2, Math.max(0, getWidth() - 5), Math.max(0, getHeight() - 5));
+                }
+            } finally {
+                g.dispose();
+            }
+        }
+    }
+
+    /** A width-tracking scrollable stack: each row gets its own wrapped height. */
+    private final class QuestionContent extends JPanel implements Scrollable {
+        private static final long serialVersionUID = 1L;
+
+        QuestionContent() {
+            setOpaque(false);
+            setLayout(new LayoutManager() {
+                @Override public void addLayoutComponent(String name, Component component) { }
+                @Override public void removeLayoutComponent(Component component) { }
+                @Override public Dimension minimumLayoutSize(Container parent) {
+                    return new Dimension(1, 1);
+                }
+                @Override public Dimension preferredLayoutSize(Container parent) {
+                    return measure(availableWidth(), false);
+                }
+                @Override public void layoutContainer(Container parent) {
+                    measure(Math.max(1, parent.getWidth()), true);
+                }
+            });
+        }
+
+        private int availableWidth() {
+            if (getParent() != null && getParent().getWidth() > 0) {
+                return getParent().getWidth();
+            }
+            int width = QuestionView.this.getWidth();
+            if (width <= 0 && QuestionView.this.getParent() != null) {
+                width = QuestionView.this.getParent().getWidth();
+            }
+            Insets insets = QuestionView.this.getInsets();
+            return width > 0 ? Math.max(1, width - insets.left - insets.right)
+                    : DEFAULT_CONTENT_WIDTH;
+        }
+
+        private Dimension measure(int width, boolean layout) {
+            int y = 0;
+            for (Component row : getComponents()) {
+                if (!row.isVisible()) continue;
+                if (y > 0) y += ROW_GAP;
+                int height = row instanceof AnswerButton answer ? answer.heightAt(width)
+                        : row instanceof JTextArea area ? wrappedHeight(area, width)
+                        : row.getPreferredSize().height;
+                if (layout) row.setBounds(0, y, width, height);
+                y += height;
+            }
+            return new Dimension(width, y);
+        }
+
+        @Override public Dimension getPreferredScrollableViewportSize() {
+            Dimension size = getPreferredSize();
+            return new Dimension(size.width, Math.min(size.height, MAX_PREFERRED_SCROLL_HEIGHT));
+        }
+        @Override public int getScrollableUnitIncrement(Rectangle visible, int orientation, int direction) {
+            return Math.max(1, prompt.getFontMetrics(prompt.getFont()).getHeight());
+        }
+        @Override public int getScrollableBlockIncrement(Rectangle visible, int orientation, int direction) {
+            int size = orientation == SwingConstants.VERTICAL ? visible.height : visible.width;
+            return Math.max(1, size - getScrollableUnitIncrement(visible, orientation, direction));
+        }
+        @Override public boolean getScrollableTracksViewportWidth() { return true; }
+        @Override public boolean getScrollableTracksViewportHeight() { return false; }
     }
 
     private static void styleButton(JButton button, Color background, Color foreground) {
