@@ -202,6 +202,13 @@ public final class OpponentSelectionView extends JPanel {
             boolean primary) {
 
         JButton button = new JButton(label);
+        button.putClientProperty("html.disable", Boolean.TRUE);
+        if (!primary) {
+            // The color-first button may be clipped in a narrow event panel.
+            // A wrapped tooltip preserves the complete, literal choice text.
+            button.setToolTipText(wrappedTooltip(label));
+            button.getAccessibleContext().setAccessibleDescription(label);
+        }
 
         button.setOpaque(true);
 
@@ -220,6 +227,30 @@ public final class OpponentSelectionView extends JPanel {
         setButtonEnabled(button, true, primary);
 
         return button;
+    }
+
+    private static String wrappedTooltip(String label) {
+        StringBuilder tooltip = new StringBuilder("<html>");
+        int column = 0;
+        for (int offset = 0; offset < label.length();) {
+            int ch = label.codePointAt(offset);
+            offset += Character.charCount(ch);
+            // Prefer whitespace for wrapping, but also handle unbroken names.
+            boolean space = Character.isWhitespace(ch) || Character.isSpaceChar(ch);
+            if (column >= 24 || (space && column >= 20)) {
+                tooltip.append("<br>");
+                column = 0;
+            }
+            column++;
+            switch (ch) {
+                case '&' -> tooltip.append("&amp;");
+                case '<' -> tooltip.append("&lt;");
+                case '>' -> tooltip.append("&gt;");
+                case '\n' -> tooltip.append("<br>");
+                default -> tooltip.appendCodePoint(ch);
+            }
+        }
+        return tooltip.append("</html>").toString();
     }
 
     private static void setButtonEnabled(
