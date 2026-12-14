@@ -254,6 +254,51 @@ class QuestionRepositoryPersistenceTest {
                     "Invalid stored index: " + invalidValue);
         }
     }
+
+    @Test
+    void loadingRejectsFractionalQuestionId()
+            throws Exception {
+
+        Path database = tempDirectory.resolve("questions.db");
+
+        SqliteQuestionRepository repository =
+                new SqliteQuestionRepository(database);
+
+        try (Connection connection =
+                     DriverManager.getConnection(
+                             "jdbc:sqlite:" + database);
+             Statement statement =
+                     connection.createStatement()) {
+
+            statement.executeUpdate("""
+                    CREATE TABLE questions (
+                        id REAL PRIMARY KEY,
+                        difficulty TEXT NOT NULL,
+                        text TEXT NOT NULL,
+                        option0 TEXT NOT NULL,
+                        option1 TEXT NOT NULL,
+                        option2 TEXT NOT NULL,
+                        option3 TEXT NOT NULL,
+                        correct_index INTEGER NOT NULL
+                    )
+                    """);
+
+            assertEquals(1, statement.executeUpdate("""
+                    INSERT INTO questions VALUES (
+                        1.5, 'EASY', 'Question',
+                        'Answer A', 'Answer B',
+                        'Answer C', 'Answer D', 0
+                    )
+                    """));
+        }
+
+        StorageException failure = assertThrows(
+                StorageException.class, repository::loadAll);
+
+        assertEquals("Invalid question ID type in database.",
+                failure.getMessage());
+    }
+
     @Test
     void duplicateIdsRejectedAtomically() {
 
