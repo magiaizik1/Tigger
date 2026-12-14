@@ -7,166 +7,156 @@ import javax.swing.JButton;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 
+import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Dimension;
-import java.awt.FlowLayout;
 import java.awt.Font;
+import java.awt.GradientPaint;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
+import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
+import java.awt.Insets;
+import java.awt.RenderingHints;
 import java.awt.event.ActionListener;
 
-/**
- * Displays the application entry screen.
- *
- * Styling follows the shared dark-and-gold theme.
- * Existing actions and Iteration 1 availability remain unchanged.
- *
- * Construct and configure this component on the Swing EDT.
- */
+import static View.GameGuidePanel.*;
+
+/** Application entry screen and a quick reference for first-time players. */
 public class StartView extends JPanel {
 
-    private JButton newGameButton;
-    private JButton historyButton;
-    private JButton adminButton;
+    private final JButton newGameButton = createButton("New Game", true);
+    private final JButton historyButton = createButton("Game History", false);
+    private final JButton adminButton = createButton("Question Management", false);
 
     public StartView() {
-        initializeComponents();
-    }
+        super(new GridBagLayout());
+        setBackground(BACKGROUND);
+        setPreferredSize(new Dimension(1050, 730));
+        setBorder(BorderFactory.createEmptyBorder(26, 26, 26, 26));
 
-    private void initializeComponents() {
-        setLayout(new GridBagLayout());
-        setBackground(new Color(22, 28, 46));
-        setPreferredSize(new Dimension(760, 540));
-        setBorder(BorderFactory.createEmptyBorder(
-                24, 24, 24, 24));
+        JPanel hero = new JPanel();
+        hero.setOpaque(false);
+        hero.setLayout(new BoxLayout(hero, BoxLayout.Y_AXIS));
+        addCentered(hero, new GameMark());
+        hero.add(Box.createVerticalStrut(8));
+        addCentered(hero, label("TIGGER", 62, Font.BOLD, GOLD));
+        addCentered(hero, label("Ludo Game", 22, Font.PLAIN, TEXT));
+        hero.add(Box.createVerticalStrut(26));
+        addCentered(hero, newGameButton);
+        hero.add(Box.createVerticalStrut(9));
+        addCentered(hero, historyButton);
+        hero.add(Box.createVerticalStrut(9));
+        addCentered(hero, adminButton);
 
-        JPanel content = new JPanel();
-        content.setOpaque(false);
-        content.setLayout(
-                new BoxLayout(content, BoxLayout.Y_AXIS));
+        GridBagConstraints left = new GridBagConstraints();
+        left.gridx = 0;
+        left.weightx = 1;
+        left.weighty = 1;
+        left.fill = GridBagConstraints.HORIZONTAL;
+        left.insets = new Insets(0, 0, 0, 20);
+        add(hero, left);
 
-        JLabel title = new JLabel("TIGGER");
-        title.setFont(new Font(
-                Font.SANS_SERIF, Font.BOLD, 44));
-        title.setForeground(new Color(238, 185, 94));
-        title.setAlignmentX(Component.CENTER_ALIGNMENT);
-
-        JLabel subtitle = new JLabel("Ludo Game");
-        subtitle.setFont(new Font(
-                Font.SANS_SERIF, Font.PLAIN, 20));
-        subtitle.setForeground(new Color(250, 245, 232));
-        subtitle.setAlignmentX(Component.CENTER_ALIGNMENT);
-
-        JPanel colors = new JPanel(
-                new FlowLayout(FlowLayout.CENTER, 10, 0));
-        colors.setOpaque(false);
-        colors.setAlignmentX(Component.CENTER_ALIGNMENT);
-
-        // Preserve the four existing player-color decorations.
-        Color[] palette = {
-                new Color(202, 55, 65),
-                new Color(35, 150, 83),
-                new Color(224, 177, 24),
-                new Color(49, 99, 202)
-        };
-
-        for (Color color : palette) {
-            JPanel swatch = new JPanel();
-            swatch.setBackground(color);
-            swatch.setPreferredSize(new Dimension(32, 6));
-            colors.add(swatch);
-        }
-
-        newGameButton = createButton("New Game", true);
-        historyButton = createButton("Game History", false);
-        adminButton = createButton("Question Management", false);
+        GameGuidePanel rules = new GameGuidePanel();
+        rules.setPreferredSize(new Dimension(350, 530));
+        rules.setMinimumSize(new Dimension(290, 250));
+        GridBagConstraints right = new GridBagConstraints();
+        right.gridx = 1;
+        right.weightx = 0.35;
+        right.weighty = 1;
+        right.fill = GridBagConstraints.BOTH;
+        add(rules, right);
 
         historyButton.setToolTipText("View saved game results.");
         adminButton.setToolTipText("Manage questions as an administrator.");
-
-        content.add(title);
-        content.add(Box.createVerticalStrut(4));
-        content.add(subtitle);
-        content.add(Box.createVerticalStrut(16));
-        content.add(colors);
-        content.add(Box.createVerticalStrut(30));
-        content.add(newGameButton);
-        content.add(Box.createVerticalStrut(12));
-        content.add(historyButton);
-        content.add(Box.createVerticalStrut(12));
-        content.add(adminButton);
-
-        add(content);
     }
 
-    /**
-     * Creates consistently sized buttons without changing their actions.
-     * Unavailable features remain disabled.
-     */
-    private static JButton createButton(
-            String text, boolean enabled) {
+    private static void addCentered(JPanel panel, javax.swing.JComponent component) {
+        component.setAlignmentX(Component.CENTER_ALIGNMENT);
+        panel.add(component);
+    }
 
+    private static JButton createButton(String text, boolean primary) {
         JButton button = new JButton(text);
-        Dimension size = new Dimension(300, 48);
-
+        Dimension size = new Dimension(280, 44);
         button.setPreferredSize(size);
         button.setMinimumSize(size);
         button.setMaximumSize(size);
-        button.setAlignmentX(Component.CENTER_ALIGNMENT);
-
-        button.setFont(new Font(
-                Font.SANS_SERIF, Font.BOLD, 15));
-        button.setFocusPainted(false);
+        button.setFont(button.getFont().deriveFont(Font.BOLD, 15f));
         button.setOpaque(true);
-        button.setEnabled(enabled);
-
-        if (enabled) {
-            button.setBackground(new Color(238, 185, 94));
-            button.setForeground(new Color(55, 32, 17));
-
-            button.setBorder(BorderFactory.createCompoundBorder(
-                    BorderFactory.createLineBorder(
-                            new Color(255, 219, 153), 2),
-                    BorderFactory.createEmptyBorder(10, 18, 10, 18)));
-        } else {
-            button.setBackground(new Color(35, 44, 65));
-            button.setForeground(new Color(185, 195, 213));
-
-            button.setBorder(BorderFactory.createCompoundBorder(
-                    BorderFactory.createLineBorder(
-                            new Color(91, 100, 120)),
-                    BorderFactory.createEmptyBorder(10, 18, 10, 18)));
-        }
-
+        button.setBackground(primary ? GOLD : SURFACE);
+        button.setForeground(primary ? BACKGROUND : TEXT);
+        button.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(primary ? new Color(255, 226, 169) : BORDER),
+                BorderFactory.createEmptyBorder(8, 14, 8, 14)));
+        button.setEnabled(primary);
         return button;
     }
 
-    /**
-     * Replaces callbacks to prevent duplicate action execution.
-     * A feature is enabled when its callback is registered.
-     */
-    private static void replaceAction(
-            JButton button, Runnable action) {
-
+    private static void replaceAction(JButton button, Runnable action) {
         for (ActionListener listener : button.getActionListeners()) {
             button.removeActionListener(listener);
         }
-
         button.setEnabled(action != null);
-        if (action != null) {
-            button.addActionListener(event -> action.run());
+        if (action != null) button.addActionListener(event -> action.run());
+    }
+
+    public void setNewGameAction(Runnable action) { replaceAction(newGameButton, action); }
+    public void setHistoryAction(Runnable action) { replaceAction(historyButton, action); }
+    public void setAdminAction(Runnable action) { replaceAction(adminButton, action); }
+
+    @Override
+    protected void paintComponent(Graphics graphics) {
+        super.paintComponent(graphics);
+        Graphics2D g = (Graphics2D) graphics.create();
+        try {
+            g.setPaint(new GradientPaint(0, 0, new Color(40, 49, 84),
+                    getWidth(), getHeight(), BACKGROUND));
+            g.fillRect(0, 0, getWidth(), getHeight());
+        } finally {
+            g.dispose();
         }
     }
 
-    public void setNewGameAction(Runnable action) {
-        replaceAction(newGameButton, action);
-    }
+    /** Decorative game pieces and a die, drawn at the interface's native resolution. */
+    private static final class GameMark extends javax.swing.JComponent {
+        GameMark() {
+            Dimension size = new Dimension(200, 130);
+            setPreferredSize(size);
+            setMaximumSize(size);
+        }
 
-    public void setHistoryAction(Runnable action) {
-        replaceAction(historyButton, action);
-    }
-
-    public void setAdminAction(Runnable action) {
-        replaceAction(adminButton, action);
+        @Override
+        protected void paintComponent(Graphics graphics) {
+            Graphics2D g = (Graphics2D) graphics.create();
+            try {
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                g.translate(getWidth() / 2, getHeight() / 2);
+                for (int y = -54; y <= 18; y += 18) {
+                    for (int x = -81; x <= 63; x += 18) {
+                        g.setColor(new Color(130, 151, 215, 30));
+                        g.fillRoundRect(x, y, 15, 15, 4, 4);
+                    }
+                }
+                g.setColor(new Color(111, 166, 255));
+                g.fillOval(-75, 29, 27, 27);
+                g.setColor(new Color(115, 224, 172));
+                g.fillOval(53, -38, 25, 25);
+                g.setColor(new Color(255, 135, 142));
+                g.fillOval(50, 29, 20, 20);
+                g.rotate(-0.19);
+                g.setColor(new Color(102, 71, 36));
+                g.fillRoundRect(-36, -29, 72, 72, 18, 18);
+                g.setColor(GOLD);
+                g.fillRoundRect(-36, -36, 72, 72, 18, 18);
+                g.setColor(BACKGROUND);
+                for (int i = -1; i <= 1; i++) {
+                    g.fillOval(i * 18 - 5, i * 18 - 5, 10, 10);
+                }
+            } finally {
+                g.dispose();
+            }
+        }
     }
 }

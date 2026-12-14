@@ -431,6 +431,9 @@ public class BoardView extends JPanel implements GameStateListener {
         graphics.setFont(originalFont);
     }
 
+    static final Color SAFE_TILE = new Color(183, 224, 188);
+    static final Color SURPRISE_TILE = new Color(209, 178, 242);
+
     private Color squareColor(Square square) {
         return switch (square.getType()) {
             case NORMAL -> NORMAL_CELL;
@@ -438,15 +441,15 @@ public class BoardView extends JPanel implements GameStateListener {
             case START, ARROW, HOME ->
                     lightColor(square.getOwnerColor());
 
-            case SAFE -> new Color(183, 224, 188);
-            case SURPRISE -> new Color(209, 178, 242);
+            case SAFE -> SAFE_TILE;
+            case SURPRISE -> SURPRISE_TILE;
 
             case QUESTION ->
                     questionColor(square.getQuestionDifficulty());
         };
     }
 
-    private Color questionColor(Difficulty difficulty) {
+    static Color questionColor(Difficulty difficulty) {
         if (difficulty == null) {
             return new Color(225, 225, 225);
         }
