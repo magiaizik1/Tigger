@@ -146,11 +146,52 @@ public final class QuestionAdminController {
         runOperation(s -> service.addQuestion(s, question), "Question added.");
     }
     public void handleUpdateQuestion(Question question) {
-        runOperation(s -> service.updateQuestion(s, displayedQuestion(question.getId()), question), "Question updated.");
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> handleUpdateQuestion(question));
+            return;
+        }
+        if (!canPreviewChange()) return;
+        if (question == null) { adminView.showError("Invalid question data."); return; }
+        Question original;
+        try { original = displayedQuestion(question.getId()); }
+        catch (IllegalArgumentException ex) { adminView.showError(ex.getMessage()); return; }
+        if (!confirmImpact(original, question)) return;
+        runOperation(s -> service.updateQuestion(s, original, question), "Question updated.");
     }
     public void handleDeleteQuestion(int questionId) {
-        runOperation(s -> service.deleteQuestion(s, displayedQuestion(questionId)), "Question deleted.");
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> handleDeleteQuestion(questionId));
+            return;
+        }
+        if (!canPreviewChange()) return;
+        Question original;
+        try { original = displayedQuestion(questionId); }
+        catch (IllegalArgumentException ex) { adminView.showError(ex.getMessage()); return; }
+        if (!confirmImpact(original, null)) return;
+        runOperation(s -> service.deleteQuestion(s, original), "Question deleted.");
     }
+    private boolean canPreviewChange() {
+        if (busy) return false;
+        if (session == null || !auth.isAuthorized(session)) {
+            adminView.showError("Administrator login required.");
+            return false;
+        }
+        if (!questionBankLoaded) {
+            adminView.showError("Question bank unavailable. Reopen management to reload.");
+            return false;
+        }
+        return true;
+    }
+
+    private boolean confirmImpact(Question original, Question replacement) {
+        var proposed = new java.util.ArrayList<>(displayedQuestions);
+        proposed.removeIf(q -> q.getId() == original.getId());
+        if (replacement != null) proposed.add(replacement);
+        QuestionBankImpact before = QuestionBankImpact.from(displayedQuestions);
+        QuestionBankImpact after = QuestionBankImpact.from(proposed);
+        return !after.worsens(before) || adminView.confirmBankImpact(after.description());
+    }
+
     private Question displayedQuestion(int id) {
         return displayedQuestions.stream().filter(q -> q.getId() == id)
                 .findFirst().orElseThrow(() -> new IllegalArgumentException(
@@ -215,9 +256,9 @@ public final class QuestionAdminController {
                     displayedQuestions = List.copyOf(result.questions());
                     adminView.setQuestions(displayedQuestions);
                     questionBankLoaded = true;
-                    String warning = bankWarning(result.questions());
-                    if (success != null || !warning.isEmpty())
-                        adminView.showSuccess((success == null ? "" : success + " ") + warning);
+                    QuestionBankImpact impact = QuestionBankImpact.from(result.questions());
+                    if (success != null || !impact.supportsQuestionGames())
+                        adminView.showSuccess((success == null ? "" : success + " ") + impact.description());
                 } catch (InterruptedException ex) {
                     Thread.currentThread().interrupt();
                     invalidateQuestionBank();
@@ -236,10 +277,4 @@ public final class QuestionAdminController {
         adminView.clearQuestions();
     }
 
-    private static String bankWarning(List<Question> questions) {
-        if (questions.size() < 30 || Arrays.stream(Difficulty.values()).anyMatch(d ->
-                questions.stream().noneMatch(q -> q.getDifficulty() == d)))
-            return "Warning: question bank may not support all difficulty levels.";
-        return "";
-    }
 }
