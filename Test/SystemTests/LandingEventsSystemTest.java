@@ -18,6 +18,10 @@ import org.junit.jupiter.params.provider.*;
 @Tag("system")
 @Tag("iteration2")
 class LandingEventsSystemTest {
+    private static boolean isAnswerButton(JButton button) {
+        return button.getName() != null && button.getName().startsWith("question.answer.");
+    }
+
     /** ST-I2-17: שש אפשרויות רמה/נכונות עם משוב ותנועה ידועים מראש. */
     @ParameterizedTest
     @CsvSource({"EASY,B,45", "EASY,A,43", "MEDIUM,B,46", "MEDIUM,A,42", "HARD,B,47", "HARD,A,41"})
@@ -32,7 +36,7 @@ class LandingEventsSystemTest {
                 assertTrue(components(questionView, javax.swing.JTextArea.class).stream()
                     .anyMatch(area -> selected.getText().equals(area.getText())));
                 var visibleAnswers = components(questionView, JButton.class).stream()
-                    .filter(b -> b.isVisible() && !"Continue".equals(b.getText())).toList();
+                    .filter(b -> b.isVisible() && isAnswerButton(b)).toList();
                 assertEquals(java.util.List.of("A", "B", "C", "D"),
                     visibleAnswers.stream().map(JButton::getText).toList());
                 assertTrue(visibleAnswers.stream().allMatch(JButton::isEnabled));
@@ -254,7 +258,7 @@ class LandingEventsSystemTest {
                 assertTrue(components(questionView, javax.swing.JTextArea.class).stream()
                     .anyMatch(area -> selected.getText().equals(area.getText())));
                 assertEquals(selected.getOptions(), components(questionView, JButton.class).stream()
-                    .filter(b -> !"Continue".equals(b.getText())).map(JButton::getText).toList());
+                    .filter(b -> isAnswerButton(b)).map(JButton::getText).toList());
                 return null;
             });
             f.assertHealthy();
