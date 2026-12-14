@@ -113,6 +113,7 @@ public class GameView extends JPanel implements GameStateListener {
         }
         displayedDifficulty = game.getDifficulty();
         difficultyLabel.setText("Difficulty: " + displayedDifficulty.name());
+        guide.setDifficulty(displayedDifficulty);
         // BoardView is registered separately and receives its own board update.
         updatePlayerLabels(game.getCurrentPlayer());
         updateElapsedTime(game.getElapsedSeconds());
@@ -127,12 +128,12 @@ public class GameView extends JPanel implements GameStateListener {
     }
 
 
-    private static final Color BACKGROUND = new Color(22, 28, 46);
-    private static final Color CARD = new Color(35, 44, 65);
-    private static final Color TEXT = new Color(250, 245, 232);
-    private static final Color MUTED = new Color(185, 195, 213);
-    private static final Color GOLD = new Color(238, 185, 94);
-    private static final Color BORDER = new Color(139, 111, 66);
+    private static final Color BACKGROUND = GameGuidePanel.BACKGROUND;
+    private static final Color CARD = GameGuidePanel.CARD;
+    private static final Color TEXT = GameGuidePanel.TEXT;
+    private static final Color MUTED = GameGuidePanel.MUTED;
+    private static final Color GOLD = GameGuidePanel.GOLD;
+    private static final Color BORDER = GameGuidePanel.BORDER;
 
     private final BoardView boardView;
     private final JPanel playerCard;
@@ -152,7 +153,9 @@ public class GameView extends JPanel implements GameStateListener {
     private final JPanel tokenBar = transparentPanel(new GridLayout(1, Player.TOKEN_COUNT, 4, 0));
     private final JButton[] tokenButtons = new JButton[Player.TOKEN_COUNT];
     private IntConsumer tokenAction;
-    private static final int SIDEBAR_WIDTH = 500;
+    private final GameGuidePanel guide = new GameGuidePanel();
+    private final TurnBeacon turnBeacon = new TurnBeacon();
+    private final Timer turnPulse = new Timer(95, e -> turnBeacon.advance());
 
     private final JPanel controls;
     private final JPanel eventHost;
@@ -236,6 +239,7 @@ public class GameView extends JPanel implements GameStateListener {
         playerCard.setLayout(new BorderLayout(12, 0));
 
         JPanel identity = transparentPanel(new BorderLayout(0, 2));
+        playerCard.add(turnBeacon, BorderLayout.WEST);
         identity.add(currentPlayerLabel, BorderLayout.NORTH);
         identity.add(playerColorLabel, BorderLayout.SOUTH);
 
@@ -270,8 +274,13 @@ public class GameView extends JPanel implements GameStateListener {
         results.add(stepsLabel, BorderLayout.SOUTH);
 
         JPanel buttonPanel = transparentPanel(
-                new FlowLayout(FlowLayout.CENTER, 0, 4));
+                new FlowLayout(FlowLayout.CENTER, 6, 4));
         buttonPanel.add(rollButton);
+        gameBack.setOpaque(true);
+        gameBack.setBackground(GameGuidePanel.SURFACE);
+        gameBack.setForeground(TEXT);
+        gameBack.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(BORDER), BorderFactory.createEmptyBorder(8, 10, 8, 10)));
         buttonPanel.add(gameBack);
         gameBack.addActionListener(e -> {
             if (returnToMenuAction != null) returnToMenuAction.run();
@@ -316,16 +325,14 @@ public class GameView extends JPanel implements GameStateListener {
         JPanel actions = transparentPanel(new BorderLayout(0, 6));
         actions.add(diceCard, BorderLayout.NORTH);
         actions.add(statusCard, BorderLayout.CENTER);
-        JPanel boardFooter = transparentPanel(new BorderLayout());
-        boardFooter.add(createLabel("Gold outline: double block.", 11, Font.PLAIN, MUTED),
-                BorderLayout.NORTH);
-        boardFooter.add(tokenBar, BorderLayout.CENTER);
-        boardCard.add(boardFooter, BorderLayout.SOUTH);
+        boardCard.add(tokenBar, BorderLayout.SOUTH);
 
         controls = transparentPanel(new BorderLayout(0, 4));
-        controls.add(actions, BorderLayout.NORTH);
-        controls.add(eventHost, BorderLayout.CENTER);
-
+        JPanel playPanel = transparentPanel(new BorderLayout(0, 6));
+        playPanel.add(actions, BorderLayout.NORTH);
+        playPanel.add(eventHost, BorderLayout.CENTER);
+        controls.add(playPanel, BorderLayout.NORTH);
+        controls.add(guide, BorderLayout.CENTER);
         eventHost.setOpaque(false);
 
         add(playerCard, BorderLayout.NORTH);
@@ -336,9 +343,14 @@ public class GameView extends JPanel implements GameStateListener {
         resultText.setLineWrap(true);
         resultText.setWrapStyleWord(true);
         resultText.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 20));
-        resultPanel.add(new JLabel("Game Results"), BorderLayout.NORTH);
+        resultPanel.setBackground(BACKGROUND);
+        resultText.setBackground(CARD);
+        resultText.setForeground(TEXT);
+        resultText.setBorder(BorderFactory.createEmptyBorder(18, 18, 18, 18));
+        saveStatus.setForeground(MUTED);
+        resultPanel.add(createLabel("Game Results", 30, Font.BOLD, GOLD), BorderLayout.NORTH);
         resultPanel.add(new JScrollPane(resultText), BorderLayout.CENTER);
-        JPanel resultFooter = new JPanel(new BorderLayout(8, 8));
+        JPanel resultFooter = transparentPanel(new BorderLayout(8, 8));
         resultFooter.add(saveStatus, BorderLayout.CENTER);
         resultFooter.add(resultBack, BorderLayout.EAST);
         resultPanel.add(resultFooter, BorderLayout.SOUTH);
@@ -362,6 +374,7 @@ public class GameView extends JPanel implements GameStateListener {
                 } else {
                     resumeDisplayTimer();
                 }
+                syncTurnPulse();
             }
         });
     }
@@ -369,27 +382,29 @@ public class GameView extends JPanel implements GameStateListener {
     @Override
     public void doLayout() {
         if (resultDisplayed) { super.doLayout(); return; }
-        boolean useSidebar = getWidth() >= 960
-                || (getWidth() >= 776 && getHeight() < 720);
+        boolean useSidebar = getWidth() >= 740;
         if (useSidebar != controlsOnSide) {
             controlsOnSide = useSidebar;
             BorderLayout layout = (BorderLayout) getLayout();
-
             layout.removeLayoutComponent(controls);
-            layout.addLayoutComponent(controls,
-                    useSidebar ? BorderLayout.EAST : BorderLayout.SOUTH);
-            if (!useSidebar) controls.setPreferredSize(null);
+            layout.addLayoutComponent(controls, useSidebar ? BorderLayout.EAST : BorderLayout.SOUTH);
         }
-        // Give compact HARD boards more space, retaining the full event panel for questions.
-        int sidebar = displayedDifficulty == Difficulty.HARD && eventHost.getComponentCount() == 0
-                ? Math.clamp(getWidth() - 420, 380, SIDEBAR_WIDTH) : SIDEBAR_WIDTH;
-        if (useSidebar && controls.getPreferredSize().width != sidebar) {
-            controls.setPreferredSize(new Dimension(sidebar, 0));
-        }
-        int controlsWidth = useSidebar ? sidebar
-                : getWidth() - getInsets().left - getInsets().right;
-        eventHost.setSize(Math.max(0, controlsWidth), eventHost.getHeight());
+        boolean hasEvent = eventHost.getComponentCount() > 0;
+        int width = useSidebar ? Math.clamp(getWidth() - 420, 350, 442)
+                : Math.max(0, getWidth() - getInsets().left - getInsets().right);
+        int dockHeight = Math.min(getHeight() / 2, hasEvent ? 330 : 235);
+        setPreferredSizeIfChanged(controls, new Dimension(width, useSidebar ? 0 : dockHeight));
+
+        // Leave a separate scrollable guide visible while an event is being answered.
+        int eventHeight = hasEvent ? (useSidebar ? Math.min(360, getHeight() * 42 / 100)
+                : Math.max(70, dockHeight - 155)) : 0;
+        setPreferredSizeIfChanged(eventHost, new Dimension(width, eventHeight));
+        eventHost.setSize(width, eventHost.getHeight());
         super.doLayout();
+    }
+
+    private static void setPreferredSizeIfChanged(Component component, Dimension size) {
+        if (!size.equals(component.getPreferredSize())) component.setPreferredSize(size);
     }
 
     private static JPanel transparentPanel(
@@ -460,6 +475,7 @@ public class GameView extends JPanel implements GameStateListener {
         boardView.setBoard(board);
         displayedDifficulty = board == null
                 ? null : board.getDifficulty();
+        guide.setDifficulty(displayedDifficulty);
         updateTokenButtons();
 
         difficultyLabel.setText(
@@ -514,6 +530,8 @@ public class GameView extends JPanel implements GameStateListener {
                 ? "Waiting for players"
                 : player.getName() + "'s turn");
         currentPlayerLabel.setForeground(accent);
+        turnBeacon.setAccent(accent);
+        syncTurnPulse();
         currentPlayerLabel.setToolTipText(
                 player == null ? null : "Player: " + player.getName());
 
@@ -526,6 +544,54 @@ public class GameView extends JPanel implements GameStateListener {
                 BorderFactory.createMatteBorder(0, 5, 0, 0, accent),
                 BorderFactory.createEmptyBorder(6, 8, 6, 8)));
 
+    }
+
+    private void syncTurnPulse() {
+        if (displayedPlayer != null && isShowing() && !resultDisplayed
+                && displayedPhase != TurnPhase.GAME_FINISHED) {
+            if (!turnPulse.isRunning()) turnPulse.start();
+        } else {
+            turnPulse.stop();
+        }
+    }
+
+    private static final class TurnBeacon extends javax.swing.JComponent {
+        private Color accent = GOLD;
+        private int frame;
+
+        TurnBeacon() {
+            setPreferredSize(new Dimension(36, 42));
+        }
+
+        void setAccent(Color color) {
+            if (!accent.equals(color)) {
+                accent = color;
+                frame = 0;
+                repaint();
+            }
+        }
+
+        void advance() {
+            frame = (frame + 1) % 18;
+            repaint();
+        }
+
+        @Override
+        protected void paintComponent(Graphics graphics) {
+            Graphics2D g = (Graphics2D) graphics.create();
+            try {
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                int x = getWidth() / 2;
+                int y = getHeight() / 2;
+                int radius = 12 + (int) (3 * Math.sin(frame * Math.PI / 9));
+                g.setColor(new Color(accent.getRed(), accent.getGreen(), accent.getBlue(), 80));
+                g.fillOval(x - radius, y - radius, radius * 2, radius * 2);
+                g.setColor(accent);
+                g.fillOval(x - 6, y - 6, 12, 12);
+            } finally {
+                g.dispose();
+            }
+        }
     }
 
     /**
@@ -899,6 +965,7 @@ private void animateDiceRoll() {
             return;
         }
         stopDisplayTimer();
+        turnPulse.stop();
         setRollEnabled(false);
         setTokenSelectionEnabled(false);
         setActionInstruction(null);
