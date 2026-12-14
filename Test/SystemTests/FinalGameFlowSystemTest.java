@@ -3,6 +3,9 @@ package SystemTests;
 import static org.junit.jupiter.api.Assertions.*;
 import static SystemTests.SystemTestSupport.*;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -15,6 +18,7 @@ import javax.swing.SwingUtilities;
 
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import Model.*;
 import View.GameView;
@@ -61,6 +65,80 @@ class FinalGameFlowSystemTest {
             assertFalse(history.calledOnEdt);
             assertEquals(List.of("RED", "BLUE"), history.result.getRankedPlayerNames());
             assertEquals(f.game().getGameId(), history.result.getGameId());
+            f.assertHealthy();
+        }
+    }
+
+    @Test
+    void identicalNamesUseRankedColorsOnScreenAndOriginalNamesInHistory(@TempDir Path directory)
+            throws Exception {
+        try (Fixture f = new Fixture(Difficulty.EASY)) {
+            Path csv = directory.resolve("Game.csv");
+            var history = new CsvGameHistoryRepository(csv, ZoneOffset.UTC);
+            ResultViewSpy view = attachResultView(f);
+            edt(() -> {
+                f.controller.setGameHistoryRepository(history);
+                f.controller.startGame(new GameSettings(List.of(
+                        new PlayerConfig("Dana", PlayerColor.RED),
+                        new PlayerConfig("Dana", PlayerColor.BLUE)), Difficulty.EASY));
+                return null;
+            });
+
+            f.roll(1, null);
+            assertSame(f.blue(), f.game().getCurrentPlayer());
+            finishOnHomeSquare(f, f.blue());
+
+            assertCompleted(f, List.of(f.blue(), f.red()));
+            assertTrue(f.messages().contains("Winner: Dana (BLUE)\n\nFinal ranking:\n"
+                    + "1. Dana (BLUE)\n2. Dana (RED)\n"));
+            assertTrue(view.successDisplayed.await(5, TimeUnit.SECONDS));
+            assertEquals(List.of("Dana", "Dana"), history.loadAll().getFirst().getRankedPlayerNames());
+            List<String> rows = Files.readAllLines(csv);
+            assertEquals(2, rows.size());
+            List<String> fields = List.of(rows.get(1).split(",", -1));
+            assertEquals(8, fields.size());
+            assertEquals(List.of("Dana", "Dana", "N/A", "N/A"), fields.subList(3, 7));
+            f.assertHealthy();
+        }
+    }
+
+    @Test
+    void generatedColorSuffixCannotHideTheWinnerBehindAnIdenticalLabel(@TempDir Path directory)
+            throws Exception {
+        try (Fixture f = new Fixture(Difficulty.EASY)) {
+            Path csv = directory.resolve("Game.csv");
+            var history = new CsvGameHistoryRepository(csv, ZoneOffset.UTC);
+            ResultViewSpy view = attachResultView(f);
+            edt(() -> {
+                f.controller.setGameHistoryRepository(history);
+                f.controller.startGame(new GameSettings(List.of(
+                        new PlayerConfig("Dana", PlayerColor.RED),
+                        new PlayerConfig("Dana", PlayerColor.BLUE),
+                        new PlayerConfig("Dana (BLUE)", PlayerColor.GREEN)), Difficulty.EASY));
+                return null;
+            });
+            Player green = f.game().getPlayers().get(2);
+
+            f.roll(1, null); // RED passes, then BLUE finishes first.
+            assertSame(f.blue(), f.game().getCurrentPlayer());
+            finishOnHomeSquare(f, f.blue());
+            assertSame(green, f.game().getCurrentPlayer());
+            f.roll(1, null);
+            assertSame(f.red(), f.game().getCurrentPlayer());
+            finishOnHomeSquare(f, f.red());
+
+            assertCompleted(f, List.of(f.blue(), f.red(), green));
+            assertTrue(view.successDisplayed.await(5, TimeUnit.SECONDS));
+            String summary = f.messages();
+            assertTrue(summary.contains("Winner: BLUE: Dana\n\nFinal ranking:\n"
+                    + "1. BLUE: Dana\n2. RED: Dana\n3. GREEN: Dana (BLUE)\n"), summary);
+            List<String> originalNames = List.of("Dana", "Dana", "Dana (BLUE)");
+            assertEquals(originalNames, history.loadAll().getFirst().getRankedPlayerNames());
+            List<String> rows = Files.readAllLines(csv);
+            assertEquals(2, rows.size());
+            List<String> fields = List.of(rows.get(1).split(",", -1));
+            assertEquals(8, fields.size());
+            assertEquals(originalNames, fields.subList(3, 6));
             f.assertHealthy();
         }
     }
@@ -421,19 +499,22 @@ class FinalGameFlowSystemTest {
         private final CountDownLatch failureDisplayed = new CountDownLatch(1);
         private GameResult result;
 
-        @Override public void showGameResult(GameResult result) {
+        @Override public void showGameResult(GameResult result, List<PlayerColor> rankedColors) {
+            super.showGameResult(result, rankedColors);
             this.result = result;
         }
 
         @Override public void showSaveSuccess() {
             assertTrue(SwingUtilities.isEventDispatchThread());
             assertNotNull(result, "Result must be presented before confirming the save");
+            super.showSaveSuccess();
             successDisplayed.countDown();
         }
 
         @Override public void showSaveError(String message) {
             assertTrue(SwingUtilities.isEventDispatchThread());
             assertNotNull(result, "Result must be presented before the error");
+            super.showSaveError(message);
             failureDisplayed.countDown();
         }
     }
