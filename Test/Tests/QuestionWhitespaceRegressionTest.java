@@ -63,12 +63,24 @@ class QuestionWhitespaceRegressionTest {
             statement.setString(1, "\u00A0");
             assertEquals(1, statement.executeUpdate());
         }
+        var before = rawContents(database);
+        assertEquals(2, before.size());
         assertThrows(StorageException.class, repository::loadAll);
+        assertEquals(before, rawContents(database),
+                "A failed read must preserve every stored field, including the invalid value.");
+    }
+    private static List<List<Object>> rawContents(Path database) throws Exception {
+        List<List<Object>> result = new java.util.ArrayList<>();
         try (var connection = DriverManager.getConnection("jdbc:sqlite:" + database);
              var statement = connection.createStatement();
-             var rows = statement.executeQuery("SELECT COUNT(*) FROM questions")) {
-            assertTrue(rows.next());
-            assertEquals(2, rows.getInt(1));
+             var rows = statement.executeQuery("SELECT * FROM questions ORDER BY id")) {
+            int columns = rows.getMetaData().getColumnCount();
+            while (rows.next()) {
+                List<Object> row = new java.util.ArrayList<>();
+                for (int i = 1; i <= columns; i++) row.add(rows.getObject(i));
+                result.add(row);
+            }
         }
+        return result;
     }
 }
