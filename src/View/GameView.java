@@ -36,6 +36,7 @@ import java.awt.event.ActionListener;
 import java.awt.event.HierarchyEvent;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.function.IntConsumer;
 import java.util.function.LongSupplier;
@@ -860,9 +861,19 @@ private void animateDiceRoll() {
     }
 
     public void showGameResult(GameResult result) {
+        showGameResult(result, List.of());
+    }
+
+    /** Displays colors in ranking order when a name appears more than once. */
+    public void showGameResult(GameResult result, List<PlayerColor> rankedColors) {
         java.util.Objects.requireNonNull(result, "Game result is required");
+        List<String> names = result.getRankedPlayerNames();
+        List<PlayerColor> colors = List.copyOf(rankedColors);
+        if (!colors.isEmpty() && colors.size() != names.size()) {
+            throw new IllegalArgumentException("A color is required for each ranked player");
+        }
         if (!SwingUtilities.isEventDispatchThread()) {
-            SwingUtilities.invokeLater(() -> showGameResult(result));
+            SwingUtilities.invokeLater(() -> showGameResult(result, colors));
             return;
         }
         if (resultDisplayed && displayedResult.getGameId().equals(result.getGameId())) return;
@@ -872,10 +883,18 @@ private void animateDiceRoll() {
         long seconds = result.getDuration().getSeconds();
         String duration = String.format(java.util.Locale.ROOT, "%02d:%02d:%02d",
                 seconds / 3600, (seconds / 60) % 60, seconds % 60);
+        List<String> labels = new ArrayList<>(names.size());
+        for (int i = 0; i < names.size(); i++) {
+            String name = names.get(i);
+            if (!colors.isEmpty() && Collections.frequency(names, name) > 1) {
+                name += " (" + colors.get(i).name() + ")";
+            }
+            labels.add(name);
+        }
         StringBuilder summary = new StringBuilder("Winner: ")
-                .append(result.getRankedPlayerNames().get(0)).append("\n\nFinal ranking:\n");
-        for (int i = 0; i < result.getRankedPlayerNames().size(); i++) {
-            summary.append(i + 1).append(". ").append(result.getRankedPlayerNames().get(i)).append('\n');
+                .append(labels.getFirst()).append("\n\nFinal ranking:\n");
+        for (int i = 0; i < labels.size(); i++) {
+            summary.append(i + 1).append(". ").append(labels.get(i)).append('\n');
         }
         summary.append("\nDifficulty: ").append(result.getDifficulty())
                 .append("\nDuration: ").append(duration);

@@ -178,6 +178,8 @@ gameID,difficulty,timestamp(DD/MM/YYYY; HH:MM:SS),1st_place_name,2nd_place_name,
   at completion. Unused ranking positions contain `N/A`.
 - The header deliberately retains the specified spelling `4rd_place_name`.
 - Names containing CSV delimiters, quotes or line breaks are escaped correctly.
+- The final ranking adds a color to duplicate names on screen. Game history stores
+  the original names in the eight-column format, so identical names appear alike there.
 - History is created on the first successful save; existing records are preserved.
 - Corrupt history and write failures are surfaced to the user rather than reported
   as successful operations.
