@@ -4,8 +4,10 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -29,8 +31,9 @@ import java.util.UUID;
  *   by GameSettings.
  * - User interactions and game flow are handled by GameController.
  *
- * Game performs basic constructor validation but does not duplicate
- * validation or game rules owned by other components.
+ * Game enforces aggregate invariants at construction (matching board
+ * difficulty, unique player colors and unique token IDs), without
+ * duplicating movement or turn rules owned by other components.
  *
  * Iteration 3 adds completion, ranking and timing without moving
  * turn management, movement, special effects or persistence into Game.
@@ -98,6 +101,25 @@ public class Game {
                 board, "board is required");
         this.difficulty = Objects.requireNonNull(
                 difficulty, "difficulty is required");
+
+        if (this.board.getDifficulty() != this.difficulty) {
+            throw new IllegalArgumentException(
+                    "Board difficulty must match game difficulty");
+        }
+        Set<PlayerColor> colors = new HashSet<>();
+        Set<Integer> tokenIds = new HashSet<>();
+        for (Player player : this.players) {
+            if (!colors.add(player.getColor())) {
+                throw new IllegalArgumentException(
+                        "Player colors must be unique");
+            }
+            for (Token token : player.getTokens()) {
+                if (!tokenIds.add(token.getId())) {
+                    throw new IllegalArgumentException(
+                            "Token IDs must be unique in a game");
+                }
+            }
+        }
 
         Objects.requireNonNull(
                 moveAvailability, "moveAvailability is required");

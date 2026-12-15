@@ -109,17 +109,37 @@ The administrator configuration is local to each installation:
   16-byte salt, a 256-bit hash and 600,000 iterations. No plaintext administrator
   password is embedded in the source code.
 
-If the administrator configuration is not already installed, Python 3 can be
-used once to create a local configuration with a password of your choice:
+Before using **Question Management** for the first time on a computer, create
+the local administrator configuration using the supplied Java setup utility.
+No Python installation is required.
+
+**From the packaged release:** open a system terminal in the directory containing
+`TIGGER.jar` (use the actual JAR filename if different), then run:
 
 ```sh
-python -c "import os, base64, getpass, hashlib, secrets; from pathlib import Path; p=Path.home()/'.tigger'/'admin.properties'; password=getpass.getpass('Set administrator password: '); assert password, 'Password must not be empty'; salt=secrets.token_bytes(16); h=hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt, 600000, 32); p.parent.mkdir(parents=True, exist_ok=True); f=os.fdopen(os.open(p, os.O_WRONLY|os.O_CREAT|os.O_EXCL, 0o600),'w',encoding='ascii'); f.write('hash='+base64.b64encode(h).decode()+'\nsalt='+base64.b64encode(salt).decode()+'\niterations=600000\n'); f.close(); print(p)"
+java -cp TIGGER.jar Model.AdminPasswordSetup
 ```
 
-This command refuses to overwrite an existing configuration. Restart TIGGER
-after creating it, open **Question Management** and enter the password you chose.
-Python is not required for ordinary play. If the configuration is missing or
-invalid, administrator access is disabled while ordinary games remain available.
+**From Eclipse on Windows:** build the project first, then open Command Prompt
+or PowerShell in the project root and run:
+
+```cmd
+java -cp "bin;lib/*" Model.AdminPasswordSetup
+```
+
+Replace `bin` if the Eclipse Java Build Path uses a different output directory.
+On macOS/Linux use `"bin:lib/*"` as the classpath instead.
+
+Use a system terminal, not the Eclipse Run console, because the utility requires
+`System.console()`. Enter a non-empty password and confirm it when prompted.
+Password characters are not displayed while typing. On success the utility
+prints `Administrator configuration created successfully.`
+
+The utility refuses to overwrite an existing configuration. Restart TIGGER,
+select **Question Management** and enter the password you chose. If you use the
+optional `tigger.dataDir` override, pass the same property to both the setup
+utility and the game. If the configuration is missing or invalid, administrator
+access remains disabled while ordinary games remain available.
 
 Never commit administrator credentials or a personal `admin.properties` file.
 For assessment, arrange the administrator configuration and access instructions
@@ -158,6 +178,8 @@ gameID,difficulty,timestamp(DD/MM/YYYY; HH:MM:SS),1st_place_name,2nd_place_name,
   at completion. Unused ranking positions contain `N/A`.
 - The header deliberately retains the specified spelling `4rd_place_name`.
 - Names containing CSV delimiters, quotes or line breaks are escaped correctly.
+- The final ranking adds a color to duplicate names on screen. Game history stores
+  the original names in the eight-column format, so identical names appear alike there.
 - History is created on the first successful save; existing records are preserved.
 - Corrupt history and write failures are surfaced to the user rather than reported
   as successful operations.

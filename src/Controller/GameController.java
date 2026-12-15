@@ -35,6 +35,7 @@ import Model.PendingEventType;
 import Model.PendingEventPhase;
 import Model.Difficulty;
 import Model.Player;
+import Model.PlayerColor;
 import Model.PlayerConfig;
 import Model.Question;
 import Model.QuestionService;
@@ -75,8 +76,10 @@ public final class GameController {
     private boolean processingAction;
     private GameHistoryRepository historyRepository;
     private UUID resultHandledGameId;
-    private GameResult finalResult;
+    private FinalResult finalResult;
     private SaveStatus saveStatus;
+
+    private record FinalResult(GameResult history, List<PlayerColor> rankedColors) { }
 
     private enum SaveStatus {
         SAVING, SAVED, FAILED
@@ -830,7 +833,7 @@ public final class GameController {
             return;
         }
 
-        GameResult result = buildGameResult();
+        FinalResult result = buildFinalResult();
         GameHistoryRepository repository = historyRepository;
         finalResult = result;
         resultHandledGameId = gameId;
@@ -850,22 +853,27 @@ public final class GameController {
             reportDisplayFailure(displayFailure);
         } finally {
             if (repository != null) {
-                saveGameResult(repository, result);
+                saveGameResult(repository, result.history());
             }
         }
     }
 
-    private GameResult buildGameResult() {
-        List<String> rankedNames = game.getFinalRanking().stream()
+    private FinalResult buildFinalResult() {
+        List<Player> ranking = game.getFinalRanking();
+        List<String> rankedNames = ranking.stream()
                 .map(Player::getName)
                 .toList();
-        return new GameResult(game.getGameId(), game.getDifficulty(),
+        List<PlayerColor> rankedColors = ranking.stream()
+                .map(Player::getColor)
+                .toList();
+        GameResult history = new GameResult(game.getGameId(), game.getDifficulty(),
                 game.getStartTime(), rankedNames, game.getDuration());
+        return new FinalResult(history, rankedColors);
     }
 
     private void renderFinalResult() {
         if (gameView != null) {
-            gameView.showGameResult(finalResult);
+            gameView.showGameResult(finalResult.history(), finalResult.rankedColors());
             renderSaveStatus();
         }
     }

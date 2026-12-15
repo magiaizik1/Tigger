@@ -1,5 +1,9 @@
 package Controller;
 
+import Model.AdminAuthConfig;
+import Model.CsvGameHistoryRepository;
+import Model.SqliteQuestionRepository;
+import Model.Board;
 import Model.BoardGenerator;
 import Model.BoardPath;
 import Model.BoardPosition;
@@ -17,9 +21,13 @@ import Model.PlayerConfig;
 import Model.StorageException;
 import Model.Token;
 import Model.TurnPhase;
+import View.AdminLoginView;
+import View.GameHistoryView;
 import View.GameView;
 import View.GameSetupView;
 import View.StartView;
+import java.nio.file.Path;
+import java.time.ZoneOffset;
 import java.awt.Component;
 import java.awt.Container;
 import java.awt.GraphicsEnvironment;
@@ -30,7 +38,10 @@ import java.util.function.BooleanSupplier;
 import javax.swing.JButton;
 import javax.swing.JDialog;
 import javax.swing.JFrame;
+import javax.swing.JLabel;
+import javax.swing.JPasswordField;
 import javax.swing.JTextField;
+import org.junit.jupiter.api.io.TempDir;
 import javax.swing.Timer;
 import org.junit.jupiter.api.Tag;
 import java.util.List;
@@ -173,6 +184,106 @@ class MainExitGuardTest {
         exerciseProductionExit(true);
     }
 
+    @Test
+    @Tag("desktop")
+    void productionMenuRoutesAndCancelledLogin(@TempDir Path temp) throws Exception {
+        assumeFalse(GraphicsEnvironment.isHeadless(), "Requires a graphical desktop.");
+        Path config = temp.resolve("admin.properties");
+        AdminAuthConfig.initialize(config, "test-only-password".toCharArray());
+        var auth = AdminAuthConfig.load(config).orElseThrow();
+        var bank = new SqliteQuestionRepository(temp.resolve("bank.db"));
+        var history = new CsvGameHistoryRepository(temp.resolve("games.csv"), ZoneOffset.UTC);
+        JFrame frame = edt(() -> Main.openApplication(bank, history, auth, new Dice()).frame());
+        try {
+            edt(() -> {
+                StartView start = component(frame, StartView.class);
+                assertScreen(frame, StartView.class);
+                button(start, "Game History").doClick(0);
+                assertScreen(frame, GameHistoryView.class);
+                button(component(frame, GameHistoryView.class), "Back").doClick(0);
+                assertScreen(frame, StartView.class);
+                button(start, "Question Management").doClick(0);
+                assertScreen(frame, AdminLoginView.class);
+                AdminLoginView login = component(frame, AdminLoginView.class);
+                JPasswordField password = component(login, JPasswordField.class);
+                password.setText("test-only-password");
+                button(login, "LOGIN").doClick(0);
+                assertFalse(password.isEnabled());
+                button(login, "CANCEL").doClick(0);
+                assertScreen(frame, StartView.class);
+
+                // The next login goes through the same serialized authentication path.
+                button(start, "Question Management").doClick(0);
+                assertEquals(0, password.getPassword().length);
+                password.setText("wrong-password");
+                button(login, "LOGIN").doClick(0);
+                return null;
+            });
+            awaitEdt(() -> components(component(frame, AdminLoginView.class), JLabel.class)
+                    .stream().anyMatch(label -> label.getText() != null
+                            && label.getText().startsWith("Login failed")));
+            edt(() -> {
+                assertScreen(frame, AdminLoginView.class);
+                button(component(frame, AdminLoginView.class), "CANCEL").doClick(0);
+                assertScreen(frame, StartView.class);
+                button(component(frame, StartView.class), "New Game").doClick(0);
+                assertScreen(frame, GameSetupView.class);
+                button(component(frame, GameSetupView.class), "BACK").doClick(0);
+                assertScreen(frame, StartView.class);
+                return null;
+            });
+        } finally {
+            edt(() -> {
+                frame.dispatchEvent(new WindowEvent(frame, WindowEvent.WINDOW_CLOSING));
+                frame.dispose();
+                return null;
+            });
+        }
+    }
+
+    private static void assertScreen(JFrame frame, Class<?> expected) {
+        var visible = java.util.Arrays.stream(frame.getContentPane().getComponents())
+                .filter(Component::isShowing).toList();
+        assertEquals(1, visible.size());
+        assertInstanceOf(expected, visible.getFirst());
+    }
+
+    @Test
+    void compactHardBoardUsesOwnerNumbersAndHonorsSelectionGate() throws Exception {
+        edt(() -> {
+            GameView view = new GameView();
+            view.setSize(800, 680);
+            Board board = new BoardGenerator().createBoard(Difficulty.HARD);
+            view.setBoard(board);
+            Player player = new Player("<html>דנה", PlayerColor.BLUE, 9);
+            for (Token token : player.getTokens()) {
+                token.enterCommonPath(board.getStartPosition(player.getColor()));
+            }
+            view.setTokens(player.getTokens());
+            view.setCurrentPlayer(player);
+            view.doLayout();
+            view.getBoardView().getParent().doLayout();
+            assertTrue(view.getBoardView().getWidth() > 300);
+            JLabel turn = components(view, JLabel.class).stream()
+                    .filter(l -> "<html>דנה's turn".equals(l.getText())).findFirst().orElseThrow();
+            assertNull(turn.getClientProperty("html"));
+            List<Integer> choices = new java.util.ArrayList<>();
+            view.setTokenSelectionAction(choices::add);
+            view.setTokenSelectionEnabled(true);
+            for (int i = 1; i <= 4; i++) button(view, String.valueOf(i)).doClick(0);
+            assertEquals(List.of(9, 10, 11, 12), choices);
+            player.getTokens().getFirst().finish();
+            view.setTokenSelectionEnabled(true);
+            assertFalse(button(view, "1").isEnabled());
+            view.setTokenSelectionEnabled(false);
+            button(view, "2").doClick(0);
+            assertEquals(4, choices.size());
+            view.setBoard(new BoardGenerator().createBoard(Difficulty.EASY));
+            assertFalse(button(view, "2").getParent().isVisible());
+            return null;
+        });
+    }
+
     private void exerciseProductionExit(boolean closeAfterSave) throws Exception {
         assumeFalse(GraphicsEnvironment.isHeadless(), "Requires a graphical desktop.");
         CountDownLatch appendStarted = new CountDownLatch(1);
@@ -280,6 +391,24 @@ class MainExitGuardTest {
                 assertNull(controller.getGame());
                 return null;
             });
+            if (!closeAfterSave) {
+                edt(() -> {
+                    button(component(frame, StartView.class), "New Game").doClick(0);
+                    button(component(frame, GameSetupView.class), "START GAME").doClick(0);
+                    return null;
+                });
+                awaitEdt(() -> controller.getGame() != null && view.isShowing());
+                edt(() -> {
+                    Game next = controller.getGame();
+                    assertNotEquals(finished.getGameId(), next.getGameId());
+                    assertFalse(next.getStartTime().isBefore(finished.getEndTime()));
+                    assertNull(next.getCurrentRoll());
+                    assertFalse(view.isResultDisplayed());
+                    assertTrue(controller.tryAbandonGame());
+                    view.endGameDisplay();
+                    return null;
+                });
+            }
         } finally {
             releaseAppend.countDown();
             edt(() -> {

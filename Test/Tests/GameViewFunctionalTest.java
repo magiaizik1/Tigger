@@ -765,8 +765,8 @@ class GameViewFunctionalTest {
 
             publisher.publish(game); // No game or current-player change.
             int[] refreshedPixels = visibleState(view).pixels();
-            assertTrue(java.util.Arrays.equals(
-                    selectedPixels, refreshedPixels),
+            assertArrayEquals(
+                    selectedPixels, refreshedPixels,
                     "Publishing unchanged game state must preserve selection");
         });
     }
@@ -805,16 +805,16 @@ class GameViewFunctionalTest {
 
             // Simulates the controller rejecting the provisional selection.
             view.setSelectedToken(null);
-            assertTrue(java.util.Arrays.equals(
-                    unselectedPixels, visibleState(view).pixels()),
+            assertArrayEquals(
+                    unselectedPixels, visibleState(view).pixels(),
                     "Explicit rejection must remove the selection outline");
 
             click(boardView, tokenPoint);
             assertFalse(java.util.Arrays.equals(
                     unselectedPixels, visibleState(view).pixels()));
             view.setTokenSelectionEnabled(false);
-            assertTrue(java.util.Arrays.equals(
-                    unselectedPixels, visibleState(view).pixels()),
+            assertArrayEquals(
+                    unselectedPixels, visibleState(view).pixels(),
                     "Disabling selection must clear any previous highlight");
         });
     }

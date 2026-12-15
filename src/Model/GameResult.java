@@ -14,6 +14,7 @@ import java.util.UUID;
 public final class GameResult {
 
     private final UUID gameId;
+    private final String legacyGameId;
     private final Difficulty difficulty;
     private final Instant startedAt;
     private final List<String> rankedPlayerNames;
@@ -29,7 +30,16 @@ public final class GameResult {
                       Instant startedAt,
                       List<String> rankedPlayerNames,
                       Duration duration) {
+        this(gameId, difficulty, startedAt, rankedPlayerNames, duration, null);
+    }
 
+    /** Restores a result with its original numeric identifier from CSV history. */
+    GameResult(UUID gameId,
+               Difficulty difficulty,
+               Instant startedAt,
+               List<String> rankedPlayerNames,
+               Duration duration,
+               String legacyGameId) {
         if (gameId == null || difficulty == null
                 || startedAt == null
                 || rankedPlayerNames == null
@@ -61,6 +71,7 @@ public final class GameResult {
         }
 
         this.gameId = gameId;
+        this.legacyGameId = legacyGameId;
         this.difficulty = difficulty;
         this.startedAt = startedAt;
         this.rankedPlayerNames = List.copyOf(rankedPlayerNames);
@@ -69,6 +80,11 @@ public final class GameResult {
 
     public UUID getGameId() {
         return gameId;
+    }
+
+    /** Returns the identifier used in the history file and on the history screen. */
+    public String getHistoryGameId() {
+        return legacyGameId == null ? gameId.toString() : legacyGameId;
     }
 
     public Difficulty getDifficulty() {
@@ -99,6 +115,7 @@ public final class GameResult {
         }
 
         return gameId.equals(result.gameId)
+                && Objects.equals(legacyGameId, result.legacyGameId)
                 && difficulty == result.difficulty
                 && startedAt.equals(result.startedAt)
                 && rankedPlayerNames.equals(result.rankedPlayerNames)
@@ -109,6 +126,7 @@ public final class GameResult {
     public int hashCode() {
         return Objects.hash(
             gameId,
+            legacyGameId,
             difficulty,
             startedAt,
             rankedPlayerNames,

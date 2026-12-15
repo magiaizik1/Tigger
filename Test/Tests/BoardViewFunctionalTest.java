@@ -640,13 +640,6 @@ class BoardViewFunctionalTest {
         SwingUtilities.invokeAndWait(() -> {
             for (Difficulty level : Difficulty.values()) {
                 Board original = TestBoards.create(level);
-                BoardPosition normal = TestBoards.pos(
-                        TestBoards.outer(level), 4);
-
-                assertEquals(
-                        SquareType.NORMAL,
-                        original.getSquare(normal).getType());
-
                 List<BoardPosition> targets = new ArrayList<>();
                 targets.add(TestBoards.pos(TestBoards.outer(level), 3));
                 if (level != Difficulty.EASY) {
@@ -660,6 +653,12 @@ class BoardViewFunctionalTest {
                                     || type == SquareType.SURPRISE
                                     || type == SquareType.ARROW,
                             "Fixture precondition: " + target);
+
+                    BoardPosition normal = TestBoards.pos(target.pathId(), 4);
+
+                    assertEquals(
+                            SquareType.NORMAL,
+                            original.getSquare(normal).getType());
 
                     Board swapped = swapSquareContents(original, target, normal);
                     BoardView view = view(original, null, List.of());

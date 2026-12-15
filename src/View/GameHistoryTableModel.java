@@ -87,7 +87,7 @@ public final class GameHistoryTableModel extends AbstractTableModel {
         GameResult result = results.get(row);
 
         return switch (column) {
-            case 0 -> result.getGameId().toString();
+            case 0 -> result.getHistoryGameId();
             case 1 -> result.getDifficulty().name();
             case 2 -> DATE_FORMATTER.format(
                 result.getStartedAt().atZone(zone)

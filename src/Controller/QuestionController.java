@@ -308,8 +308,8 @@ public final class QuestionController {
                 install(new OpponentSelectionView(
                         "Choose an opponent",
                         choices,
-                        player -> player.getName()
-                                + " (" + player.getColor() + ")",
+                        // Keep the unique color visible even when Swing clips a long name.
+                        player -> player.getColor() + " (" + player.getName() + ")",
                         player -> runInput(
                                 event,
                                 () -> resolver.submitOpponentChoice(
@@ -366,7 +366,8 @@ public final class QuestionController {
                         "Roll: " + event.getOpponentRoll()
                                 + " — choose an opponent token",
                         choices,
-                        token -> "Token " + token.getId()
+                        token -> "Token "
+                                + (token.getOwner().getTokens().indexOf(token) + 1)
                                 + " (" + token.getOwner().getName() + ")",
                         token -> runInput(
                                 event,
@@ -412,7 +413,8 @@ public final class QuestionController {
 
         var token = event.getSourceToken();
         int tokenNumber = token.getOwner().getTokens().indexOf(token) + 1;
-        holder[0].setQuestionContext(event.getActingPlayer().getName()
+        // A fixed prefix keeps a player-supplied <html> tag literal in JLabel.
+        holder[0].setQuestionContext("Player " + event.getActingPlayer().getName()
                 + " answers — effect applies to " + token.getOwner().getName()
                 + ", Token " + tokenNumber);
 

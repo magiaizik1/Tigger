@@ -3,6 +3,9 @@ package SystemTests;
 import static org.junit.jupiter.api.Assertions.*;
 import static SystemTests.SystemTestSupport.*;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -15,6 +18,7 @@ import javax.swing.SwingUtilities;
 
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import Model.*;
 import View.GameView;
@@ -66,6 +70,80 @@ class FinalGameFlowSystemTest {
     }
 
     @Test
+    void identicalNamesUseRankedColorsOnScreenAndOriginalNamesInHistory(@TempDir Path directory)
+            throws Exception {
+        try (Fixture f = new Fixture(Difficulty.EASY)) {
+            Path csv = directory.resolve("Game.csv");
+            var history = new CsvGameHistoryRepository(csv, ZoneOffset.UTC);
+            ResultViewSpy view = attachResultView(f);
+            edt(() -> {
+                f.controller.setGameHistoryRepository(history);
+                f.controller.startGame(new GameSettings(List.of(
+                        new PlayerConfig("Dana", PlayerColor.RED),
+                        new PlayerConfig("Dana", PlayerColor.BLUE)), Difficulty.EASY));
+                return null;
+            });
+
+            f.roll(1, null);
+            assertSame(f.blue(), f.game().getCurrentPlayer());
+            finishOnHomeSquare(f, f.blue());
+
+            assertCompleted(f, List.of(f.blue(), f.red()));
+            assertTrue(f.messages().contains("Winner: Dana (BLUE)\n\nFinal ranking:\n"
+                    + "1. Dana (BLUE)\n2. Dana (RED)\n"));
+            assertTrue(view.successDisplayed.await(5, TimeUnit.SECONDS));
+            assertEquals(List.of("Dana", "Dana"), history.loadAll().getFirst().getRankedPlayerNames());
+            List<String> rows = Files.readAllLines(csv);
+            assertEquals(2, rows.size());
+            List<String> fields = List.of(rows.get(1).split(",", -1));
+            assertEquals(8, fields.size());
+            assertEquals(List.of("Dana", "Dana", "N/A", "N/A"), fields.subList(3, 7));
+            f.assertHealthy();
+        }
+    }
+
+    @Test
+    void generatedColorSuffixCannotHideTheWinnerBehindAnIdenticalLabel(@TempDir Path directory)
+            throws Exception {
+        try (Fixture f = new Fixture(Difficulty.EASY)) {
+            Path csv = directory.resolve("Game.csv");
+            var history = new CsvGameHistoryRepository(csv, ZoneOffset.UTC);
+            ResultViewSpy view = attachResultView(f);
+            edt(() -> {
+                f.controller.setGameHistoryRepository(history);
+                f.controller.startGame(new GameSettings(List.of(
+                        new PlayerConfig("Dana", PlayerColor.RED),
+                        new PlayerConfig("Dana", PlayerColor.BLUE),
+                        new PlayerConfig("Dana (BLUE)", PlayerColor.GREEN)), Difficulty.EASY));
+                return null;
+            });
+            Player green = f.game().getPlayers().get(2);
+
+            f.roll(1, null); // RED passes, then BLUE finishes first.
+            assertSame(f.blue(), f.game().getCurrentPlayer());
+            finishOnHomeSquare(f, f.blue());
+            assertSame(green, f.game().getCurrentPlayer());
+            f.roll(1, null);
+            assertSame(f.red(), f.game().getCurrentPlayer());
+            finishOnHomeSquare(f, f.red());
+
+            assertCompleted(f, List.of(f.blue(), f.red(), green));
+            assertTrue(view.successDisplayed.await(5, TimeUnit.SECONDS));
+            String summary = f.messages();
+            assertTrue(summary.contains("Winner: BLUE: Dana\n\nFinal ranking:\n"
+                    + "1. BLUE: Dana\n2. RED: Dana\n3. GREEN: Dana (BLUE)\n"), summary);
+            List<String> originalNames = List.of("Dana", "Dana", "Dana (BLUE)");
+            assertEquals(originalNames, history.loadAll().getFirst().getRankedPlayerNames());
+            List<String> rows = Files.readAllLines(csv);
+            assertEquals(2, rows.size());
+            List<String> fields = List.of(rows.get(1).split(",", -1));
+            assertEquals(8, fields.size());
+            assertEquals(originalNames, fields.subList(3, 6));
+            f.assertHealthy();
+        }
+    }
+
+    @Test
     void directFinishSurpriseAppliesOnlyAfterNoticeAcknowledgement() {
         try (Fixture f = new Fixture(Difficulty.MEDIUM, eventBoard(Difficulty.MEDIUM, Difficulty.EASY))) {
             f.start();
@@ -84,6 +162,67 @@ class FinalGameFlowSystemTest {
             assertTrue(last.isFinished());
             assertCompleted(f, List.of(f.red(), f.blue()));
             assertNotNull(f.game().getEndTime());
+            f.assertHealthy();
+        }
+    }
+
+    @Test
+    void questionThenDirectFinishEndsGameAndAppendsOnce() throws Exception {
+        Difficulty level = Difficulty.MEDIUM;
+        Board board = eventBoard(level, Difficulty.EASY);
+        board = swap(board, pos(level, 49), pos(level, 45));
+
+        try (Fixture f = new Fixture(level, board)) {
+            HistorySpy history = new HistorySpy(false);
+            attachHistory(f, history);
+            var terminal = new AtomicReference<LandingResolution>();
+            edt(() -> {
+                f.controller.setStateChangedAction(() -> {
+                    Game game = f.controller.getGame();
+                    if (game != null) {
+                        f.landings.getCurrentResolution(game)
+                                .filter(result -> result.getStatus() == LandingStatus.CHAIN_COMPLETED)
+                                .ifPresent(terminal::set);
+                        f.publisher.publish(game);
+                    }
+                });
+                return null;
+            });
+            f.start();
+            Token last = leaveFirstToken(f, f.red());
+            f.common(last, 43);
+            f.surprise(0);
+            f.roll(1, 2);
+            f.select(last);
+
+            assertTrue(f.hasQuestion());
+            f.assertPosition(last, 44);
+            f.click("B");
+            f.assertPosition(last, 45);
+            f.click("Continue");
+
+            assertTrue(f.eventText().contains("directly to finish"));
+            assertFalse(last.isFinished());
+            assertNull(f.game().getEndTime());
+            assertEquals(0, history.attempts.get());
+            f.acknowledge();
+
+            assertTrue(last.isFinished());
+            assertCompleted(f, List.of(f.red(), f.blue()));
+            assertNotNull(f.game().getEndTime());
+            LandingResolution completed = terminal.get();
+            assertNotNull(completed, "Capture the actual completion resolution");
+            edt(() -> {
+                f.controller.handleLandingResolution(completed);
+                return null;
+            });
+
+            assertTrue(history.appended.await(5, TimeUnit.SECONDS));
+            assertFalse(history.duplicateAppend.await(250, TimeUnit.MILLISECONDS));
+            assertEquals(1, history.attempts.get());
+            assertEquals(f.game().getGameId(), history.result.getGameId());
+            assertEquals(level, history.result.getDifficulty());
+            assertEquals(List.of("RED", "BLUE"), history.result.getRankedPlayerNames());
             f.assertHealthy();
         }
     }
@@ -360,19 +499,22 @@ class FinalGameFlowSystemTest {
         private final CountDownLatch failureDisplayed = new CountDownLatch(1);
         private GameResult result;
 
-        @Override public void showGameResult(GameResult result) {
+        @Override public void showGameResult(GameResult result, List<PlayerColor> rankedColors) {
+            super.showGameResult(result, rankedColors);
             this.result = result;
         }
 
         @Override public void showSaveSuccess() {
             assertTrue(SwingUtilities.isEventDispatchThread());
             assertNotNull(result, "Result must be presented before confirming the save");
+            super.showSaveSuccess();
             successDisplayed.countDown();
         }
 
         @Override public void showSaveError(String message) {
             assertTrue(SwingUtilities.isEventDispatchThread());
             assertNotNull(result, "Result must be presented before the error");
+            super.showSaveError(message);
             failureDisplayed.countDown();
         }
     }
