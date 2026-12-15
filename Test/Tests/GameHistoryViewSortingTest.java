@@ -16,6 +16,26 @@ import static Tests.OfriTestSupport.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class GameHistoryViewSortingTest {
+    @Test void historyDefaultsToNewestFirstOnLoadAndRefresh() throws Exception {
+        GameResult oldest = result("2026-11-30T09:00:00Z", 1);
+        GameResult middle = result("2026-12-01T09:00:00Z", 1);
+        GameResult newest = result("2026-12-02T09:00:00Z", 1);
+        edt(() -> {
+            GameHistoryView view = new GameHistoryView(ZoneOffset.UTC);
+            JTable table = find(view, JTable.class, t -> true);
+            view.showLoading();
+            view.setResults(List.of(oldest, middle));
+            assertEquals(middle.getGameId().toString(), table.getValueAt(0, 0));
+            assertEquals(oldest.getGameId().toString(), table.getValueAt(1, 0));
+
+            view.showLoading();
+            view.setResults(List.of(middle, oldest, newest));
+            assertEquals(newest.getGameId().toString(), table.getValueAt(0, 0));
+            assertEquals(middle.getGameId().toString(), table.getValueAt(1, 0));
+            assertEquals(oldest.getGameId().toString(), table.getValueAt(2, 0));
+        });
+    }
+
     @Test void datesSortChronologicallyAcrossMonthBoundary() throws Exception {
         GameResult later = result("2026-12-01T09:00:00Z", 99);
         GameResult earlier = result("2026-11-30T09:00:00Z", 100);
