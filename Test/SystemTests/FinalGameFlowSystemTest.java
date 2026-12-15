@@ -421,6 +421,67 @@ class FinalGameFlowSystemTest {
         }
     }
 
+    @Test
+    void uncertainSaveDoesNotDuplicateCompletedGame(@TempDir Path directory) throws Exception {
+        try (Fixture f = new Fixture(Difficulty.EASY)) {
+            var csv = new CsvGameHistoryRepository(directory.resolve("Game.csv"), ZoneOffset.UTC);
+            var appendAttempts = new AtomicInteger();
+            var repeatedAppend = new CountDownLatch(1);
+            var terminal = new AtomicReference<LandingResolution>();
+            ResultViewSpy view = attachResultView(f);
+            edt(() -> {
+                f.controller.setGameHistoryRepository(new GameHistoryRepository() {
+                    @Override public void append(GameResult result) {
+                        if (appendAttempts.incrementAndGet() > 1) repeatedAppend.countDown();
+                        csv.append(result);
+                        throw new StorageException("Save acknowledgement lost after writing history");
+                    }
+
+                    @Override public List<GameResult> loadAll() {
+                        return csv.loadAll();
+                    }
+                });
+                f.controller.setStateChangedAction(() -> {
+                    Game game = f.controller.getGame();
+                    if (game != null) {
+                        f.landings.getCurrentResolution(game)
+                                .filter(result -> result.getStatus() == LandingStatus.NO_EVENT
+                                        || result.getStatus() == LandingStatus.CHAIN_COMPLETED)
+                                .ifPresent(terminal::set);
+                        f.publisher.publish(game);
+                    }
+                });
+                return null;
+            });
+            f.start();
+            finishOnHomeSquare(f, f.red());
+
+            assertCompleted(f, List.of(f.red(), f.blue()));
+            assertTrue(view.failureDisplayed.await(5, TimeUnit.SECONDS));
+            assertTrue(edt(view::isResultDisplayed));
+            assertTrue(f.messages().contains("1. RED\n2. BLUE\n"));
+            assertTrue(f.labels().stream().anyMatch(s -> s != null && s.startsWith("Result not saved:")));
+            assertEquals(1, appendAttempts.get());
+
+            LandingResolution completed = terminal.get();
+            assertNotNull(completed, "Replay the resolution that finished this game");
+            edt(() -> {
+                f.controller.handleLandingResolution(completed);
+                return null;
+            });
+
+            assertTrue(edt(f.controller::tryAbandonGame));
+            assertNull(f.game());
+            assertFalse(repeatedAppend.await(250, TimeUnit.MILLISECONDS));
+            assertEquals(1, appendAttempts.get());
+            List<GameResult> saved = csv.loadAll();
+            assertEquals(1, saved.size());
+            assertEquals(view.result.getGameId(), saved.getFirst().getGameId());
+            assertEquals(view.result.getRankedPlayerNames(), saved.getFirst().getRankedPlayerNames());
+            f.assertHealthy();
+        }
+    }
+
     private static ResultViewSpy attachResultView(Fixture f) {
         return edt(() -> {
             ResultViewSpy view = new ResultViewSpy();
