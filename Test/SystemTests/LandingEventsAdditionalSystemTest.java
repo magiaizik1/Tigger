@@ -125,34 +125,81 @@ class LandingEventsAdditionalSystemTest {
         board = swap(board, pos(level, 44), pos(level, 58));
 
         try (Fixture f = new Fixture(level, board)) {
-            f.start();
+            edt(() -> {
+                f.controller.startGame(new GameSettings(List.of(
+                        new PlayerConfig("Dana", PlayerColor.RED),
+                        new PlayerConfig("Dana", PlayerColor.BLUE)), level));
+                return null;
+            });
             f.common(f.redToken(), 48);
-            f.common(f.blueToken(), 60);
+            Token affected = f.blue().getTokens().get(2);
+            f.common(affected, 60);
             f.surprise(10);
             f.roll(1, 2);
             f.select(f.redToken());
             f.acknowledge();
-            f.click("BLUE (BLUE)");
+            f.click("BLUE (Dana)");
             f.acknowledge();
             f.click("Roll");
             f.acknowledge();
-            f.click("Token 1 (BLUE)");
+            f.click("Token 3 (Dana)");
             f.acknowledge();
 
             assertTrue(f.hasQuestion());
             f.assertRedTurn();
-            f.assertPosition(f.blueToken(), 58);
+            f.assertPosition(affected, 58);
             PendingEvent question = f.landings.getPendingEvent().orElseThrow();
             assertSame(f.red(), question.getActingPlayer());
-            assertSame(f.blueToken(), question.getSourceToken());
+            assertSame(affected, question.getSourceToken());
             String context = f.eventText();
-            assertTrue(context.contains("RED answers"), context);
-            assertTrue(context.contains("effect applies to BLUE, Token 1"), context);
+            assertTrue(context.contains("Dana (RED) answers"), context);
+            assertTrue(context.contains("effect applies to Dana (BLUE), Token 3"), context);
 
             f.click("B");
             f.acknowledge();
             f.assertPosition(f.redToken(), 49);
-            f.assertPosition(f.blueToken(), 59);
+            f.assertPosition(affected, 59);
+            f.assertBlueTurn();
+            f.assertHealthy();
+        }
+    }
+
+    @Test
+    void openingLegendKeepsPendingQuestionAndTurnIntact() {
+        Difficulty level = Difficulty.MEDIUM;
+        try (Fixture f = new Fixture(level, eventBoard(level, Difficulty.EASY))) {
+            f.start();
+            f.common(f.redToken(), 43);
+            f.roll(1, 2);
+            f.select(f.redToken());
+            assertTrue(f.hasQuestion());
+            PendingEvent pending = f.landings.getPendingEvent().orElseThrow();
+            TurnPhase phase = f.phase();
+            DiceRollResult roll = f.game().getCurrentRoll();
+
+            edt(() -> {
+                var legendButton = button(f.view, "Board legend");
+                var guide = (javax.swing.JPanel) legendButton.getParent().getParent();
+                var scroll = components(guide, javax.swing.JScrollPane.class).getFirst();
+                guide.setSize(340, 145);
+                guide.doLayout();
+                scroll.doLayout();
+                scroll.getViewport().doLayout();
+                scroll.getViewport().getView().setSize(320, 700);
+                ((java.awt.Container) scroll.getViewport().getView()).doLayout();
+                legendButton.doClick(0);
+                assertTrue(scroll.getViewport().getViewPosition().y > 0);
+                return null;
+            });
+            assertSame(pending, f.landings.getPendingEvent().orElseThrow());
+            assertEquals(phase, f.phase());
+            assertSame(roll, f.game().getCurrentRoll());
+            f.assertRedTurn();
+            f.assertPosition(f.redToken(), 44);
+            assertTrue(edt(() -> f.answerButton("B").isEnabled()));
+            f.click("B");
+            f.acknowledge();
+            f.assertPosition(f.redToken(), 45);
             f.assertBlueTurn();
             f.assertHealthy();
         }
