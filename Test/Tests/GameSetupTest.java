@@ -298,4 +298,57 @@ class GameSetupTest {
             assertEquals(difficulty, settings.getDifficulty());
         }
     }
+    @Test
+    void onlyRepeatedColorsInvalidateSameNamePairs() {
+        String name = "דנה";
+        String otherName = "רוני";
+
+        for (PlayerColor first : PlayerColor.values()) {
+            for (PlayerColor second : PlayerColor.values()) {
+
+                String context = first + " / " + second;
+
+                List<PlayerConfig> sameNames = List.of(
+                        player(name, first),
+                        player(name, second));
+
+                if (first == second) {
+                    assertThrows(IllegalArgumentException.class,
+                            () -> new GameSettings(
+                                    sameNames, Difficulty.EASY),
+                            context + ": same names");
+
+                    List<PlayerConfig> differentNames = List.of(
+                            player(name, first),
+                            player(otherName, second));
+
+                    assertThrows(IllegalArgumentException.class,
+                            () -> new GameSettings(
+                                    differentNames, Difficulty.EASY),
+                            context + ": different names");
+
+                } else {
+                    GameSettings settings = assertDoesNotThrow(
+                            () -> new GameSettings(
+                                    sameNames, Difficulty.EASY),
+                            context);
+
+                    assertDoesNotThrow(settings::validate, context);
+
+                    assertEquals(2,
+                            settings.getPlayers().size(), context);
+
+                    assertEquals(List.of(name, name),
+                            settings.getPlayers().stream()
+                                    .map(PlayerConfig::getName)
+                                    .toList(), context);
+
+                    assertEquals(List.of(first, second),
+                            settings.getPlayers().stream()
+                                    .map(PlayerConfig::getColor)
+                                    .toList(), context);
+                }
+            }
+        }
+    }
 }
