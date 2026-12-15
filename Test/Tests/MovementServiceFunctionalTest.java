@@ -107,7 +107,7 @@ class MovementServiceFunctionalTest {
     }
 
     @Test
-    void signedEffectsCrossHomeEntryInBothDirectionsWithoutChangingThePlayer() {
+    void signedEffectsRespectHomeEntryBoundaryWithoutChangingThePlayer() {
         Fixture f = new Fixture(Difficulty.MEDIUM);
         f.effectsPhase();
 
@@ -128,17 +128,13 @@ class MovementServiceFunctionalTest {
         MoveResult backward =
                 f.service.executeEffectMove(f.game, f.token, -2);
 
-        assertEquals(
-                TestBoards.pos(BoardPath.COMMON_52, 51),
-                f.token.getPosition());
+        assertEquals(f.home(0), f.token.getPosition());
 
         assertEquals(
-                List.of(
-                        f.home(0),
-                        TestBoards.pos(BoardPath.COMMON_52, 51)),
+                List.of(f.home(0)),
                 backward.getMove().getPath().getTraversedPositions());
 
-        assertEquals(TokenState.COMMON_PATH, f.token.getState());
+        assertEquals(TokenState.HOME_PATH, f.token.getState());
         assertSame(f.red, f.game.getCurrentPlayer());
     }
 

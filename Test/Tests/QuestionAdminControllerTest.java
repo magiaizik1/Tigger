@@ -37,6 +37,10 @@ class QuestionAdminControllerTest {
         @Override public void showError(String message) { super.showError(message); status = "ERROR:" + message; }
         @Override public void setBusy(boolean busy) { super.setBusy(busy); this.busy = busy; }
         @Override protected boolean confirmDeletion(int id) { return false; }
+        @Override
+        public boolean confirmBankImpact(String description) {
+            return true;
+        }
     }
     /** Adds deterministic blocking/failure points without changing the shared fixture. */
     private static final class ControlledRepository implements QuestionRepository {

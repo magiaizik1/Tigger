@@ -1307,4 +1307,77 @@ class BoardGeneratorTest {
 
         return result;
     }
+    @Test
+    void hardBoardPreservesRequiredStructureAcrossRandomSeeds() {
+        for (int seed = 0; seed < 100; seed++) {
+            Board board = new BoardGenerator(
+                new Random(seed)
+            ).createBoard(Difficulty.HARD);
+
+            String context = "HARD board, seed: " + seed;
+
+            List<Square> commonSquares = board.getCommonPaths()
+                .stream()
+                .flatMap(path -> path.getSquares().stream())
+                .toList();
+
+            assertEquals(3, board.getCommonPaths().size(), context);
+            assertEquals(188, commonSquares.size(), context);
+
+            Map<SquareType, Long> counts =
+                new EnumMap<>(SquareType.class);
+
+            for (Square square : commonSquares) {
+                counts.merge(square.getType(), 1L, Long::sum);
+            }
+
+            assertEquals(4L,
+                counts.getOrDefault(SquareType.START, 0L).longValue(),
+                context);
+
+            assertEquals(12L,
+                counts.getOrDefault(SquareType.ARROW, 0L).longValue(),
+                context);
+
+            assertEquals(12L,
+                counts.getOrDefault(SquareType.SAFE, 0L).longValue(),
+                context);
+
+            assertEquals(9L,
+                counts.getOrDefault(SquareType.QUESTION, 0L).longValue(),
+                context);
+
+            assertEquals(3L,
+                counts.getOrDefault(SquareType.SURPRISE, 0L).longValue(),
+                context);
+
+            for (Difficulty level : Difficulty.values()) {
+                long questions = commonSquares.stream()
+                    .filter(square ->
+                        square.getType() == SquareType.QUESTION
+                        && square.getQuestionDifficulty() == level)
+                    .count();
+
+                assertEquals(3L, questions,
+                    context + ", question level: " + level);
+            }
+
+            for (PlayerColor color : PlayerColor.values()) {
+                BoardPath home = board.getHomePath(color);
+
+                assertEquals(6, home.size(), context);
+
+                for (Square square : home.getSquares()) {
+                    assertEquals(SquareType.HOME,
+                        square.getType(), context);
+
+                    assertEquals(color,
+                        square.getOwnerColor(), context);
+
+                    assertNull(square.getQuestionDifficulty(),
+                        context);
+                }
+            }
+        }
+    }
 }

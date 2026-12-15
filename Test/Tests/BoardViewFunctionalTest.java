@@ -769,6 +769,107 @@ class BoardViewFunctionalTest {
         });
     }
 
+    // A4: component-level checks; full GameView resizing is tested separately.
+    private static final int[][] A4_BOARD_SIZES = {
+        {680, 800}, {760, 900}, {760, 960}, {860, 1180}, {680, 800}
+    };
+
+    @Test
+    void hardCrowdedTokensRemainSelectableAcrossBoardResizes() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            Board board = TestBoards.create(Difficulty.HARD);
+            Player red = new Player("Red", PlayerColor.RED, 1);
+            BoardPosition position = TestBoards.pos(BoardPath.COMMON_72, 3);
+            List<Token> tokens = red.getTokens();
+            for (Token token : tokens) {
+                token.enterCommonPath(position);
+            }
+            BoardView boardView = view(board, red, tokens);
+            Set<Integer> selected = new HashSet<>();
+            Set<Integer> expected = new HashSet<>();
+            for (Token token : tokens) expected.add(token.getId());
+            boardView.setTokenSelectionHandler(selected::add);
+
+            for (int[] size : A4_BOARD_SIZES) {
+                String context = size[0] + "x" + size[1];
+                boardView.refreshBoard();
+                render(boardView, size[0], size[1]);
+                selected.clear();
+                // Use a finer grid for the small targets of four stacked tokens.
+                for (int y = 2; y < boardView.getHeight(); y += 4) {
+                    for (int x = 2; x < boardView.getWidth(); x += 4) {
+                        click(boardView, new Point(x, y));
+                    }
+                }
+                assertEquals(expected, selected, context);
+                selected.clear();
+                click(boardView, new Point(-10, -10));
+                assertTrue(selected.isEmpty(), context);
+                for (Token token : tokens) {
+                    assertEquals(position, token.getPosition(), context);
+                    assertEquals(TokenState.COMMON_PATH, token.getState(), context);
+                }
+            }
+        });
+    }
+
+    @Test
+    void questionColorsFollowBoardReplacementAcrossResizes() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            for (Difficulty level : new Difficulty[] {Difficulty.MEDIUM, Difficulty.HARD}) {
+                Board original = TestBoards.create(level);
+                Board rotated = TestBoards.create(level, true);
+                Player red = new Player("Red", PlayerColor.RED, 1);
+                Token marker = red.getTokens().get(0);
+                BoardView display = view(original, red, List.of());
+
+                for (Difficulty questionLevel : Difficulty.values()) {
+                    BoardPosition position = original.getCommonPaths().stream()
+                            .flatMap(path -> path.getSquares().stream())
+                            .filter(square -> square.getType() == SquareType.QUESTION
+                                    && square.getQuestionDifficulty() == questionLevel)
+                            .findFirst().orElseThrow().getPosition();
+                    Difficulty changedLevel = switch (questionLevel) {
+                        case EASY -> Difficulty.MEDIUM;
+                        case MEDIUM -> Difficulty.HARD;
+                        case HARD -> Difficulty.EASY;
+                    };
+                    assertEquals(changedLevel, rotated.getSquare(position).getQuestionDifficulty());
+                    marker.enterCommonPath(position);
+                    BoardView probe = view(original, red, List.of(marker));
+
+                    for (int[] size : A4_BOARD_SIZES) {
+                        Point center = tokenCenter(probe, marker.getId(), size[0], size[1]);
+                        display.setBoard(original);
+                        display.refreshBoard();
+                        BufferedImage before = render(display, size[0], size[1]);
+                        display.setBoard(rotated);
+                        display.refreshBoard();
+                        BufferedImage after = render(display, size[0], size[1]);
+                        int matches = 0;
+                        for (int y = Math.max(0, center.y - 8);
+                                y <= Math.min(before.getHeight() - 1, center.y + 8); y++) {
+                            for (int x = Math.max(0, center.x - 8);
+                                    x <= Math.min(before.getWidth() - 1, center.x + 8); x++) {
+                                if (before.getRGB(x, y) != after.getRGB(x, y)
+                                        && questionHue(new Color(before.getRGB(x, y), true), questionLevel)
+                                        && questionHue(new Color(after.getRGB(x, y), true), changedLevel)) {
+                                    matches++;
+                                }
+                            }
+                        }
+                        String context = level + " / " + questionLevel + " / " + size[0] + "x" + size[1];
+                        assertTrue(matches >= 3, "Question color transition missing: " + context);
+                        display.setBoard(original);
+                        display.refreshBoard();
+                        BufferedImage restored = render(display, size[0], size[1]);
+                        assertEquals(0, changedPixels(before, restored, center, 8), context);
+                    }
+                }
+            }
+        });
+    }
+
     // -- Presentation probes. Only public Swing mouse/paint behavior is used. --
 
     private static Point squareCenter(Board board, BoardPosition position) {
@@ -779,9 +880,14 @@ class BoardViewFunctionalTest {
     }
 
     private static Point tokenCenter(BoardView view, int expectedId) {
+        return tokenCenter(view, expectedId, 640, 640);
+    }
+
+    private static Point tokenCenter(
+            BoardView view, int expectedId, int width, int height) {
         AtomicInteger selected = new AtomicInteger(-1);
         view.setTokenSelectionHandler(selected::set);
-        render(view);
+        render(view, width, height);
         Point first = findClickableToken(view, selected);
 
         long sumX = 0;
@@ -789,9 +895,9 @@ class BoardViewFunctionalTest {
         int hits = 0;
 
         for (int y = Math.max(0, first.y - 48);
-                y <= Math.min(639, first.y + 48); y += 3) {
+                y <= Math.min(view.getHeight() - 1, first.y + 48); y += 3) {
             for (int x = Math.max(0, first.x - 48);
-                    x <= Math.min(639, first.x + 48); x += 3) {
+                    x <= Math.min(view.getWidth() - 1, first.x + 48); x += 3) {
                 selected.set(-1);
                 click(view, new Point(x, y));
                 if (selected.get() == expectedId) {
@@ -937,10 +1043,14 @@ class BoardViewFunctionalTest {
     }
 
     private static BufferedImage render(BoardView view) {
-        view.setSize(640, 640);
+        return render(view, 640, 640);
+    }
+
+    private static BufferedImage render(BoardView view, int width, int height) {
+        view.setSize(width, height);
 
         BufferedImage image = new BufferedImage(
-                640, 640, BufferedImage.TYPE_INT_ARGB);
+                width, height, BufferedImage.TYPE_INT_ARGB);
 
         Graphics2D graphics = image.createGraphics();
 
@@ -958,8 +1068,8 @@ class BoardViewFunctionalTest {
     }
 
     private static void scanClicks(BoardView view) {
-        for (int y = 4; y < 640; y += 8) {
-            for (int x = 4; x < 640; x += 8) {
+        for (int y = 4; y < view.getHeight(); y += 8) {
+            for (int x = 4; x < view.getWidth(); x += 8) {
                 click(view, new Point(x, y));
             }
         }
@@ -989,8 +1099,8 @@ class BoardViewFunctionalTest {
     private static Point findClickableToken(
             BoardView view, AtomicInteger selected) {
 
-        for (int y = 4; y < 640; y += 8) {
-            for (int x = 4; x < 640; x += 8) {
+        for (int y = 4; y < view.getHeight(); y += 8) {
+            for (int x = 4; x < view.getWidth(); x += 8) {
                 Point point = new Point(x, y);
                 selected.set(-1);
                 click(view, point);
