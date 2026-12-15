@@ -46,6 +46,7 @@ public class QuestionAdminView extends JPanel {
         title.setFont(title.getFont().deriveFont(Font.BOLD, 22f));
         add(title, BorderLayout.NORTH);
         questionsTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        installLiteralCellRenderer();
         questionsTable.setAutoCreateRowSorter(true);
         questionsTable.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
         int[] widths = {65, 280, 100, 170, 170, 170, 170, 170};
@@ -95,6 +96,13 @@ public class QuestionAdminView extends JPanel {
         });
         logoutButton.addActionListener(e -> { if (logoutAction != null) logoutAction.run(); });
         clearForm();
+    }
+
+    private void installLiteralCellRenderer() {
+        // Disable Swing HTML before the shared renderer receives any question text.
+        var renderer = new javax.swing.table.DefaultTableCellRenderer();
+        renderer.putClientProperty("html.disable", Boolean.TRUE);
+        questionsTable.setDefaultRenderer(String.class, renderer);
     }
 
     private static void addField(JPanel panel, GridBagConstraints c, int row,
