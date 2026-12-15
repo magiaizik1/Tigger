@@ -1,6 +1,5 @@
 package Model;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
@@ -22,39 +21,66 @@ public final class QuestionAdminService {
     public synchronized void addQuestion(AdminSession session, Question question) {
         requireAuthorized(session);
         validate(question);
-        List<Question> questions = new ArrayList<>(repository.loadAll());
-        if (indexOfId(questions, question.getId()) >= 0)
-            throw new IllegalArgumentException("Question ID already exists.");
-        questions.add(question);
-        repository.saveAll(List.copyOf(questions));
+        repository.insertQuestion(question);
     }
 
+    /** Compatibility API for immediate, non-UI operations; cannot validate an earlier display. */
+    @Deprecated
     public synchronized void updateQuestion(AdminSession session, Question question) {
         requireAuthorized(session);
         validate(question);
-        List<Question> questions = new ArrayList<>(repository.loadAll());
-        int index = indexOfId(questions, question.getId());
-        if (index < 0) throw new IllegalArgumentException("Question ID does not exist.");
-        questions.set(index, question);
-        repository.saveAll(List.copyOf(questions));
+        updateQuestion(session, currentQuestion(question.getId()), question);
     }
 
+    /** Compatibility API for immediate, non-UI operations; cannot validate an earlier display. */
+    @Deprecated
     public synchronized void deleteQuestion(AdminSession session, int questionId) {
         requireAuthorized(session);
         if (questionId <= 0) throw new IllegalArgumentException("Invalid question ID.");
-        List<Question> questions = new ArrayList<>(repository.loadAll());
-        int index = indexOfId(questions, questionId);
-        if (index < 0) throw new IllegalArgumentException("Question ID does not exist.");
-        questions.remove(index);
-        repository.saveAll(List.copyOf(questions));
+        deleteQuestion(session, currentQuestion(questionId));
     }
 
+    /** Update using the immutable question originally displayed to the administrator. */
+    public synchronized void updateQuestion(AdminSession session, Question expected, Question replacement) {
+        requireAuthorized(session);
+        validate(expected);
+        validate(replacement);
+        repository.replaceQuestion(expected, replacement);
+    }
+
+    /** Delete using the immutable question originally displayed to the administrator. */
+    public synchronized void deleteQuestion(AdminSession session, Question expected) {
+        requireAuthorized(session);
+        validate(expected);
+        repository.removeQuestion(expected);
+    }
+
+    /** UI mutations must carry the exact resulting readiness preview. */
+    public synchronized void updateQuestion(AdminSession session, Question expected, Question replacement,
+                                            QuestionBankImpact.Preview preview) {
+        requireAuthorized(session);
+        validate(expected);
+        validate(replacement);
+        repository.replaceQuestion(expected, replacement, Objects.requireNonNull(preview));
+    }
+
+    public synchronized void deleteQuestion(AdminSession session, Question expected, QuestionBankImpact.Preview preview) {
+        requireAuthorized(session);
+        validate(expected);
+        repository.removeQuestion(expected, Objects.requireNonNull(preview));
+    }
+
+    /** Informational only; this does not reserve an ID. Use addDraft to insert. */
     public synchronized int nextQuestionId(AdminSession session) {
         requireAuthorized(session);
-        int max = 0;
-        for (Question q : repository.loadAll()) max = Math.max(max, q.getId());
-        if (max == Integer.MAX_VALUE) throw new IllegalStateException("No new sequential ID is available.");
-        return max + 1;
+        return QuestionRepository.freeQuestionId(repository.loadAll());
+    }
+
+    /** Allocate and persist the question without a separate ID reservation. */
+    public synchronized void addDraft(AdminSession session, String text, List<String> options,
+                                      int correctIndex, Difficulty difficulty) {
+        requireAuthorized(session);
+        repository.insertDraft(text, options, correctIndex, difficulty);
     }
 
     private void requireAuthorized(AdminSession session) {
@@ -66,9 +92,8 @@ public final class QuestionAdminService {
             throw new IllegalArgumentException("A question with a positive ID is required.");
     }
 
-    private int indexOfId(List<Question> questions, int id) {
-        for (int i = 0; i < questions.size(); i++)
-            if (questions.get(i).getId() == id) return i;
-        return -1;
+    private Question currentQuestion(int id) {
+        return repository.loadAll().stream().filter(q -> q.getId() == id)
+                .findFirst().orElseThrow(() -> new IllegalArgumentException("Question ID does not exist."));
     }
 }
