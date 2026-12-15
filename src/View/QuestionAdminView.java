@@ -111,6 +111,14 @@ public class QuestionAdminView extends JPanel {
                 JOptionPane.WARNING_MESSAGE) == JOptionPane.YES_OPTION;
     }
 
+    /** Warn before committing a change that would worsen question-bank readiness. */
+    public boolean confirmBankImpact(String description) {
+        return JOptionPane.showConfirmDialog(this,
+                description + "\nContinue with this change?",
+                "Question bank warning", JOptionPane.YES_NO_OPTION,
+                JOptionPane.WARNING_MESSAGE) == JOptionPane.YES_OPTION;
+    }
+
     private void loadSelection() {
         int row = questionsTable.getSelectedRow();
         if (row < 0) {

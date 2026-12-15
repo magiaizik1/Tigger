@@ -101,6 +101,42 @@ public final class DefaultQuestionRepository
     }
 
     @Override
+    public void insertDraft(String text, List<String> options, int correctIndex, Difficulty difficulty) {
+        ensureInitialized();
+        repository.insertDraft(text, options, correctIndex, difficulty);
+    }
+
+    @Override
+    public void insertQuestion(Question question) {
+        ensureInitialized();
+        repository.insertQuestion(question);
+    }
+
+    @Override
+    public void replaceQuestion(Question expected, Question replacement) {
+        ensureInitialized();
+        repository.replaceQuestion(expected, replacement);
+    }
+
+    @Override
+    public void removeQuestion(Question expected) {
+        ensureInitialized();
+        repository.removeQuestion(expected);
+    }
+
+    @Override
+    public void replaceQuestion(Question expected, Question replacement, QuestionBankImpact.Preview preview) {
+        ensureInitialized();
+        repository.replaceQuestion(expected, replacement, preview);
+    }
+
+    @Override
+    public void removeQuestion(Question expected, QuestionBankImpact.Preview preview) {
+        ensureInitialized();
+        repository.removeQuestion(expected, preview);
+    }
+
+    @Override
     public void saveAll(List<Question> questions) {
 
         ensureInitialized();

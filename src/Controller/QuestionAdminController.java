@@ -23,6 +23,7 @@ public final class QuestionAdminController {
     private boolean busy;
     private boolean loggingIn;
     private boolean questionBankLoaded;
+    private List<Question> displayedQuestions = List.of();
     private volatile long requestVersion;
     private final Object loginLock = new Object();
     private Runnable showAdmin = () -> {};
@@ -127,6 +128,7 @@ public final class QuestionAdminController {
         if (session != null) auth.logout(session);
         session = null;
         questionBankLoaded = false;
+        displayedQuestions = List.of();
         busy = loggingIn = false;
         loginView.setBusy(false);
         loginView.clearPassword();
@@ -144,20 +146,62 @@ public final class QuestionAdminController {
         runOperation(s -> service.addQuestion(s, question), "Question added.");
     }
     public void handleUpdateQuestion(Question question) {
-        runOperation(s -> service.updateQuestion(s, question), "Question updated.");
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> handleUpdateQuestion(question));
+            return;
+        }
+        if (!canPreviewChange()) return;
+        if (question == null) { adminView.showError("Invalid question data."); return; }
+        Question original;
+        try { original = displayedQuestion(question.getId()); }
+        catch (IllegalArgumentException ex) { adminView.showError(ex.getMessage()); return; }
+        QuestionBankImpact.Preview preview = confirmImpact(original, question);
+        if (preview == null) return;
+        runOperation(s -> service.updateQuestion(s, original, question, preview), "Question updated.");
     }
     public void handleDeleteQuestion(int questionId) {
-        runOperation(s -> service.deleteQuestion(s, questionId), "Question deleted.");
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> handleDeleteQuestion(questionId));
+            return;
+        }
+        if (!canPreviewChange()) return;
+        Question original;
+        try { original = displayedQuestion(questionId); }
+        catch (IllegalArgumentException ex) { adminView.showError(ex.getMessage()); return; }
+        QuestionBankImpact.Preview preview = confirmImpact(original, null);
+        if (preview == null) return;
+        runOperation(s -> service.deleteQuestion(s, original, preview), "Question deleted.");
+    }
+    private boolean canPreviewChange() {
+        if (busy) return false;
+        if (session == null || !auth.isAuthorized(session)) {
+            adminView.showError("Administrator login required.");
+            return false;
+        }
+        if (!questionBankLoaded) {
+            adminView.showError("Question bank unavailable. Reopen management to reload.");
+            return false;
+        }
+        return true;
+    }
+
+    private QuestionBankImpact.Preview confirmImpact(Question original, Question replacement) {
+        var proposed = new java.util.ArrayList<>(displayedQuestions);
+        proposed.removeIf(q -> q.getId() == original.getId());
+        if (replacement != null) proposed.add(replacement);
+        QuestionBankImpact before = QuestionBankImpact.from(displayedQuestions);
+        QuestionBankImpact after = QuestionBankImpact.from(proposed);
+        return !after.worsens(before) || adminView.confirmBankImpact(after.description()) ? new QuestionBankImpact.Preview(before, after) : null;
+    }
+
+    private Question displayedQuestion(int id) {
+        return displayedQuestions.stream().filter(q -> q.getId() == id)
+                .findFirst().orElseThrow(() -> new IllegalArgumentException(
+                        "Question no longer displayed. Reopen management to reload."));
     }
     public void refreshQuestions() { runOperation(null, null); }
     public void handleAddDraft(String text, List<String> options, int correctIndex, Difficulty difficulty) {
-        // Allocate and save under the same service monitor: no ID race.
-        runOperation(s -> {
-            synchronized (service) {
-                int id = service.nextQuestionId(s);
-                service.addQuestion(s, new Question(id, text, options, correctIndex, difficulty));
-            }
-        }, "Question added.");
+        runOperation(s -> service.addDraft(s, text, options, correctIndex, difficulty), "Question added.");
     }
 
     @FunctionalInterface private interface Mutation { void apply(AdminSession s); }
@@ -206,16 +250,17 @@ public final class QuestionAdminController {
                             invalidateQuestionBank();
                             adminView.showError(success + " Refresh failed. Reopen management to reload.");
                         } else {
-                            if (mutation == null) invalidateQuestionBank();
+                            if (mutation == null || result.error().contains("Reopen management to reload")) invalidateQuestionBank();
                             adminView.showError(result.error());
                         }
                         return;
                     }
-                    adminView.setQuestions(result.questions());
+                    displayedQuestions = List.copyOf(result.questions());
+                    adminView.setQuestions(displayedQuestions);
                     questionBankLoaded = true;
-                    String warning = bankWarning(result.questions());
-                    if (success != null || !warning.isEmpty())
-                        adminView.showSuccess((success == null ? "" : success + " ") + warning);
+                    QuestionBankImpact impact = QuestionBankImpact.from(result.questions());
+                    if (success != null || !impact.supportsQuestionGames())
+                        adminView.showSuccess((success == null ? "" : success + " ") + impact.description());
                 } catch (InterruptedException ex) {
                     Thread.currentThread().interrupt();
                     invalidateQuestionBank();
@@ -230,13 +275,8 @@ public final class QuestionAdminController {
 
     private void invalidateQuestionBank() {
         questionBankLoaded = false;
+        displayedQuestions = List.of();
         adminView.clearQuestions();
     }
 
-    private static String bankWarning(List<Question> questions) {
-        if (questions.size() < 30 || Arrays.stream(Difficulty.values()).anyMatch(d ->
-                questions.stream().noneMatch(q -> q.getDifficulty() == d)))
-            return "Warning: question bank may not support all difficulty levels.";
-        return "";
-    }
 }
