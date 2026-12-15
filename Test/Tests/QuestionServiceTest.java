@@ -9,6 +9,7 @@ import java.util.Random;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import Model.Board;
@@ -480,26 +481,27 @@ class QuestionServiceTest {
         }
     }
 
-    @Test
-    void customizedBoardRequiresOnlyItsActualQuestionLevels() {
-        for (Difficulty required : Difficulty.values()) {
-            Board board = TestBoards.create(Difficulty.HARD);
-            board.getCommonPaths().stream()
-                    .flatMap(path -> path.getSquares().stream())
-                    .filter(square -> square.getType() == Model.SquareType.QUESTION)
-                    .forEach(square -> square.setQuestionDifficulty(required));
-            List<Question> matching = new ArrayList<>();
-            List<Question> wrongLevel = new ArrayList<>();
-            Difficulty other = required == Difficulty.EASY ? Difficulty.HARD : Difficulty.EASY;
-            for (int id = 1; id <= 30; id++) {
-                matching.add(question(id, required, id % 4));
-                wrongLevel.add(question(id, other, id % 4));
-            }
-            assertEquals(matching, service(matching).loadValidatedQuestionsForGame(board));
-            assertThrows(StorageException.class,
-                    () -> service(matching.subList(0, 29)).validateRepositoryForGame(board));
-            assertThrows(StorageException.class,
-                    () -> service(wrongLevel).validateRepositoryForGame(board));
+    @ParameterizedTest
+    @EnumSource(value = Difficulty.class, names = {"MEDIUM", "HARD"})
+    void questionBoardsRequireEveryLevelEvenAtTheMinimumSize(Difficulty mode) {
+        // A valid board freezes its squares and distributes questions equally.
+        // Vary the repository, not the generated board, to isolate each missing level.
+        Board board = TestBoards.create(mode);
+        List<Question> complete = bank(10);
+        assertEquals(complete, service(complete).loadValidatedQuestionsForGame(board));
+        assertThrows(StorageException.class,
+                () -> service(complete.subList(0, 29)).validateRepositoryForGame(board));
+
+        for (Difficulty missing : Difficulty.values()) {
+            Difficulty substitute = missing == Difficulty.EASY ? Difficulty.HARD : Difficulty.EASY;
+            List<Question> incomplete = complete.stream()
+                    .map(q -> q.getDifficulty() == missing
+                            ? question(q.getId(), substitute, q.getCorrectOptionIndex()) : q)
+                    .toList();
+            assertEquals(30, incomplete.size());
+            StorageException failure = assertThrows(StorageException.class,
+                    () -> service(incomplete).validateRepositoryForGame(board));
+            assertTrue(failure.getMessage().contains(missing.name()), failure::getMessage);
         }
     }
 }

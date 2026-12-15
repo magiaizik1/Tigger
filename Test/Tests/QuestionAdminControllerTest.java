@@ -30,6 +30,8 @@ class QuestionAdminControllerTest {
         String status = "";
         int rows;
         boolean busy;
+        boolean approveImpact;
+        int impactPrompts;
         @Override public void setQuestions(List<Question> questions) {
             super.setQuestions(questions); rows = questions.size();
         }
@@ -39,12 +41,14 @@ class QuestionAdminControllerTest {
         @Override protected boolean confirmDeletion(int id) { return false; }
         @Override
         public boolean confirmBankImpact(String description) {
-            return true;
+            impactPrompts++;
+            return approveImpact;
         }
     }
     /** Adds deterministic blocking/failure points without changing the shared fixture. */
     private static final class ControlledRepository implements QuestionRepository {
         final MemoryRepository delegate;
+        final AtomicInteger attempts = new AtomicInteger();
         volatile CountDownLatch saveEntered, releaseSave;
         volatile boolean failRefreshAfterCommit;
         volatile boolean rejectSaveWithoutMessage;
@@ -56,6 +60,7 @@ class QuestionAdminControllerTest {
             return delegate.loadAll();
         }
         @Override public void saveAll(List<Question> questions) {
+            attempts.incrementAndGet();
             CountDownLatch entered = saveEntered, release = releaseSave;
             if (entered != null && release != null) {
                 entered.countDown();
@@ -132,18 +137,44 @@ class QuestionAdminControllerTest {
         assertEquals(3, edt(() -> view.rows));
     }
     @Test void failedSaveShowsError() throws Exception {
-        login(); repository.failSave = true;
-        edt(() -> controller.handleDeleteQuestion(1));
+        login();
+        List<Question> original = repository.data;
+        repository.failSave = true;
+        edt(() -> {
+            view.approveImpact = true;
+            controller.handleDeleteQuestion(1);
+        });
         await(() -> !view.busy && view.status.startsWith("ERROR:"));
+        assertEquals(1, edt(() -> view.impactPrompts));
+        assertEquals(1, controlledRepository.attempts.get());
+        assertEquals("ERROR:Unable to access the question bank.", edt(() -> view.status));
+        assertEquals(original, repository.data);
         assertEquals(0, repository.writes);
         assertEquals(2, edt(() -> view.rows));
     }
+    @Test void decliningBankImpactKeepsTheBankEditable() throws Exception {
+        login();
+        List<Question> original = repository.data;
+        edt(() -> {
+            controller.handleDeleteQuestion(1);
+            assertEquals(1, view.impactPrompts);
+            assertFalse(controller.isBusy());
+            assertTrue(button(view, "Add").isEnabled());
+            assertEquals(2, view.rows);
+        });
+        assertEquals(0, controlledRepository.attempts.get());
+        assertEquals(0, repository.writes);
+        assertEquals(original, repository.data);
+    }
+
     @Test void deleteCancelDoesNotCallService() throws Exception {
         login();
         edt(() -> {
             JTable table = find(view, JTable.class, t -> true);
             table.setRowSelectionInterval(0, 0);
             button(view, "Delete").doClick();
+            assertEquals(0, view.impactPrompts);
+            assertFalse(controller.isBusy());
         });
         assertEquals(0, repository.writes);
     }

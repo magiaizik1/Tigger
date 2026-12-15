@@ -656,8 +656,8 @@ public class GameView extends JPanel implements GameStateListener {
             regularDieLabel.setText("Regular die: -");
             specialDieLabel.setText(specialDieName(difficulty) + ": -");
             stepsLabel.setText("Common: -    Home: -");
-            regularDieLabel.setIcon(new DieIcon(0, 0));
-            specialDieLabel.setIcon(new DieIcon(0, 0));
+            regularDieLabel.setIcon(new DieIcon(0, 0, false));
+            specialDieLabel.setIcon(new DieIcon(0, 0, true));
         } else {
             regularDieLabel.setText(
                     "Regular die: " + displayedRoll.getRegularValue());
@@ -674,15 +674,30 @@ public class GameView extends JPanel implements GameStateListener {
                             + displayedRoll.getHomePathSteps());
 
             regularDieLabel.setIcon(
-                    new DieIcon(displayedRoll.getRegularValue(), 0));
+                    new DieIcon(displayedRoll.getRegularValue(), 0, false));
             specialDieLabel.setIcon(
-                    new DieIcon(multiplier == null ? 0 : multiplier, 0));
+                    new DieIcon(multiplier == null ? 0 : multiplier, 0, true));
         }
+
+        updateDieAccessibility(regularDieLabel, "Regular die",
+                displayedRoll == null ? 0 : displayedRoll.getRegularValue());
+        updateDieAccessibility(specialDieLabel,
+                displayedRoll != null && displayedRoll.isSpecialRoll()
+                        ? "UltraBoost" : specialDieName(difficulty),
+                displayedRoll == null || displayedRoll.getMultiplierValue() == null
+                        ? 0 : displayedRoll.getMultiplierValue());
 
         regularDieLabel.setIconTextGap(8);
         specialDieLabel.setIconTextGap(8);
         revalidate();
         repaint();
+    }
+
+    private static void updateDieAccessibility(JLabel label, String kind, int value) {
+        // Only report settled results, never the animation's intermediate faces.
+        String description = kind + ": " + (value == 0 ? "not rolled" : value);
+        label.getAccessibleContext().setAccessibleName(description);
+        label.setToolTipText(description);
     }
 
     public void updateElapsedTime(long seconds) {
@@ -907,9 +922,9 @@ private void animateDiceRoll() {
                 : displayedDifficulty == Difficulty.MEDIUM ? 3 : 6;
 
         regularDieLabel.setIcon(
-                new DieIcon(regularPreview, offset));
+                new DieIcon(regularPreview, offset, false));
         specialDieLabel.setIcon(
-                new DieIcon(1 + frame[0] % specialRange, -offset));
+                new DieIcon(1 + frame[0] % specialRange, -offset, true));
 
         if (frame[0] >= 9) {
             ((Timer) event.getSource()).stop();
@@ -1128,7 +1143,10 @@ private void animateDiceRoll() {
         private final int value;
         private final int offset;
 
-        private DieIcon(int value, int offset) {
+        private final boolean multiplier;
+
+        private DieIcon(int value, int offset, boolean multiplier) {
+            this.multiplier = multiplier;
             if (value < 0 || value > 6) {
                 throw new IllegalArgumentException(
                         "Die display value must be between 0 and 6");
@@ -1155,8 +1173,12 @@ private void animateDiceRoll() {
             Graphics2D g = (Graphics2D) graphics.create();
 
             try {
-                g.translate(x + 3 + offset, y + 3 - offset);
-                g.scale(0.7, 0.7);
+                // Reserve two pixels of travel and space for the lower shadow.
+                double scale = Math.min((getIconWidth() - 6) / 51.0,
+                        (getIconHeight() - 6) / 53.0);
+                g.translate(x + (getIconWidth() - 51 * scale) / 2 + offset,
+                        y + (getIconHeight() - 53 * scale) / 2 - offset);
+                g.scale(scale, scale);
                 g.setRenderingHint(
                         RenderingHints.KEY_ANTIALIASING,
                         RenderingHints.VALUE_ANTIALIAS_ON);
@@ -1164,13 +1186,14 @@ private void animateDiceRoll() {
                 g.setColor(new Color(0, 0, 0, 90));
                 g.fillRoundRect(3, 5, 48, 48, 12, 12);
 
-                g.setColor(new Color(248, 243, 231));
+                Color top = multiplier ? new Color(255, 238, 185) : Color.WHITE;
+                Color bottom = multiplier ? new Color(246, 185, 86) : new Color(200, 223, 250);
+                g.setPaint(new java.awt.GradientPaint(0, 0, top, 12, 48, bottom));
                 g.fillRoundRect(0, 0, 48, 48, 12, 12);
-
-                g.setColor(GOLD);
+                g.setColor(multiplier ? GOLD : new Color(150, 194, 240));
                 g.drawRoundRect(0, 0, 48, 48, 12, 12);
 
-                g.setColor(CARD);
+                g.setColor(new Color(23, 35, 56));
 
                 if (value == 0) {
                     g.drawLine(19, 24, 29, 24);

@@ -95,6 +95,109 @@ class GameViewFunctionalTest {
     }
 
     @Test
+    void accessibleDiceResetAfterSpecialRollAndHideUnusedMultiplier() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            GameView view = new GameView();
+            view.setBoard(TestBoards.create(Difficulty.EASY));
+            JLabel regular = dieLabel(view, "Regular die: -");
+            JLabel multiplier = dieLabel(view, "Special die: -");
+            assertDieDescription(regular, "Regular die: not rolled");
+            assertFalse(multiplier.isVisible());
+
+            view.showDiceResult(new DiceRollResult(Difficulty.EASY, 6, 1, RollKind.SPECIAL));
+            assertTrue(multiplier.isVisible());
+            assertDieDescription(regular, "Regular die: 6");
+            assertDieDescription(multiplier, "UltraBoost: 1");
+            assertTrue(labels(view).contains("Common: 0 Home: 6"));
+
+            view.showDiceResult(null);
+            assertFalse(multiplier.isVisible());
+            assertDieDescription(regular, "Regular die: not rolled");
+            assertDieDescription(multiplier, "Special die: not rolled");
+        });
+    }
+
+    private static JLabel dieLabel(GameView view, String text) {
+        return components(view, JLabel.class).stream()
+                .filter(label -> text.equals(label.getText()))
+                .findFirst().orElseThrow();
+    }
+
+    private static void assertDieDescription(JLabel label, String expected) {
+        assertEquals(expected, label.getAccessibleContext().getAccessibleName());
+        assertEquals(expected, label.getToolTipText());
+    }
+
+    @Test
+    void paintedDiceMatchEveryLegalFaceAcrossDifficulties() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            for (Difficulty level : Difficulty.values()) {
+                GameView view = new GameView();
+                view.setBoard(TestBoards.create(level));
+                for (int value = 1; value <= 6; value++) {
+                    Integer multiplier = level == Difficulty.EASY ? null
+                            : (level == Difficulty.MEDIUM ? 1 + (value - 1) % 3 : 7 - value);
+                    DiceRollResult result = new DiceRollResult(level, value, multiplier);
+                    view.showDiceResult(result);
+                    assertDieFace(dieLabel(view, "Regular die: " + value), value);
+                    if (multiplier != null) {
+                        String kind = level == Difficulty.MEDIUM ? "Boost" : "UltraBoost";
+                        JLabel second = dieLabel(view, kind + ": " + multiplier);
+                        assertDieDescription(second, kind + ": " + multiplier);
+                        assertDieFace(second, multiplier);
+                    }
+                }
+            }
+        });
+    }
+
+    private static void assertDieFace(JLabel label, int expected) {
+        var icon = label.getIcon();
+        assertNotNull(icon);
+        int margin = 4;
+        int width = icon.getIconWidth(), height = icon.getIconHeight();
+        BufferedImage image = new BufferedImage(width + 2 * margin,
+                height + 2 * margin, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D graphics = image.createGraphics();
+        try {
+            icon.paintIcon(label, graphics, margin, margin);
+        } finally {
+            graphics.dispose();
+        }
+        boolean[][] dark = new boolean[image.getHeight()][image.getWidth()];
+        for (int y = 0; y < image.getHeight(); y++) {
+            for (int x = 0; x < image.getWidth(); x++) {
+                java.awt.Color pixel = new java.awt.Color(image.getRGB(x, y), true);
+                if (x < margin || x >= margin + width || y < margin || y >= margin + height) {
+                    assertEquals(0, pixel.getAlpha(), "Paint outside declared icon bounds");
+                }
+                // Ignore translucent shadows and antialiasing, not a specific palette.
+                dark[y][x] = pixel.getAlpha() > 240
+                        && pixel.getRed() + pixel.getGreen() + pixel.getBlue() < 300;
+            }
+        }
+        int groups = 0;
+        for (int y = 0; y < dark.length; y++) {
+            for (int x = 0; x < dark[y].length; x++) {
+                if (dark[y][x]) {
+                    clearConnectedPip(dark, x, y);
+                    groups++;
+                }
+            }
+        }
+        assertEquals(expected, groups, label.getText());
+    }
+
+    private static void clearConnectedPip(boolean[][] mask, int x, int y) {
+        if (y < 0 || y >= mask.length || x < 0 || x >= mask[y].length || !mask[y][x]) return;
+        mask[y][x] = false;
+        clearConnectedPip(mask, x - 1, y);
+        clearConnectedPip(mask, x + 1, y);
+        clearConnectedPip(mask, x, y - 1);
+        clearConnectedPip(mask, x, y + 1);
+    }
+
+    @Test
     void ordinaryDiceShowAllMeaningfulValuesForEveryDifficulty()
             throws Exception {
 
