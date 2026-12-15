@@ -154,6 +154,7 @@ public class QuestionAdminView extends JPanel {
         }
         questionBankAvailable = true;
         updateButtons();
+        statusLabel.setToolTipText(null);
         statusLabel.setText(this.questions.isEmpty() ? "No questions." : this.questions.size() + " questions.");
     }
 
