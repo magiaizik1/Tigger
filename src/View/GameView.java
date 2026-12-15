@@ -578,10 +578,25 @@ public class GameView extends JPanel implements GameStateListener {
                     new DieIcon(multiplier == null ? 0 : multiplier, 0));
         }
 
+        updateDieAccessibility(regularDieLabel, "Regular die",
+                displayedRoll == null ? 0 : displayedRoll.getRegularValue());
+        updateDieAccessibility(specialDieLabel,
+                displayedRoll != null && displayedRoll.isSpecialRoll()
+                        ? "UltraBoost" : specialDieName(difficulty),
+                displayedRoll == null || displayedRoll.getMultiplierValue() == null
+                        ? 0 : displayedRoll.getMultiplierValue());
+
         regularDieLabel.setIconTextGap(8);
         specialDieLabel.setIconTextGap(8);
         revalidate();
         repaint();
+    }
+
+    private static void updateDieAccessibility(JLabel label, String kind, int value) {
+        // Only report settled results, never the animation's intermediate faces.
+        String description = kind + ": " + (value == 0 ? "not rolled" : value);
+        label.getAccessibleContext().setAccessibleName(description);
+        label.setToolTipText(description);
     }
 
     public void updateElapsedTime(long seconds) {
