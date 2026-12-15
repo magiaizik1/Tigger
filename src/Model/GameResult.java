@@ -30,6 +30,7 @@ public final class GameResult {
                       Instant startedAt,
                       List<String> rankedPlayerNames,
                       Duration duration) {
+
         this(gameId, difficulty, startedAt, rankedPlayerNames, duration, null);
     }
 
@@ -40,10 +41,12 @@ public final class GameResult {
                List<String> rankedPlayerNames,
                Duration duration,
                String legacyGameId) {
+
         if (gameId == null || difficulty == null
                 || startedAt == null
                 || rankedPlayerNames == null
                 || duration == null) {
+
             throw new IllegalArgumentException(
                 "All game result fields are required."
             );
@@ -51,13 +54,14 @@ public final class GameResult {
 
         if (rankedPlayerNames.size() < 2
                 || rankedPlayerNames.size() > 4) {
+
             throw new IllegalArgumentException(
                 "The game must have between 2 and 4 players."
             );
         }
 
         for (String name : rankedPlayerNames) {
-            if (name == null || name.isBlank()) {
+            if (!PlayerConfig.hasVisibleName(name)) {
                 throw new IllegalArgumentException(
                     "Player name cannot be empty."
                 );
