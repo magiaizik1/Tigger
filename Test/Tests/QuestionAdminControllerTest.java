@@ -152,12 +152,29 @@ class QuestionAdminControllerTest {
         assertEquals(0, repository.writes);
         assertEquals(2, edt(() -> view.rows));
     }
+    @Test void decliningBankImpactKeepsTheBankEditable() throws Exception {
+        login();
+        List<Question> original = repository.data;
+        edt(() -> {
+            controller.handleDeleteQuestion(1);
+            assertEquals(1, view.impactPrompts);
+            assertFalse(controller.isBusy());
+            assertTrue(button(view, "Add").isEnabled());
+            assertEquals(2, view.rows);
+        });
+        assertEquals(0, controlledRepository.attempts.get());
+        assertEquals(0, repository.writes);
+        assertEquals(original, repository.data);
+    }
+
     @Test void deleteCancelDoesNotCallService() throws Exception {
         login();
         edt(() -> {
             JTable table = find(view, JTable.class, t -> true);
             table.setRowSelectionInterval(0, 0);
             button(view, "Delete").doClick();
+            assertEquals(0, view.impactPrompts);
+            assertFalse(controller.isBusy());
         });
         assertEquals(0, repository.writes);
     }
