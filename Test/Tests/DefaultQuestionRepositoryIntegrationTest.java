@@ -95,6 +95,17 @@ class DefaultQuestionRepositoryIntegrationTest {
         assertTrue(Files.exists(markerPath()));
     }
 
+    @Test
+    void restartPreservesValidNonSeedSizes() throws Exception {
+        runInSeparateProcess("initialize");
+        runInSeparateProcess("saveThirty");
+        runInSeparateProcess("verifyThirty");
+        runInSeparateProcess("saveFortyThree");
+        runInSeparateProcess("verifyFortyThree");
+        assertTrue(Files.isRegularFile(databasePath()));
+        assertTrue(Files.isRegularFile(markerPath()));
+    }
+
     private Path databasePath() {
 
         return temporaryHome.resolve(".tigger")
@@ -173,6 +184,24 @@ class DefaultQuestionRepositoryIntegrationTest {
                 case "verifyChanges" ->
                         verifyPersistedChanges(repository);
 
+                case "saveThirty" -> {
+                    verifyInitialQuestions(repository);
+                    repository.saveAll(customBank(30));
+                    verifyCustomBank(repository, 30);
+                }
+
+                case "verifyThirty" ->
+                        verifyCustomBank(repository, 30);
+
+                case "saveFortyThree" -> {
+                    verifyCustomBank(repository, 30);
+                    repository.saveAll(customBank(43));
+                    verifyCustomBank(repository, 43);
+                }
+
+                case "verifyFortyThree" ->
+                        verifyCustomBank(repository, 43);
+
                 case "rejectInvalidDatabase" ->
                         verifyInvalidDatabase(repository);
 
@@ -213,12 +242,55 @@ class DefaultQuestionRepositoryIntegrationTest {
                     expectedIds.equals(actualIds),
                     "Database question IDs must match the TSV question bank.");
 
+            require(questionContents(seedQuestions).equals(questionContents(questions)),
+                    "Initial SQLite contents must match every packaged question field.");
+
             for (Difficulty difficulty : Difficulty.values()) {
 
                 require(
                         questions.stream().anyMatch(
                                 q -> q.getDifficulty() == difficulty),
                         "Missing difficulty: " + difficulty);
+            }
+        }
+
+        private static List<List<Object>> questionContents(List<Question> questions) {
+            return questions.stream()
+                    .sorted(java.util.Comparator.comparingInt(Question::getId))
+                    .map(q -> List.<Object>of(q.getId(), q.getText(), q.getOptions(),
+                            q.getCorrectOptionIndex(), q.getDifficulty()))
+                    .toList();
+        }
+
+        private static List<Question> customBank(int count) {
+            List<Question> questions = new java.util.ArrayList<>();
+            for (int index = 0; index < count; index++) {
+                int id = 1001 + index * 2;
+                // Preserve the first 30 rows except for an explicit edit when growing.
+                boolean edited = count == 43 && index == 0;
+                questions.add(new Question(id,
+                        edited ? "Edited after restart" : "Custom question " + id,
+                        edited ? List.of("One", "Two", "Three", "Four")
+                                : List.of("A", "B", "C", "D"),
+                        edited ? 3 : index % 4,
+                        edited ? Difficulty.HARD : Difficulty.values()[index % 3]));
+            }
+            return questions;
+        }
+
+        private static void verifyCustomBank(DefaultQuestionRepository repository, int count) {
+            List<Question> actual = repository.loadAll();
+            List<List<Object>> expected = questionContents(customBank(count));
+            require(expected.equals(questionContents(actual)),
+                    "Restart changed IDs, count or stored fields for bank size " + count);
+            QuestionService service = new QuestionService(repository, new Random(7));
+            for (Difficulty difficulty : Difficulty.values()) {
+                Board board = new BoardGenerator(new Random(7)).createBoard(difficulty);
+                service.validateRepositoryForGame(difficulty);
+                List<Question> loaded = service.loadValidatedQuestionsForGame(board);
+                require(difficulty == Difficulty.EASY ? loaded.isEmpty()
+                                : expected.equals(questionContents(loaded)),
+                        "Unexpected game snapshot for " + difficulty + ", bank size " + count);
             }
         }
 
