@@ -95,6 +95,40 @@ class GameViewFunctionalTest {
     }
 
     @Test
+    void accessibleDiceResetAfterSpecialRollAndHideUnusedMultiplier() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            GameView view = new GameView();
+            view.setBoard(TestBoards.create(Difficulty.EASY));
+            JLabel regular = dieLabel(view, "Regular die: -");
+            JLabel multiplier = dieLabel(view, "Special die: -");
+            assertDieDescription(regular, "Regular die: not rolled");
+            assertFalse(multiplier.isVisible());
+
+            view.showDiceResult(new DiceRollResult(Difficulty.EASY, 6, 1, RollKind.SPECIAL));
+            assertTrue(multiplier.isVisible());
+            assertDieDescription(regular, "Regular die: 6");
+            assertDieDescription(multiplier, "UltraBoost: 1");
+            assertTrue(labels(view).contains("Common: 0 Home: 6"));
+
+            view.showDiceResult(null);
+            assertFalse(multiplier.isVisible());
+            assertDieDescription(regular, "Regular die: not rolled");
+            assertDieDescription(multiplier, "Special die: not rolled");
+        });
+    }
+
+    private static JLabel dieLabel(GameView view, String text) {
+        return components(view, JLabel.class).stream()
+                .filter(label -> text.equals(label.getText()))
+                .findFirst().orElseThrow();
+    }
+
+    private static void assertDieDescription(JLabel label, String expected) {
+        assertEquals(expected, label.getAccessibleContext().getAccessibleName());
+        assertEquals(expected, label.getToolTipText());
+    }
+
+    @Test
     void ordinaryDiceShowAllMeaningfulValuesForEveryDifficulty()
             throws Exception {
 
