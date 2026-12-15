@@ -65,7 +65,7 @@ class QuestionBankConcurrentPreviewTest {
         Path db = directory.resolve("levels.db");
         var first = new SqliteQuestionRepository(db);
         var rows = new ArrayList<>(seed(30));
-        // No HARD questions initially; only ID 1 is EASY.
+        // ID 1 is the sole EASY question; the concurrent edit introduces HARD.
         for (int i = 1; i < rows.size(); i++) {
             Question q = rows.get(i);
             rows.set(i, new Question(q.getId(), q.getText(), q.getOptions(), 1, Difficulty.MEDIUM));
@@ -74,18 +74,43 @@ class QuestionBankConcurrentPreviewTest {
         var second = new SqliteQuestionRepository(db);
         var shown = second.loadAll();
         Question original = shown.get(0);
-        Question replacement = new Question(1, original.getText(), original.getOptions(), 1, Difficulty.MEDIUM);
+        Question replacement = new Question(1, original.getText(), original.getOptions(), 1, Difficulty.HARD);
         var proposed = new ArrayList<>(shown);
         proposed.set(0, replacement);
         var preview = new QuestionBankImpact.Preview(QuestionBankImpact.from(shown),
                 QuestionBankImpact.from(proposed));
-        // Another administrator repairs HARD without changing the target row or count.
         Question other = shown.get(1);
         first.replaceQuestion(other, new Question(other.getId(), other.getText(),
                 other.getOptions(), 1, Difficulty.HARD));
         var current = first.loadAll();
+        var actualAfter = new ArrayList<>(current);
+        actualAfter.set(0, replacement);
+        assertNotEquals(preview.before(), QuestionBankImpact.from(current));
+        assertEquals(preview.after(), QuestionBankImpact.from(actualAfter));
         assertThrows(IllegalArgumentException.class,
                 () -> second.replaceQuestion(original, replacement, preview));
         assertEquals(contents(current), contents(second.loadAll()));
+    }
+
+    @Test void successfulSqlMutationRollsBackWhenAfterPreviewDiffers() {
+        Path db = directory.resolve("rollback.db");
+        var repository = new SqliteQuestionRepository(db);
+        repository.initializeIfFirstRun(seed(30));
+        var before = repository.loadAll();
+        Question original = before.get(0);
+        var impact = QuestionBankImpact.from(before);
+        var correct = deletion(before, original.getId());
+        // The before-impact is correct, but the after-impact incorrectly predicts no deletion.
+        var incorrect = new QuestionBankImpact.Preview(impact, impact);
+        assertEquals(correct.before(), incorrect.before());
+        assertNotEquals(correct.after(), incorrect.after());
+        var failure = assertThrows(IllegalArgumentException.class,
+                () -> repository.removeQuestion(original, incorrect));
+        assertTrue(failure.getMessage().contains("reload"));
+        assertEquals(contents(before), contents(new SqliteQuestionRepository(db).loadAll()));
+        // Same SQL and row succeed with the correct after-impact.
+        repository.removeQuestion(original, correct);
+        assertEquals(contents(before.subList(1, before.size())),
+                contents(new SqliteQuestionRepository(db).loadAll()));
     }
 }
