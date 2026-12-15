@@ -115,4 +115,36 @@ class GameHistoryControllerTest {
         assertTrue(oldCompleted.await(5, TimeUnit.SECONDS));
         assertEquals(latest, edt(() -> view.rows));
     }
+
+    @Test void olderFailureCannotReplaceNewerHistory() throws Exception {
+        CountDownLatch oldStarted = new CountDownLatch(1);
+        CountDownLatch oldRelease = new CountDownLatch(1);
+        started = oldStarted;
+        release = oldRelease;
+        fail = true;
+        CountDownLatch oldCompleted = startTrackedRefresh();
+        List<GameResult> latest = List.of(result());
+        try {
+            assertTrue(oldStarted.await(5, TimeUnit.SECONDS));
+            started = null;
+            release = null;
+            fail = false;
+            data = latest;
+            assertTrue(startTrackedRefresh().await(5, TimeUnit.SECONDS));
+            assertEquals(latest, edt(() -> view.rows));
+            assertEquals("loaded", edt(() -> view.status));
+        } finally {
+            oldRelease.countDown();
+        }
+
+        assertTrue(oldCompleted.await(5, TimeUnit.SECONDS), "The obsolete failing worker must finish");
+        assertEquals(latest, edt(() -> view.rows));
+        assertEquals("loaded", edt(() -> view.status));
+
+        List<GameResult> refreshed = List.of(result(), result());
+        data = refreshed;
+        assertTrue(startTrackedRefresh().await(5, TimeUnit.SECONDS));
+        assertEquals(refreshed, edt(() -> view.rows));
+        assertEquals("loaded", edt(() -> view.status));
+    }
 }

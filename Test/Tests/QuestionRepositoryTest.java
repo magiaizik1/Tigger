@@ -159,4 +159,37 @@ class QuestionRepositoryTest {
         assertThrows(UnsupportedOperationException.class,
                 () -> repository.saveAll(List.of()));
     }
+
+    @Test
+    void bundledPromptsAreDistinctAfterWhitespaceNormalization() {
+        List<Question> questions = new FileQuestionRepository().loadAll();
+        assertFalse(questions.isEmpty(), "Packaged question bank must not be empty");
+        java.util.Map<String, Integer> firstIdByPrompt = new java.util.HashMap<>();
+        for (Question question : questions) {
+            String context = "Question ID " + question.getId();
+            String key = normalizedBundledPrompt(question.getText());
+            assertFalse(key.isEmpty(), context);
+            Integer previousId = firstIdByPrompt.putIfAbsent(key, question.getId());
+            assertNull(previousId, () -> "Duplicate bundled prompt: question IDs "
+                    + previousId + " and " + question.getId());
+            assertEquals(4, question.getOptions().size(), context);
+            assertTrue(question.getCorrectOptionIndex() >= 0
+                    && question.getCorrectOptionIndex() < question.getOptions().size(), context);
+        }
+    }
+
+    @Test
+    void bundledPromptNormalizationIgnoresCaseAndMixedWhitespace() {
+        assertEquals("what is mvc?", normalizedBundledPrompt(
+                " \tWHAT\u00A0 IS\u2003MVC? \n"));
+        assertEquals("מהי שאלה?", normalizedBundledPrompt(" מהי\u00A0\u2003שאלה? "));
+        assertNotEquals(normalizedBundledPrompt("What is MVC?"),
+                normalizedBundledPrompt("What is Scrum?"));
+    }
+
+    // Quality check for the bundled resource only; not a runtime validation rule.
+    private static String normalizedBundledPrompt(String prompt) {
+        return prompt.replaceAll("(?U)\\s+", " ").strip()
+                .toLowerCase(java.util.Locale.ROOT);
+    }
 }

@@ -361,36 +361,37 @@ class RouteResolverFunctionalTest {
     }
 
     @Test
-    void backwardHomeMovementAndHardRingTransitionsFollowThePersonalRouteInReverse() {
-        Board board = board(Difficulty.HARD);
-        Token token = token(PlayerColor.RED);
-        token.enterHomePath(home(PlayerColor.RED, 2));
+    void backwardHomeMovementStopsAtFirstHomeSquareForEveryColorAndDifficulty() {
+        for (Difficulty difficulty : Difficulty.values()) {
+            Board board = board(difficulty);
+            for (PlayerColor color : PlayerColor.values()) {
+                Token token = token(color);
+                token.enterHomePath(home(color, 2));
 
-        MovePath inHome = resolver.resolveBackward(board, token, 1);
+                MovePath inHome = resolver.resolveBackward(board, token, 1);
+                assertEquals(home(color, 1), inHome.getDestinationPosition());
+                assertEquals(TokenState.HOME_PATH, inHome.getDestinationState());
+                assertEquals(List.of(home(color, 1)), inHome.getTraversedPositions());
 
-        assertEquals(
-                home(PlayerColor.RED, 1),
-                inHome.getDestinationPosition());
+                for (int steps : new int[] {2, 5, Integer.MAX_VALUE}) {
+                    MovePath clamped = resolver.resolveBackward(board, token, steps);
+                    assertEquals(home(color, 0), clamped.getDestinationPosition());
+                    assertEquals(TokenState.HOME_PATH, clamped.getDestinationState());
+                    assertEquals(List.of(home(color, 1), home(color, 0)),
+                            clamped.getTraversedPositions());
+                    assertEquals(home(color, 2), token.getPosition());
+                }
 
-        assertEquals(TokenState.HOME_PATH, inHome.getDestinationState());
-
-        MovePath crossing = resolver.resolveBackward(board, token, 5);
-
-        assertEquals(
-                new BoardPosition(BoardPath.COMMON_52, 49),
-                crossing.getDestinationPosition());
-
-        assertEquals(
-                List.of(
-                        home(PlayerColor.RED, 1),
-                        home(PlayerColor.RED, 0),
-                        new BoardPosition(BoardPath.COMMON_52, 51),
-                        new BoardPosition(BoardPath.COMMON_52, 50),
-                        new BoardPosition(BoardPath.COMMON_52, 49)),
-                crossing.getTraversedPositions());
-
-        assertEquals(TokenState.COMMON_PATH, crossing.getDestinationState());
-        assertEquals(home(PlayerColor.RED, 2), token.getPosition());
+                token.enterHomePath(home(color, 0));
+                for (int steps : new int[] {0, 1, 3, Integer.MAX_VALUE}) {
+                    MovePath unchanged = resolver.resolveBackward(board, token, steps);
+                    assertEquals(home(color, 0), unchanged.getDestinationPosition());
+                    assertEquals(TokenState.HOME_PATH, unchanged.getDestinationState());
+                    assertTrue(unchanged.getTraversedPositions().isEmpty());
+                    assertEquals(home(color, 0), token.getPosition());
+                }
+            }
+        }
     }
 
     @Test
@@ -977,5 +978,191 @@ class RouteResolverFunctionalTest {
         assertTrue(
                 failure instanceof NullPointerException
                         || failure instanceof IllegalArgumentException);
+    }
+    @Test
+    void allTwelveHardArrowsRespectExactTransitionBoundaries() {
+        Board board = board(Difficulty.HARD);
+
+        PlayerColor[] colors = {
+            PlayerColor.RED,
+            PlayerColor.GREEN,
+            PlayerColor.YELLOW,
+            PlayerColor.BLUE
+        };
+
+        String[] paths = {
+            BoardPath.COMMON_72,
+            BoardPath.COMMON_64,
+            BoardPath.COMMON_52
+        };
+
+        int[][] arrows = {
+            {65, 57, 51},
+            {11, 9, 12},
+            {29, 25, 25},
+            {47, 41, 38}
+        };
+
+        int[][] entries = {
+            {58, 0, 0},
+            {10, 13, 0},
+            {26, 26, 0},
+            {42, 39, 0}
+        };
+
+        for (int c = 0; c < colors.length; c++) {
+            for (int ring = 0; ring < paths.length; ring++) {
+
+                PlayerColor color = colors[c];
+                Token token = token(color);
+
+                String context = color + " / " + paths[ring];
+
+                BoardPosition origin = new BoardPosition(
+                    paths[ring], arrows[c][ring] - 1
+                );
+
+                BoardPosition arrow = new BoardPosition(
+                    paths[ring], arrows[c][ring]
+                );
+
+                String destinationPath = ring < 2
+                    ? paths[ring + 1]
+                    : BoardPath.homeId(color);
+
+                BoardPosition entry = new BoardPosition(
+                    destinationPath, entries[c][ring]
+                );
+
+                BoardPosition next = new BoardPosition(
+                    destinationPath, entries[c][ring] + 1
+                );
+
+                token.enterCommonPath(origin);
+
+                MovePath stopped =
+                    resolver.resolveForward(board, token, 1);
+
+                assertEquals(arrow,
+                    stopped.getDestinationPosition(), context);
+
+                assertEquals(List.of(arrow),
+                    stopped.getTraversedPositions(), context);
+
+                assertEquals(TokenState.COMMON_PATH,
+                    stopped.getDestinationState(), context);
+
+                MovePath crossed =
+                    resolver.resolveForward(board, token, 2);
+
+                assertEquals(entry,
+                    crossed.getDestinationPosition(), context);
+
+                assertEquals(List.of(arrow, entry),
+                    crossed.getTraversedPositions(), context);
+
+                TokenState expectedState = ring == 2
+                    ? TokenState.HOME_PATH
+                    : TokenState.COMMON_PATH;
+
+                assertEquals(expectedState,
+                    crossed.getDestinationState(), context);
+
+                MovePath continued =
+                    resolver.resolveForward(board, token, 3);
+
+                assertEquals(next,
+                    continued.getDestinationPosition(), context);
+
+                assertEquals(List.of(arrow, entry, next),
+                    continued.getTraversedPositions(), context);
+
+                assertEquals(expectedState,
+                    continued.getDestinationState(), context);
+
+                assertEquals(origin, token.getPosition(), context);
+
+                assertEquals(TokenState.COMMON_PATH,
+                    token.getState(), context);
+            }
+        }
+    }
+    @Test
+    void allForeignHardArrowsKeepTokensOnTheirCurrentRing() {
+        Board board = board(Difficulty.HARD);
+
+        PlayerColor[] colors = {
+            PlayerColor.RED,
+            PlayerColor.GREEN,
+            PlayerColor.YELLOW,
+            PlayerColor.BLUE
+        };
+
+        String[] paths = {
+            BoardPath.COMMON_72,
+            BoardPath.COMMON_64,
+            BoardPath.COMMON_52
+        };
+
+        int[][] arrows = {
+            {65, 57, 51},
+            {11, 9, 12},
+            {29, 25, 25},
+            {47, 41, 38}
+        };
+
+        int[] ringSizes = {72, 64, 52};
+
+        for (int ring = 0; ring < paths.length; ring++) {
+            for (int owner = 0; owner < colors.length; owner++) {
+                for (PlayerColor movingColor : colors) {
+
+                    if (movingColor == colors[owner]) {
+                        continue;
+                    }
+
+                    Token token = token(movingColor);
+
+                    int arrowIndex = arrows[owner][ring];
+
+                    String context = movingColor
+                        + " passing " + colors[owner]
+                        + " arrow on " + paths[ring];
+
+                    BoardPosition origin = new BoardPosition(
+                        paths[ring], arrowIndex - 1
+                    );
+
+                    BoardPosition arrow = new BoardPosition(
+                        paths[ring], arrowIndex
+                    );
+
+                    BoardPosition next = new BoardPosition(
+                        paths[ring],
+                        (arrowIndex + 1) % ringSizes[ring]
+                    );
+
+                    token.enterCommonPath(origin);
+
+                    MovePath result =
+                        resolver.resolveForward(board, token, 2);
+
+                    assertEquals(next,
+                        result.getDestinationPosition(), context);
+
+                    assertEquals(List.of(arrow, next),
+                        result.getTraversedPositions(), context);
+
+                    assertEquals(TokenState.COMMON_PATH,
+                        result.getDestinationState(), context);
+
+                    assertEquals(origin,
+                        token.getPosition(), context);
+
+                    assertEquals(TokenState.COMMON_PATH,
+                        token.getState(), context);
+                }
+            }
+        }
     }
 }

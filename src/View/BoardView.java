@@ -103,6 +103,8 @@ public class BoardView extends JPanel implements GameStateListener {
     private static final Color NORMAL_CELL = new Color(248, 243, 231);
     private static final Color CELL_BORDER = new Color(63, 72, 94);
 
+    private static final HardSquareRenderer HARD_SQUARES = new HardSquareRenderer(NORMAL_CELL, INK, GOLD, CELL_BORDER);
+
     private Board board;
     private List<Token> tokens = new ArrayList<>();
     private Player currentPlayer;
@@ -242,9 +244,10 @@ public class BoardView extends JPanel implements GameStateListener {
             }
 
             // Fill decorative gaps before painting logical board elements.
-            drawCenterFillers(g);
+            if (board.getDifficulty() != Difficulty.HARD) drawCenterFillers(g);
             drawPaths(g);
             drawSquares(g);
+            if (board.getDifficulty() == Difficulty.HARD) drawCenter(g);
             drawCastles(g);
             drawTokens(g);
 
@@ -289,7 +292,7 @@ public class BoardView extends JPanel implements GameStateListener {
     }
 
     private void drawPaths(Graphics2D graphics) {
-        drawCenter(graphics);
+        if (board.getDifficulty() != Difficulty.HARD) drawCenter(graphics);
 
         graphics.setStroke(new BasicStroke(2f));
         graphics.setColor(new Color(104, 112, 130));
@@ -331,7 +334,7 @@ public class BoardView extends JPanel implements GameStateListener {
     private void drawCenter(Graphics2D graphics) {
         int cx = getWidth() / 2;
         int cy = getHeight() / 2;
-        int radius = (int) Math.round(cellSize() * 0.5);
+        int radius = (int) Math.round(cellSize() * (board.getDifficulty() == Difficulty.HARD ? 1.5 : 0.5));
 
         boolean easy = board.getDifficulty() == Difficulty.EASY;
 
@@ -387,6 +390,9 @@ public class BoardView extends JPanel implements GameStateListener {
 
         for (BoardPath path : getAllPaths()) {
             for (Square square : path.getSquares()) {
+                // The sixth logical home cell is represented by its finish triangle.
+                if (board.getDifficulty() == Difficulty.HARD && path.isHomePath()
+                        && square.getPosition().squareIndex() == path.size() - 1) continue;
                 Point2D point = getSquareCenter(square.getPosition());
 
                 if (point == null) {
@@ -398,6 +404,13 @@ public class BoardView extends JPanel implements GameStateListener {
                         point.getY() - size / 2,
                         size,
                         size);
+
+                if (board.getDifficulty() == Difficulty.HARD
+                        && HARD_SQUARES.paint(graphics, square, point, size,
+                                square.getOwnerColor() == null ? INK : darkColor(square.getOwnerColor()),
+                                arrowSymbol(square.getOwnerColor()))) {
+                    continue;
+                }
 
                 graphics.setColor(squareColor(square));
                 graphics.fill(cell);
@@ -606,6 +619,20 @@ public class BoardView extends JPanel implements GameStateListener {
         return shortened + suffix;
     }
 
+    /** Four non-overlapping presentation slots inside each HARD finish triangle. */
+    private Point2D hardFinishCenter(PlayerColor color, int slot) {
+        double cell = cellSize();
+        double depth = slot < 3 ? 1.14 : 0.66;
+        double lateral = slot < 3 ? (slot - 1) * 0.58 : 0;
+        double x = getWidth() / 2.0, y = getHeight() / 2.0;
+        return switch (color) {
+            case GREEN -> new Point2D.Double(x + lateral * cell, y - depth * cell);
+            case YELLOW -> new Point2D.Double(x + depth * cell, y + lateral * cell);
+            case BLUE -> new Point2D.Double(x - lateral * cell, y + depth * cell);
+            case RED -> new Point2D.Double(x - depth * cell, y - lateral * cell);
+        };
+    }
+
     private BoardPosition displayedPosition(Token token) {
         if (token.isFinished() && board != null) {
             BoardPath home = board.getHomePath(token.getOwner().getColor());
@@ -620,9 +647,11 @@ public class BoardView extends JPanel implements GameStateListener {
         Map<PlayerColor, Integer> castleSlots =
                 new EnumMap<>(PlayerColor.class);
 
+        Map<PlayerColor, Integer> finishSlots = new EnumMap<>(PlayerColor.class);
         Map<BoardPosition, List<Token>> occupants = new HashMap<>();
         for (Token token : tokens) {
-            if (token != null && displayedPosition(token) != null) {
+            if (token != null && displayedPosition(token) != null
+                    && !(board.getDifficulty() == Difficulty.HARD && token.isFinished())) {
                 occupants.computeIfAbsent(displayedPosition(token), key -> new ArrayList<>()).add(token);
             }
         }
@@ -650,7 +679,12 @@ public class BoardView extends JPanel implements GameStateListener {
             double diameter = cellSize() * 0.76;
             Point2D point;
 
-            if (token.isInCastle()) {
+            if (board.getDifficulty() == Difficulty.HARD && token.isFinished()) {
+                int slot = finishSlots.getOrDefault(color, 0);
+                finishSlots.put(color, slot + 1);
+                point = hardFinishCenter(color, slot);
+                diameter = cellSize() * 0.45;
+            } else if (token.isInCastle()) {
                 int slot = castleSlots.getOrDefault(color, 0);
                 castleSlots.put(color, slot + 1);
 
@@ -715,7 +749,7 @@ public class BoardView extends JPanel implements GameStateListener {
                 graphics.setStroke(new BasicStroke(3f));
                 graphics.draw(circle);
             }
-            drawTokenNumber(graphics, token, point, color);
+            drawTokenNumber(graphics, token, point, color, diameter);
 
             // Controller callbacks always receive the real model ID.
             if (!token.isFinished()) {
@@ -757,7 +791,7 @@ public class BoardView extends JPanel implements GameStateListener {
             Graphics2D graphics,
             Token token,
             Point2D center,
-            PlayerColor color) {
+            PlayerColor color, double diameter) {
 
         int index = token.getOwner().getTokens().indexOf(token);
 
@@ -769,7 +803,8 @@ public class BoardView extends JPanel implements GameStateListener {
 
         graphics.setFont(originalFont.deriveFont(
                 Font.BOLD,
-                (float) Math.max(10, cellSize() * 0.30)));
+                (float) (board.getDifficulty() == Difficulty.HARD && token.isFinished()
+                        ? Math.max(1, diameter * 0.62) : Math.max(10, cellSize() * 0.30))));
 
         graphics.setColor(
                 color == PlayerColor.YELLOW ? INK : Color.WHITE);

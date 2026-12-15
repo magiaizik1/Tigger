@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** additional system scenarios driven through the real event UI. */
 @Tag("system")
@@ -152,6 +153,55 @@ class LandingEventsAdditionalSystemTest {
             f.acknowledge();
             f.assertPosition(f.redToken(), 49);
             f.assertPosition(f.blueToken(), 59);
+            f.assertBlueTurn();
+            f.assertHealthy();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1})
+    void opponentSurpriseNeverLeavesHome(int homeIndex) {
+        Difficulty level = Difficulty.MEDIUM;
+        try (Fixture f = new Fixture(level, eventBoard(level, Difficulty.EASY))) {
+            f.start(3);
+            f.common(f.redToken(), 48);
+            Token opponent = f.blueToken();
+            f.home(opponent, homeIndex);
+            Token witness = f.game().getPlayers().get(2).getTokens().getFirst();
+            BoardPosition sharedExit = new BoardPosition(BoardPath.COMMON_52, 38);
+            if (homeIndex == 1) {
+                f.arrange(() -> witness.enterCommonPath(sharedExit));
+            }
+
+            f.surprise(10);
+            f.roll(1, 2);
+            f.select(f.redToken());
+            f.click("Continue");
+            f.assertRedTurn();
+            if (homeIndex == 0) {
+                assertTrue(f.eventText().contains("No opponent has a backward candidate"));
+                assertTrue(f.landings.getPendingEvent().isEmpty());
+            } else {
+                f.click("BLUE (BLUE)");
+                f.acknowledge();
+                f.opponentRoll = 3; // Requests two backward steps from the second home square.
+                f.click("Roll");
+                f.acknowledge();
+                f.click("Token 1 (BLUE)");
+            }
+            f.acknowledge();
+
+            assertEquals(new BoardPosition(BoardPath.homeId(PlayerColor.BLUE), 0),
+                    opponent.getPosition());
+            assertEquals(TokenState.HOME_PATH, opponent.getState());
+            if (homeIndex == 1) {
+                assertEquals(sharedExit, witness.getPosition(), "The opponent must not capture on the shared path");
+            }
+            f.assertPosition(f.redToken(), 49);
+            assertFalse(f.hasQuestion());
+            assertFalse(f.landings.hasActiveChain());
+            assertTrue(f.landings.getPendingEvent().isEmpty());
+            assertEquals(TurnPhase.WAITING_FOR_ROLL, f.phase());
             f.assertBlueTurn();
             f.assertHealthy();
         }

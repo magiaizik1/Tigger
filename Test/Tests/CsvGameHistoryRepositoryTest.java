@@ -5,9 +5,11 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.nio.charset.MalformedInputException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -19,6 +21,8 @@ import javax.swing.SwingUtilities;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import Model.CsvGameHistoryRepository;
 import Model.Difficulty;
@@ -136,6 +140,45 @@ class CsvGameHistoryRepositoryTest {
         repository.append(result);
 
         assertEquals(List.of(result), repository.loadAll());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {2, 3, 4})
+    void literalPlaceholderAtEveryOccupiedRank(int playerCount) throws Exception {
+        List<String> plainNames = List.of("A", "B", "C", "D").subList(0, playerCount);
+        List<String> literalNames = List.of("N/A", "רוני, מדמון", "שם \"כפול\"", "שורה\r\nשנייה");
+        List<String> quotedFields = List.of("\"N/A\"", "\"רוני, מדמון\"", "\"שם \"\"כפול\"\"\"",
+                "\"שורה\r\nשנייה\"");
+        List<GameResult> expected = new ArrayList<>();
+        StringBuilder expectedCsv = new StringBuilder(HEADER).append("\r\n");
+
+        for (int rank = 0; rank < playerCount; rank++) {
+            for (int example = 0; example < literalNames.size(); example++) {
+                List<String> names = new ArrayList<>(plainNames);
+                names.set(rank, literalNames.get(example));
+                GameResult game = result(names, Duration.ofSeconds(75));
+                repository.append(game);
+                expected.add(game);
+
+                List<String> ranks = new ArrayList<>(plainNames);
+                for (int empty = playerCount; empty < 4; empty++) {
+                    ranks.add("N/A");
+                }
+                ranks.set(rank, quotedFields.get(example));
+                expectedCsv.append(String.join(",", game.getHistoryGameId(), "EASY",
+                        "07/12/2026;12:00:00", ranks.get(0), ranks.get(1), ranks.get(2),
+                        ranks.get(3), "00:01:15")).append("\r\n");
+            }
+        }
+
+        assertEquals(expected, repository.loadAll());
+        assertEquals(expectedCsv.toString(), Files.readString(file));
+        Files.writeString(file, "2,easy,07/12/2026;12:00:00,A,B,N/A,D,00:01:15\r\n",
+                StandardOpenOption.APPEND);
+        byte[] corruptHistory = Files.readAllBytes(file);
+        assertThrows(StorageException.class, repository::loadAll);
+        assertThrows(StorageException.class, () -> repository.append(result(plainNames, Duration.ZERO)));
+        assertArrayEquals(corruptHistory, Files.readAllBytes(file));
     }
 
     @Test

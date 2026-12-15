@@ -115,7 +115,7 @@ public final class SqliteQuestionRepository
             if (created) {
                 try {
                     Files.deleteIfExists(databasePath);
-                } catch (IOException cleanupFailure) {
+                } catch (IOException | SecurityException cleanupFailure) {
                     failure.addSuppressed(cleanupFailure);
                 }
             }
@@ -250,6 +250,144 @@ public final class SqliteQuestionRepository
                     "Cannot save questions to the database.",
                     failure);
         }
+    }
+
+    private static final String EXPECTED_QUESTION = """
+            id = ? AND difficulty = ? AND text = ?
+            AND option0 = ? AND option1 = ? AND option2 = ? AND option3 = ?
+            AND correct_index = ?
+            """;
+
+    @Override
+    public synchronized void insertDraft(String text, List<String> options, int correctIndex, Difficulty difficulty) {
+        // Validate before acquiring the database write lock.
+        Question draft = new Question(1, text, options, correctIndex, difficulty);
+        String sql = """
+                INSERT INTO questions (id, difficulty, text, option0, option1, option2, option3, correct_index)
+                SELECT CASE
+                    WHEN COALESCE(MAX(id), 0) < 2147483647 THEN COALESCE(MAX(id), 0) + 1
+                    ELSE (SELECT MIN(candidate) FROM (
+                        SELECT 1 AS candidate
+                        UNION ALL
+                        SELECT id + 1 FROM questions WHERE id < 2147483647
+                    ) AS candidates
+                    WHERE NOT EXISTS (SELECT 1 FROM questions AS existing WHERE existing.id = candidates.candidate))
+                END, ?, ?, ?, ?, ?, ?, ?
+                FROM questions
+                HAVING COALESCE(MAX(id), 0) < 2147483647
+                    OR NOT EXISTS (SELECT 1 FROM questions WHERE id = 1)
+                    OR EXISTS (SELECT 1 FROM questions AS q WHERE q.id < 2147483647
+                        AND NOT EXISTS (SELECT 1 FROM questions AS next WHERE next.id = q.id + 1))
+                """;
+        executeQuestionChange(sql, statement -> bindQuestion(statement, 1, draft, false),
+                "No free question ID is available.");
+    }
+
+    @Override
+    public synchronized void insertQuestion(Question question) {
+        validateQuestions(List.of(question));
+        executeQuestionChange(INSERT_QUESTION + " ON CONFLICT(id) DO NOTHING",
+                statement -> bindQuestion(statement, 1, question, true),
+                "Question ID already exists.");
+    }
+
+    @Override
+    public synchronized void replaceQuestion(Question expected, Question replacement) {
+        replaceQuestion(expected, replacement, null);
+    }
+
+    @Override
+    public synchronized void replaceQuestion(Question expected, Question replacement, QuestionBankImpact.Preview preview) {
+        validateQuestions(List.of(expected));
+        validateQuestions(List.of(replacement));
+        if (expected.getId() != replacement.getId()) {
+            throw new IllegalArgumentException("Question ID cannot change.");
+        }
+        executeQuestionChange("""
+                UPDATE questions SET difficulty = ?, text = ?,
+                    option0 = ?, option1 = ?, option2 = ?, option3 = ?, correct_index = ?
+                WHERE
+                """ + EXPECTED_QUESTION, statement -> {
+                    bindQuestion(statement, 1, replacement, false);
+                    bindQuestion(statement, 8, expected, true);
+                }, "Question changed or was deleted. Reopen management to reload.", preview);
+    }
+
+    @Override
+    public synchronized void removeQuestion(Question expected) {
+        removeQuestion(expected, null);
+    }
+
+    @Override
+    public synchronized void removeQuestion(Question expected, QuestionBankImpact.Preview preview) {
+        validateQuestions(List.of(expected));
+        executeQuestionChange("DELETE FROM questions WHERE " + EXPECTED_QUESTION,
+                statement -> bindQuestion(statement, 1, expected, true),
+                "Question changed or was deleted. Reopen management to reload.", preview);
+    }
+
+    @FunctionalInterface
+    private interface StatementBinding {
+        void bind(PreparedStatement statement) throws SQLException;
+    }
+
+    private void executeQuestionChange(String sql, StatementBinding binding, String conflictMessage) {
+        executeQuestionChange(sql, binding, conflictMessage, null);
+    }
+
+    private void executeQuestionChange(String sql, StatementBinding binding, String conflictMessage,
+                                       QuestionBankImpact.Preview preview) {
+        ensureDatabaseExists();
+        try (Connection connection = openConnection()) {
+            connection.setAutoCommit(false);
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                if (preview != null) {
+                    // Start a write transaction before inspecting the bank; no rows are modified.
+                    try (PreparedStatement lock = connection.prepareStatement("UPDATE questions SET id = id WHERE 0")) {
+                        lock.executeUpdate();
+                    }
+                    QuestionBankImpact.requirePreview(preview.before(), readImpact(connection));
+                }
+                binding.bind(statement);
+                if (statement.executeUpdate() != 1) {
+                    throw new IllegalArgumentException(conflictMessage);
+                }
+                // The UPDATE/DELETE has acquired SQLite's writer lock. Read the
+                // resulting bank inside this same transaction before committing.
+                if (preview != null) QuestionBankImpact.requirePreview(preview.after(), readImpact(connection));
+                connection.commit();
+            } catch (SQLException | RuntimeException failure) {
+                rollback(connection, failure);
+                throw failure;
+            }
+        } catch (SQLException failure) {
+            throw new StorageException("Cannot change the question database.", failure);
+        }
+    }
+
+    private QuestionBankImpact readImpact(Connection connection) throws SQLException {
+        int total = 0;
+        var missing = java.util.EnumSet.allOf(Difficulty.class);
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT difficulty, COUNT(*) FROM questions GROUP BY difficulty");
+             ResultSet rows = statement.executeQuery()) {
+            while (rows.next()) {
+                total = Math.addExact(total, rows.getInt(2));
+                missing.remove(Difficulty.valueOf(rows.getString(1)));
+            }
+        }
+        return new QuestionBankImpact(total, missing);
+    }
+
+    private void bindQuestion(PreparedStatement statement, int index,
+                              Question question, boolean includeId) throws SQLException {
+        if (includeId) statement.setInt(index++, question.getId());
+        statement.setString(index++, question.getDifficulty().name());
+        statement.setString(index++, question.getText());
+        for (String option : question.getOptions()) {
+            statement.setString(index++, option);
+        }
+        statement.setInt(index, question.getCorrectOptionIndex());
     }
 
     /**

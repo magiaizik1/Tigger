@@ -29,7 +29,7 @@ public final class Question {
     	    throw new IllegalArgumentException("Question ID must be positive.");
     	}
 
-        if (text == null || text.isBlank()) {
+        if (text == null || stripVisibleWhitespace(text).isEmpty()) {
             throw new IllegalArgumentException("Question text is required.");
         }
 
@@ -38,13 +38,13 @@ public final class Question {
         }
 
         for (String option : options) {
-            if (option == null || option.isBlank()) {
+            if (option == null || stripVisibleWhitespace(option).isEmpty()) {
                 throw new IllegalArgumentException("Answer options must contain text.");
             }
         }
 
         long distinctOptions = options.stream()
-                .map(String::strip)
+                .map(Question::stripVisibleWhitespace)
                 .map(option -> option.toLowerCase(java.util.Locale.ROOT))
                 .distinct()
                 .count();
@@ -66,6 +66,29 @@ public final class Question {
         this.options = List.copyOf(options);
         this.correctOptionIndex = correctOptionIndex;
         this.difficulty = difficulty;
+    }
+
+    private static boolean isVisibleWhitespace(int codePoint) {
+        return Character.isWhitespace(codePoint) || Character.isSpaceChar(codePoint);
+    }
+
+    private static String stripVisibleWhitespace(String value) {
+        int start = 0;
+        int end = value.length();
+
+        while (start < end) {
+            int codePoint = value.codePointAt(start);
+            if (!isVisibleWhitespace(codePoint)) break;
+            start += Character.charCount(codePoint);
+        }
+
+        while (end > start) {
+            int codePoint = value.codePointBefore(end);
+            if (!isVisibleWhitespace(codePoint)) break;
+            end -= Character.charCount(codePoint);
+        }
+
+        return value.substring(start, end);
     }
 
     public int getId() {
