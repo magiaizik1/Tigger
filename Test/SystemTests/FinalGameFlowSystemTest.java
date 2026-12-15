@@ -426,13 +426,12 @@ class FinalGameFlowSystemTest {
         try (Fixture f = new Fixture(Difficulty.EASY)) {
             var csv = new CsvGameHistoryRepository(directory.resolve("Game.csv"), ZoneOffset.UTC);
             var appendAttempts = new AtomicInteger();
-            var repeatedAppend = new CountDownLatch(1);
             var terminal = new AtomicReference<LandingResolution>();
             ResultViewSpy view = attachResultView(f);
             edt(() -> {
                 f.controller.setGameHistoryRepository(new GameHistoryRepository() {
                     @Override public void append(GameResult result) {
-                        if (appendAttempts.incrementAndGet() > 1) repeatedAppend.countDown();
+                        appendAttempts.incrementAndGet();
                         csv.append(result);
                         throw new StorageException("Save acknowledgement lost after writing history");
                     }
@@ -457,7 +456,8 @@ class FinalGameFlowSystemTest {
             finishOnHomeSquare(f, f.red());
 
             assertCompleted(f, List.of(f.red(), f.blue()));
-            assertTrue(view.failureDisplayed.await(5, TimeUnit.SECONDS));
+            assertTrue(view.failureDisplayed.await(5, TimeUnit.SECONDS),
+                    "Wait for the original save to finish and report its error on the EDT");
             assertTrue(edt(view::isResultDisplayed));
             assertTrue(f.messages().contains("1. RED\n2. BLUE\n"));
             assertTrue(f.labels().stream().anyMatch(s -> s != null && s.startsWith("Result not saved:")));
@@ -467,12 +467,13 @@ class FinalGameFlowSystemTest {
             assertNotNull(completed, "Replay the resolution that finished this game");
             edt(() -> {
                 f.controller.handleLandingResolution(completed);
+                // A new save would enter the pending state before its completion can run on the EDT.
+                assertFalse(view.isSavePending(), "Replaying completion must not start another save");
+                assertTrue(f.controller.tryAbandonGame(), "The completed game must remain safe to leave");
                 return null;
             });
 
-            assertTrue(edt(f.controller::tryAbandonGame));
             assertNull(f.game());
-            assertFalse(repeatedAppend.await(250, TimeUnit.MILLISECONDS));
             assertEquals(1, appendAttempts.get());
             List<GameResult> saved = csv.loadAll();
             assertEquals(1, saved.size());
