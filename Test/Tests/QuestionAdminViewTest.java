@@ -80,6 +80,26 @@ class QuestionAdminViewTest {
         assertNull(cell.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey));
     }
 
+    @Test void refreshClearsPriorMessagesForEmptyAndPopulatedBanks() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            QuestionAdminView view = new QuestionAdminView();
+            view.showError("Previous failure");
+            JLabel status = find(view, JLabel.class,
+                    label -> "Previous failure".equals(label.getToolTipText()));
+            assertNotNull(status);
+            view.setQuestions(List.of());
+            assertNull(status.getToolTipText());
+            assertEquals("No questions.", status.getText());
+
+            view.showSuccess("Previous change");
+            assertEquals("Previous change", status.getToolTipText());
+            view.setQuestions(List.of(new Question(9, "Prompt",
+                    List.of("A", "B", "C", "D"), 3, Difficulty.MEDIUM)));
+            assertNull(status.getToolTipText());
+            assertTrue(status.getText().startsWith("1 "));
+        });
+    }
+
     private static JButton button(Container root, String text) {
         JButton button = find(root, JButton.class, b -> text.equals(b.getText()));
         assertNotNull(button, "Missing button: " + text);
