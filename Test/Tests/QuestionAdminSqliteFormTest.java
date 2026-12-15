@@ -332,4 +332,95 @@ class QuestionAdminSqliteFormTest {
         }
     }
 
+
+    @Test void reachingThirtyWithoutAllLevelsStillRequiresRepair() throws Exception {
+        Path database = directory.resolve("count-and-level-repair.db");
+        var repository = new SqliteQuestionRepository(database);
+        List<Question> seed = new ArrayList<>();
+        for (int id = 1; id <= 29; id++) {
+            seed.add(new Question(id, "Seed " + id, List.of("A", "B", "C", "D"), id % 4,
+                    id == 1 ? Difficulty.EASY : Difficulty.MEDIUM));
+        }
+        repository.initializeIfFirstRun(seed);
+        List<List<Object>> initial = contents(database);
+        assertEquals(29, initial.size());
+        assertGameReadiness(database, false);
+
+        var authentication = auth();
+        var login = edt(AdminLoginView::new);
+        var view = edt(TestView::new);
+        var controller = edt(() -> QuestionAdminControllerTestAccess.create(
+                new QuestionAdminService(repository, authentication), authentication,
+                login, view, authentication::authenticate));
+        try {
+            edt(() -> {
+                find(login, JPasswordField.class, f -> true).setText(TEST_PASSWORD);
+                button(login, "LOGIN").doClick();
+            });
+            await(() -> !controller.isBusy()
+                    && find(view, JTable.class, t -> true).getRowCount() == 29
+                    && view.status.contains("29 / 30")
+                    && view.status.contains("Missing levels: HARD"));
+            assertTrue(edt(() -> view.status.contains("MEDIUM and HARD cannot start")));
+            assertEquals(initial, contents(database));
+
+            List<String> options = List.of("First", "Second", "Third", "Fourth");
+            edt(() -> {
+                view.allowImpact = false;
+                view.status = "";
+                fillDraft(view, "Count repaired", options, Difficulty.MEDIUM);
+                button(view, "Add").doClick();
+            });
+            await(() -> !controller.isBusy() && view.status.startsWith("Question added."));
+            List<List<Object>> afterAddition = new ArrayList<>(initial);
+            afterAddition.add(List.of(30, "Count repaired", Difficulty.MEDIUM, options, 0));
+            assertEquals(afterAddition, contents(database));
+            assertGameReadiness(database, false);
+            edt(() -> {
+                assertEquals(30, find(view, JTable.class, t -> true).getRowCount());
+                assertEquals(0, view.impactPrompts, "Improving count must not require confirmation");
+                assertTrue(view.status.contains("30 / 30"));
+                assertTrue(view.status.contains("Missing levels: HARD"));
+                assertTrue(view.status.contains("MEDIUM and HARD cannot start"));
+                assertTrue(view.status.contains("EASY remains available"));
+                selectId(view, 30);
+                view.status = "";
+                find(view, JComboBox.class, b -> true).setSelectedItem(Difficulty.HARD);
+                button(view, "Update").doClick();
+            });
+            await(() -> !controller.isBusy() && view.status.startsWith("Question updated."));
+            List<List<Object>> repaired = new ArrayList<>(initial);
+            repaired.add(List.of(30, "Count repaired", Difficulty.HARD, options, 0));
+            assertEquals(repaired, contents(database), "Only the intended difficulty may change");
+            assertGameReadiness(database, true);
+            edt(() -> {
+                assertEquals(30, find(view, JTable.class, t -> true).getRowCount());
+                assertEquals(0, view.impactPrompts, "Restoring a missing level must not require confirmation");
+                assertTrue(view.status.contains("30 / 30"));
+                assertTrue(view.status.contains("Missing levels: none"));
+                assertFalse(view.status.contains("cannot start"));
+            });
+        } finally {
+            edt(controller::handleLogout);
+        }
+    }
+
+    private static void assertGameReadiness(Path database, boolean ready) {
+        // Reopen the actual SQLite database rather than relying on the controller's cache.
+        var reopened = new SqliteQuestionRepository(database);
+        var questions = new QuestionService(reopened, new java.util.Random(1));
+        for (Difficulty difficulty : Difficulty.values()) {
+            Board board = new BoardGenerator(new java.util.Random(1)).createBoard(difficulty);
+            if (difficulty == Difficulty.EASY) {
+                assertDoesNotThrow(() -> questions.validateRepositoryForGame(difficulty));
+                assertTrue(questions.loadValidatedQuestionsForGame(board).isEmpty());
+            } else if (ready) {
+                assertDoesNotThrow(() -> questions.validateRepositoryForGame(difficulty));
+                assertEquals(30, questions.loadValidatedQuestionsForGame(board).size());
+            } else {
+                assertThrows(StorageException.class, () -> questions.validateRepositoryForGame(difficulty));
+                assertThrows(StorageException.class, () -> questions.loadValidatedQuestionsForGame(board));
+            }
+        }
+    }
 }

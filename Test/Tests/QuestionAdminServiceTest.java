@@ -85,4 +85,67 @@ class QuestionAdminServiceTest {
         assertEquals(0, repository.reads);
         assertEquals(0, repository.writes);
     }
+
+    @Test void revokedSessionRejectsEveryAdminEntryPoint() {
+        AdminSession revoked = session;
+        // Prepare valid inputs while authorized; failures must be authorization failures.
+        List<Question> original = List.copyOf(service.getQuestions(session));
+        Question expected = original.get(0);
+        Question replacement = new Question(expected.getId(), "Edited question",
+                List.of("First", "Second", "Third", "Fourth"), 2, Difficulty.HARD);
+        Question addition = question(service.nextQuestionId(session));
+        List<Question> updated = new java.util.ArrayList<>(original);
+        updated.set(0, replacement);
+        List<Question> deleted = new java.util.ArrayList<>(original);
+        deleted.remove(0);
+        QuestionBankImpact before = QuestionBankImpact.from(original);
+        var updatePreview = new QuestionBankImpact.Preview(before, QuestionBankImpact.from(updated));
+        var deletePreview = new QuestionBankImpact.Preview(before, QuestionBankImpact.from(deleted));
+        auth.logout(revoked);
+
+        for (int phase = 0; phase < 2; phase++) {
+            if (phase == 1) {
+                session = auth.authenticate(TEST_PASSWORD.toCharArray()).orElseThrow();
+                assertTrue(auth.isAuthorized(session));
+                assertNotSame(revoked, session);
+                assertEquals(original, service.getQuestions(session));
+            }
+            for (AdminSession denied : new AdminSession[] {revoked, null}) {
+                assertFalse(auth.isAuthorized(denied));
+                int reads = repository.reads;
+                int writes = repository.writes;
+                List<List<Object>> contents = storedContents();
+                List<org.junit.jupiter.api.function.Executable> operations = List.of(
+                        () -> service.getQuestions(denied),
+                        () -> service.nextQuestionId(denied),
+                        () -> service.addQuestion(denied, addition),
+                        () -> service.addDraft(denied, "New draft", List.of("A", "B", "C", "D"),
+                                1, Difficulty.EASY),
+                        () -> service.updateQuestion(denied, replacement),
+                        () -> service.deleteQuestion(denied, expected.getId()),
+                        () -> service.updateQuestion(denied, expected, replacement),
+                        () -> service.deleteQuestion(denied, expected),
+                        () -> service.updateQuestion(denied, expected, replacement, updatePreview),
+                        () -> service.deleteQuestion(denied, expected, deletePreview));
+                String[] names = {"getQuestions", "nextQuestionId", "addQuestion", "addDraft",
+                        "updateQuestion legacy", "deleteQuestion legacy", "updateQuestion expected",
+                        "deleteQuestion expected", "updateQuestion preview", "deleteQuestion preview"};
+                for (int index = 0; index < operations.size(); index++) {
+                    String context = names[index] + ", phase=" + phase + ", null session=" + (denied == null);
+                    assertThrows(SecurityException.class, operations.get(index), context);
+                    assertEquals(reads, repository.reads, context);
+                    assertEquals(writes, repository.writes, context);
+                    assertEquals(contents, storedContents(), context);
+                }
+            }
+        }
+        assertEquals(original, service.getQuestions(session));
+    }
+
+    private List<List<Object>> storedContents() {
+        return repository.data.stream()
+                .map(q -> List.<Object>of(q.getId(), q.getText(), q.getOptions(),
+                        q.getCorrectOptionIndex(), q.getDifficulty()))
+                .toList();
+    }
 }

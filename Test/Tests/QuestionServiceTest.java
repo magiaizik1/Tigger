@@ -8,6 +8,8 @@ import java.util.List;
 import java.util.Random;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import Model.Board;
 import Model.BoardGenerator;
@@ -429,5 +431,75 @@ class QuestionServiceTest {
 
         assertSame(updatedQuestion, selectedAfterGame);
         assertTrue(service.selectQuestion(Difficulty.HARD).isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1, 29, 30, 31, 39, 40, 42, 43, 100, 1000})
+    void validatesBankSizesAcrossModes(int n) {
+        // FR-29: thirty is the runtime minimum, independently of the seed size.
+        for (Difficulty missing : new Difficulty[] {null, Difficulty.EASY,
+                Difficulty.MEDIUM, Difficulty.HARD}) {
+            List<Difficulty> levels = new ArrayList<>(List.of(Difficulty.values()));
+            if (missing != null) levels.remove(missing);
+            List<Question> data = new ArrayList<>();
+            for (int i = 0; i < n; i++) {
+                // Ensure coverage when possible, then deliberately skew the distribution.
+                Difficulty level = levels.get(i < levels.size() ? i : 0);
+                data.add(question(i + 1, level, i % 4));
+            }
+            AtomicInteger reads = new AtomicInteger();
+            QuestionService checked = new QuestionService(new QuestionRepository() {
+                @Override public List<Question> loadAll() {
+                    reads.incrementAndGet();
+                    return List.copyOf(data);
+                }
+                @Override public void saveAll(List<Question> questions) {
+                    throw new AssertionError("Validation must not write the bank");
+                }
+            }, new Random(7));
+            for (Difficulty mode : Difficulty.values()) {
+                Board board = TestBoards.create(mode);
+                String context = "size=" + n + ", missing=" + missing + ", mode=" + mode;
+                reads.set(0);
+                if (mode == Difficulty.EASY) {
+                    assertDoesNotThrow(() -> checked.validateRepositoryForGame(mode), context);
+                    assertEquals(List.of(), checked.loadValidatedQuestionsForGame(board), context);
+                    assertEquals(0, reads.get(), context);
+                } else if (n >= 30 && missing == null) {
+                    assertDoesNotThrow(() -> checked.validateRepositoryForGame(mode), context);
+                    assertEquals(data, checked.loadValidatedQuestionsForGame(board), context);
+                    assertEquals(2, reads.get(), context);
+                } else {
+                    assertThrows(StorageException.class,
+                            () -> checked.validateRepositoryForGame(mode), context);
+                    assertThrows(StorageException.class,
+                            () -> checked.loadValidatedQuestionsForGame(board), context);
+                    assertEquals(2, reads.get(), context);
+                }
+            }
+        }
+    }
+
+    @Test
+    void customizedBoardRequiresOnlyItsActualQuestionLevels() {
+        for (Difficulty required : Difficulty.values()) {
+            Board board = TestBoards.create(Difficulty.HARD);
+            board.getCommonPaths().stream()
+                    .flatMap(path -> path.getSquares().stream())
+                    .filter(square -> square.getType() == Model.SquareType.QUESTION)
+                    .forEach(square -> square.setQuestionDifficulty(required));
+            List<Question> matching = new ArrayList<>();
+            List<Question> wrongLevel = new ArrayList<>();
+            Difficulty other = required == Difficulty.EASY ? Difficulty.HARD : Difficulty.EASY;
+            for (int id = 1; id <= 30; id++) {
+                matching.add(question(id, required, id % 4));
+                wrongLevel.add(question(id, other, id % 4));
+            }
+            assertEquals(matching, service(matching).loadValidatedQuestionsForGame(board));
+            assertThrows(StorageException.class,
+                    () -> service(matching.subList(0, 29)).validateRepositoryForGame(board));
+            assertThrows(StorageException.class,
+                    () -> service(wrongLevel).validateRepositoryForGame(board));
+        }
     }
 }
