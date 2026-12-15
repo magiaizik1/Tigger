@@ -7,6 +7,10 @@ import java.time.ZoneId;
 import java.util.List;
 import java.util.Comparator;
 import javax.swing.table.TableRowSorter;
+import javax.swing.table.DefaultTableCellRenderer;
+import javax.swing.table.TableCellRenderer;
+
+import static View.GameGuidePanel.*;
 
 /** Displays persisted history using the shared table model. */
 public class GameHistoryView extends JPanel {
@@ -22,37 +26,112 @@ public class GameHistoryView extends JPanel {
     public GameHistoryView(ZoneId zone) {
         super(new BorderLayout(10, 10));
         tableModel = new GameHistoryTableModel(zone);
-        resultsTable = new JTable(tableModel);
+        resultsTable = new JTable(tableModel) {
+            @Override public Component prepareRenderer(TableCellRenderer renderer, int row, int column) {
+                Component cell = super.prepareRenderer(renderer, row, column);
+                if (!isCellSelected(row, column)) {
+                    cell.setBackground(row % 2 == 0 ? CARD : SURFACE);
+                    cell.setForeground(convertColumnIndexToModel(column) == 3 ? GOLD : TEXT);
+                }
+                return cell;
+            }
+
+            @Override public String getToolTipText(java.awt.event.MouseEvent event) {
+                int row = rowAtPoint(event.getPoint());
+                int column = columnAtPoint(event.getPoint());
+                if (row < 0 || column < 0) return null;
+                String value = getValueAt(row, column).toString();
+                return "Value · " + value;
+            }
+        };
         resultsTable.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
+        resultsTable.setRowHeight(40);
+        resultsTable.setFont(resultsTable.getFont().deriveFont(14f));
+        resultsTable.setBackground(CARD);
+        resultsTable.setForeground(TEXT);
+        resultsTable.setSelectionBackground(new Color(77, 104, 152));
+        resultsTable.setSelectionForeground(TEXT);
+        resultsTable.setShowGrid(false);
+        resultsTable.setIntercellSpacing(new Dimension(0, 1));
+        resultsTable.getAccessibleContext().setAccessibleName("Saved game results");
+        resultsTable.setDefaultRenderer(Object.class, new DefaultTableCellRenderer() {
+            @Override public Component getTableCellRendererComponent(JTable table, Object value,
+                    boolean selected, boolean focused, int row, int column) {
+                putClientProperty("html.disable", Boolean.TRUE);
+                super.getTableCellRendererComponent(table, value, selected, focused, row, column);
+                setBorder(BorderFactory.createEmptyBorder(0, 11, 0, 11));
+                setHorizontalAlignment(table.convertColumnIndexToModel(column) == 7
+                        ? SwingConstants.TRAILING : SwingConstants.LEADING);
+                return this;
+            }
+        });
         resultsTable.setRowSorter(new HistoryRowSorter());
-        int[] widths = {270, 90, 160, 120, 120, 120, 120, 100};
-        for (int i = 0; i < Math.min(widths.length, resultsTable.getColumnCount()); i++)
-            resultsTable.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
-        setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
-        JLabel title = new JLabel("Game History");
-        title.setFont(title.getFont().deriveFont(Font.BOLD, 22f));
-        add(title, BorderLayout.NORTH);
-        add(new JScrollPane(resultsTable), BorderLayout.CENTER);
+        resultsTable.getRowSorter().setSortKeys(List.of(new RowSorter.SortKey(2, SortOrder.DESCENDING)));
+        String[] headings = {"Game ID", "Difficulty", "Game started", "1st · Winner", "2nd place",
+                "3rd place", "4th place", "Duration"};
+        int[] widths = {276, 96, 168, 132, 118, 118, 118, 90};
+        for (int i = 0; i < widths.length; i++) {
+            var column = resultsTable.getColumnModel().getColumn(i);
+            column.setPreferredWidth(widths[i]);
+            column.setHeaderValue(headings[i]);
+        }
+        resultsTable.getTableHeader().setReorderingAllowed(false);
+        resultsTable.getTableHeader().setBackground(SURFACE);
+        resultsTable.getTableHeader().setForeground(TEXT);
+        resultsTable.getTableHeader().setFont(resultsTable.getFont().deriveFont(Font.BOLD));
+        resultsTable.getTableHeader().setPreferredSize(new Dimension(0, 36));
+        setBackground(BACKGROUND);
+        setBorder(BorderFactory.createEmptyBorder(24, 24, 20, 24));
+
+        JPanel heading = new JPanel(new BorderLayout(0, 5));
+        heading.setOpaque(false);
+        heading.add(label("Game History", 32, Font.BOLD, GOLD), BorderLayout.NORTH);
+        String timeZone = zone.normalized().equals(java.time.ZoneOffset.UTC) ? "UTC" : zone.getId();
+        heading.add(label("Completed games · Start times in " + timeZone + " · — means no player at that rank",
+                13, Font.PLAIN, MUTED), BorderLayout.CENTER);
+        add(heading, BorderLayout.NORTH);
+
+        JScrollPane tableScroll = new JScrollPane(resultsTable);
+        tableScroll.setColumnHeaderView(resultsTable.getTableHeader());
+        tableScroll.setBorder(BorderFactory.createLineBorder(BORDER));
+        tableScroll.getViewport().setBackground(CARD);
+        add(tableScroll, BorderLayout.CENTER);
         JPanel footer = new JPanel(new BorderLayout());
-        JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT));
+        footer.setOpaque(false);
+        JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+        actions.setOpaque(false);
+        styleAction(refreshButton, SURFACE, TEXT);
+        styleAction(backButton, GOLD, BACKGROUND);
         actions.add(refreshButton);
         actions.add(backButton);
+        statusLabel.setForeground(MUTED);
+        statusLabel.getAccessibleContext().setAccessibleName("History status");
         footer.add(statusLabel, BorderLayout.CENTER);
         footer.add(actions, BorderLayout.EAST);
         add(footer, BorderLayout.SOUTH);
         refreshButton.addActionListener(e -> { if (refreshAction != null) refreshAction.run(); });
         backButton.addActionListener(e -> { if (backAction != null) backAction.run(); });
     }
+    private static void styleAction(JButton button, Color background, Color foreground) {
+        button.setOpaque(true);
+        button.setBackground(background);
+        button.setForeground(foreground);
+        button.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(BORDER), BorderFactory.createEmptyBorder(9, 15, 9, 15)));
+    }
+
     public void setResults(List<GameResult> results) {
         if (!SwingUtilities.isEventDispatchThread()) {
             throw new IllegalStateException("Table updates must occur on the EDT.");
         }
         displayedResults = List.copyOf(results);
         tableModel.setResults(displayedResults);
-        statusLabel.setText(results.size() + " saved games.");
+        statusLabel.setForeground(MUTED);
+        statusLabel.setText(results.size() + (results.size() == 1 ? " saved game." : " saved games."));
         refreshButton.setEnabled(true);
     }
     public void showError(String message) {
+        statusLabel.setForeground(new Color(255, 163, 172));
         statusLabel.setText("Error: " + message);
         refreshButton.setEnabled(true);
     }
@@ -62,6 +141,7 @@ public class GameHistoryView extends JPanel {
         }
         displayedResults = List.of();
         tableModel.setResults(displayedResults);
+        statusLabel.setForeground(MUTED);
         statusLabel.setText("Loading history...");
         refreshButton.setEnabled(false);
     }

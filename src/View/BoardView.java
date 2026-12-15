@@ -92,7 +92,7 @@ public class BoardView extends JPanel implements GameStateListener {
                         && token.getId() == selectedTokenId))) {
             selectedTokenId = null;
         }
-        setCurrentPlayer(game.getCurrentPlayer());
+        setCurrentPlayer(game.isFinished() ? null : game.getCurrentPlayer());
         tokenHitAreas.clear();
         refreshBoard();
     }
@@ -399,67 +399,62 @@ public class BoardView extends JPanel implements GameStateListener {
                     continue;
                 }
 
-                Shape cell = new Rectangle2D.Double(
-                        point.getX() - size / 2,
-                        point.getY() - size / 2,
-                        size,
-                        size);
-
-                if (board.getDifficulty() == Difficulty.HARD
-                        && HARD_SQUARES.paint(graphics, square, point, size,
-                                square.getOwnerColor() == null ? INK : darkColor(square.getOwnerColor()),
-                                arrowSymbol(square.getOwnerColor()))) {
-                    continue;
-                }
-
-                graphics.setColor(squareColor(square));
-                graphics.fill(cell);
-
-                graphics.setColor(CELL_BORDER);
-                graphics.setStroke(new BasicStroke(1f));
-                graphics.draw(cell);
-
-                String symbol = switch (square.getType()) {
-                    case START -> "#";
-                    case SAFE -> "★";
-                    case ARROW -> arrowSymbol(square.getOwnerColor());
-                    case QUESTION -> "?";
-                    case SURPRISE -> "!";
-                    default -> "";
-                };
-
-                if (!symbol.isEmpty()) {
-                    graphics.setColor(
-                            square.getType() == SquareType.QUESTION
-                                    && square.getQuestionDifficulty()
-                                    == Difficulty.HARD
-                                    ? Color.WHITE
-                                    : INK);
-
-                    drawCenteredText(graphics, symbol, point);
-                }
+                paintSquare(graphics, square, point, size, board.getDifficulty());
             }
         }
 
         graphics.setFont(originalFont);
     }
 
-    private Color squareColor(Square square) {
+    static final Color SAFE_TILE = new Color(183, 224, 188);
+    static final Color SURPRISE_TILE = new Color(209, 178, 242);
+
+    /** Shared by the board and its legend at their respective tile sizes. */
+    static void paintSquare(Graphics2D graphics, Square square, Point2D point, double size,
+                            Difficulty difficulty) {
+        PlayerColor owner = square.getOwnerColor();
+        String arrow = arrowSymbol(owner, difficulty);
+        if (difficulty == Difficulty.HARD && HARD_SQUARES.paint(graphics, square, point, size,
+                owner == null ? INK : darkColor(owner), arrow)) {
+            return;
+        }
+        Shape cell = new Rectangle2D.Double(point.getX() - size / 2, point.getY() - size / 2, size, size);
+        graphics.setColor(squareColor(square));
+        graphics.fill(cell);
+        graphics.setColor(CELL_BORDER);
+        graphics.setStroke(new BasicStroke(1f));
+        graphics.draw(cell);
+        String symbol = switch (square.getType()) {
+            case START -> "#";
+            case SAFE -> "★";
+            case ARROW -> arrow;
+            case QUESTION -> "?";
+            case SURPRISE -> "!";
+            default -> "";
+        };
+        if (!symbol.isEmpty()) {
+            graphics.setColor(square.getType() == SquareType.QUESTION
+                    && square.getQuestionDifficulty() == Difficulty.HARD ? Color.WHITE : INK);
+            drawCenteredText(graphics, symbol, point);
+        }
+    }
+
+    private static Color squareColor(Square square) {
         return switch (square.getType()) {
             case NORMAL -> NORMAL_CELL;
 
             case START, ARROW, HOME ->
                     lightColor(square.getOwnerColor());
 
-            case SAFE -> new Color(183, 224, 188);
-            case SURPRISE -> new Color(209, 178, 242);
+            case SAFE -> SAFE_TILE;
+            case SURPRISE -> SURPRISE_TILE;
 
             case QUESTION ->
                     questionColor(square.getQuestionDifficulty());
         };
     }
 
-    private Color questionColor(Difficulty difficulty) {
+    static Color questionColor(Difficulty difficulty) {
         if (difficulty == null) {
             return new Color(225, 225, 225);
         }
@@ -471,12 +466,12 @@ public class BoardView extends JPanel implements GameStateListener {
         };
     }
 
-    private String arrowSymbol(PlayerColor color) {
+    private static String arrowSymbol(PlayerColor color, Difficulty difficulty) {
         if (color == null) {
             return "→";
         }
 
-        if (board.getDifficulty() == Difficulty.EASY) {
+        if (difficulty == Difficulty.EASY) {
             return switch (color) {
                 case RED -> "↑";
                 case GREEN -> "→";
@@ -814,7 +809,7 @@ public class BoardView extends JPanel implements GameStateListener {
         graphics.setFont(originalFont);
     }
 
-    private void drawCenteredText(
+    private static void drawCenteredText(
             Graphics2D graphics,
             String text,
             Point2D center) {
@@ -1019,7 +1014,7 @@ public class BoardView extends JPanel implements GameStateListener {
                         (getHeight() - 30.0) / gridWidth));
     }
 
-    private Color darkColor(PlayerColor color) {
+    private static Color darkColor(PlayerColor color) {
         return switch (color) {
             case RED -> new Color(202, 55, 65);
             case GREEN -> new Color(35, 150, 83);
@@ -1028,7 +1023,7 @@ public class BoardView extends JPanel implements GameStateListener {
         };
     }
 
-    private Color lightColor(PlayerColor color) {
+    private static Color lightColor(PlayerColor color) {
         if (color == null) {
             return NORMAL_CELL;
         }

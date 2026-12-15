@@ -135,7 +135,7 @@ class CsvGameHistoryRepositoryTest {
 
     @Test
     void roundTripsCommaQuoteHebrewNewlineAndLiteralPlaceholder() {
-        GameResult result = result(List.of("רוני, מדמון", "שם \"כפול\"\r\nא", "N/A"),
+        GameResult result = result(List.of("N/A", "רוני, מדמון", "שם \"כפול\"\r\nא", "N/A"),
                 Duration.ofHours(28).plusSeconds(65));
         repository.append(result);
 
@@ -210,6 +210,8 @@ class CsvGameHistoryRepositoryTest {
                 HEADER + "\n" + STAFF_ROW + "\n" + STAFF_ROW + "\n",
                 validHistory + prefix + "31/02/2026;12:00:00,A,B,N/A,N/A,00:01:15",
                 validHistory + prefix + timestamp + ",A,B,N/A,D,00:01:15",
+                validHistory + prefix + timestamp + ",N/A,B,N/A,N/A,00:01:15",
+                validHistory + prefix + timestamp + ",A,N/A,N/A,N/A,00:01:15",
                 validHistory + prefix + timestamp + ",\"unclosed",
                 validHistory + "invalid-uuid,EASY," + timestamp + ",A,B,N/A,N/A,00:01:15",
                 validHistory + nextId + ",EXPERT," + timestamp + ",A,B,N/A,N/A,00:01:15",

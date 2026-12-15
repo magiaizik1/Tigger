@@ -17,6 +17,7 @@ import javax.swing.JButton;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
+import javax.swing.Scrollable;
 import javax.swing.JTextArea;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
@@ -31,6 +32,7 @@ import java.awt.Font;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.GridLayout;
+import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.event.ActionListener;
 import java.awt.event.HierarchyEvent;
@@ -113,6 +115,7 @@ public class GameView extends JPanel implements GameStateListener {
         }
         displayedDifficulty = game.getDifficulty();
         difficultyLabel.setText("Difficulty: " + displayedDifficulty.name());
+        guide.setDifficulty(displayedDifficulty);
         // BoardView is registered separately and receives its own board update.
         updatePlayerLabels(game.getCurrentPlayer());
         updateElapsedTime(game.getElapsedSeconds());
@@ -127,12 +130,12 @@ public class GameView extends JPanel implements GameStateListener {
     }
 
 
-    private static final Color BACKGROUND = new Color(22, 28, 46);
-    private static final Color CARD = new Color(35, 44, 65);
-    private static final Color TEXT = new Color(250, 245, 232);
-    private static final Color MUTED = new Color(185, 195, 213);
-    private static final Color GOLD = new Color(238, 185, 94);
-    private static final Color BORDER = new Color(139, 111, 66);
+    private static final Color BACKGROUND = GameGuidePanel.BACKGROUND;
+    private static final Color CARD = GameGuidePanel.CARD;
+    private static final Color TEXT = GameGuidePanel.TEXT;
+    private static final Color MUTED = GameGuidePanel.MUTED;
+    private static final Color GOLD = GameGuidePanel.GOLD;
+    private static final Color BORDER = GameGuidePanel.BORDER;
 
     private final BoardView boardView;
     private final JPanel playerCard;
@@ -152,9 +155,14 @@ public class GameView extends JPanel implements GameStateListener {
     private final JPanel tokenBar = transparentPanel(new GridLayout(1, Player.TOKEN_COUNT, 4, 0));
     private final JButton[] tokenButtons = new JButton[Player.TOKEN_COUNT];
     private IntConsumer tokenAction;
-    private static final int SIDEBAR_WIDTH = 500;
+    private final GameGuidePanel guide = new GameGuidePanel();
+    private final TurnBeacon turnBeacon = new TurnBeacon();
+    private final Timer turnPulse = new Timer(95, e -> turnBeacon.advance());
 
     private final JPanel controls;
+    private final JPanel playPanel;
+    private final JScrollPane compactControls = new JScrollPane(
+            JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
     private final JPanel eventHost;
     private boolean controlsOnSide;
 
@@ -236,6 +244,7 @@ public class GameView extends JPanel implements GameStateListener {
         playerCard.setLayout(new BorderLayout(12, 0));
 
         JPanel identity = transparentPanel(new BorderLayout(0, 2));
+        playerCard.add(turnBeacon, BorderLayout.WEST);
         identity.add(currentPlayerLabel, BorderLayout.NORTH);
         identity.add(playerColorLabel, BorderLayout.SOUTH);
 
@@ -270,8 +279,13 @@ public class GameView extends JPanel implements GameStateListener {
         results.add(stepsLabel, BorderLayout.SOUTH);
 
         JPanel buttonPanel = transparentPanel(
-                new FlowLayout(FlowLayout.CENTER, 0, 4));
+                new FlowLayout(FlowLayout.CENTER, 6, 4));
         buttonPanel.add(rollButton);
+        gameBack.setOpaque(true);
+        gameBack.setBackground(GameGuidePanel.SURFACE);
+        gameBack.setForeground(TEXT);
+        gameBack.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(BORDER), BorderFactory.createEmptyBorder(8, 10, 8, 10)));
         buttonPanel.add(gameBack);
         gameBack.addActionListener(e -> {
             if (returnToMenuAction != null) returnToMenuAction.run();
@@ -316,29 +330,37 @@ public class GameView extends JPanel implements GameStateListener {
         JPanel actions = transparentPanel(new BorderLayout(0, 6));
         actions.add(diceCard, BorderLayout.NORTH);
         actions.add(statusCard, BorderLayout.CENTER);
-        JPanel boardFooter = transparentPanel(new BorderLayout());
-        boardFooter.add(createLabel("Gold outline: double block.", 11, Font.PLAIN, MUTED),
-                BorderLayout.NORTH);
-        boardFooter.add(tokenBar, BorderLayout.CENTER);
-        boardCard.add(boardFooter, BorderLayout.SOUTH);
+        boardCard.add(tokenBar, BorderLayout.SOUTH);
 
-        controls = transparentPanel(new BorderLayout(0, 4));
-        controls.add(actions, BorderLayout.NORTH);
-        controls.add(eventHost, BorderLayout.CENTER);
-
+        controls = new ControlsPanel();
+        playPanel = transparentPanel(new BorderLayout(0, 6));
+        playPanel.add(actions, BorderLayout.NORTH);
+        playPanel.add(eventHost, BorderLayout.CENTER);
+        controls.add(playPanel, BorderLayout.NORTH);
+        controls.add(guide, BorderLayout.CENTER);
         eventHost.setOpaque(false);
 
         add(playerCard, BorderLayout.NORTH);
         add(boardCard, BorderLayout.CENTER);
-        add(controls, BorderLayout.SOUTH);
+        compactControls.setBorder(BorderFactory.createEmptyBorder());
+        compactControls.getViewport().setBackground(BACKGROUND);
+        compactControls.getVerticalScrollBar().setUnitIncrement(18);
+        compactControls.getAccessibleContext().setAccessibleName("Game controls and guide");
+        compactControls.setViewportView(controls);
+        add(compactControls, BorderLayout.SOUTH);
         resultPanel.setBorder(BorderFactory.createEmptyBorder(24, 24, 24, 24));
         resultText.setEditable(false);
         resultText.setLineWrap(true);
         resultText.setWrapStyleWord(true);
         resultText.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 20));
-        resultPanel.add(new JLabel("Game Results"), BorderLayout.NORTH);
+        resultPanel.setBackground(BACKGROUND);
+        resultText.setBackground(CARD);
+        resultText.setForeground(TEXT);
+        resultText.setBorder(BorderFactory.createEmptyBorder(18, 18, 18, 18));
+        saveStatus.setForeground(MUTED);
+        resultPanel.add(createLabel("Game Results", 30, Font.BOLD, GOLD), BorderLayout.NORTH);
         resultPanel.add(new JScrollPane(resultText), BorderLayout.CENTER);
-        JPanel resultFooter = new JPanel(new BorderLayout(8, 8));
+        JPanel resultFooter = transparentPanel(new BorderLayout(8, 8));
         resultFooter.add(saveStatus, BorderLayout.CENTER);
         resultFooter.add(resultBack, BorderLayout.EAST);
         resultPanel.add(resultFooter, BorderLayout.SOUTH);
@@ -362,6 +384,7 @@ public class GameView extends JPanel implements GameStateListener {
                 } else {
                     resumeDisplayTimer();
                 }
+                syncTurnPulse();
             }
         });
     }
@@ -369,27 +392,54 @@ public class GameView extends JPanel implements GameStateListener {
     @Override
     public void doLayout() {
         if (resultDisplayed) { super.doLayout(); return; }
-        boolean useSidebar = getWidth() >= 960
-                || (getWidth() >= 776 && getHeight() < 720);
+        boolean useSidebar = getWidth() >= 740;
         if (useSidebar != controlsOnSide) {
             controlsOnSide = useSidebar;
-            BorderLayout layout = (BorderLayout) getLayout();
-
-            layout.removeLayoutComponent(controls);
-            layout.addLayoutComponent(controls,
-                    useSidebar ? BorderLayout.EAST : BorderLayout.SOUTH);
-            if (!useSidebar) controls.setPreferredSize(null);
+            if (useSidebar) {
+                remove(compactControls);
+                compactControls.setViewportView(null);
+                add(controls, BorderLayout.EAST);
+            } else {
+                remove(controls);
+                compactControls.setViewportView(controls);
+                add(compactControls, BorderLayout.SOUTH);
+            }
         }
-        // Give compact HARD boards more space, retaining the full event panel for questions.
-        int sidebar = displayedDifficulty == Difficulty.HARD && eventHost.getComponentCount() == 0
-                ? Math.clamp(getWidth() - 420, 380, SIDEBAR_WIDTH) : SIDEBAR_WIDTH;
-        if (useSidebar && controls.getPreferredSize().width != sidebar) {
-            controls.setPreferredSize(new Dimension(sidebar, 0));
+        boolean hasEvent = eventHost.getComponentCount() > 0;
+        int width = useSidebar ? Math.clamp(getWidth() - 420, 350, 442)
+                : Math.max(0, getWidth() - getInsets().left - getInsets().right);
+        int eventHeight = 0;
+        if (hasEvent) {
+            eventHeight = useSidebar ? Math.min(360, getHeight() * 42 / 100)
+                    : Math.max(200, eventHost.getLayout().preferredLayoutSize(eventHost).height);
         }
-        int controlsWidth = useSidebar ? sidebar
-                : getWidth() - getInsets().left - getInsets().right;
-        eventHost.setSize(Math.max(0, controlsWidth), eventHost.getHeight());
+        setPreferredSizeIfChanged(eventHost, new Dimension(width, eventHeight));
+        setPreferredSizeIfChanged(controls, new Dimension(width,
+                useSidebar ? 0 : playPanel.getPreferredSize().height + 150));
+        if (!useSidebar) {
+            int dockHeight = Math.min(getHeight() / 2, hasEvent ? 330 : 235);
+            setPreferredSizeIfChanged(compactControls, new Dimension(width, dockHeight));
+        }
         super.doLayout();
+    }
+
+    private static final class ControlsPanel extends JPanel implements Scrollable {
+        ControlsPanel() {
+            super(new BorderLayout(0, 4));
+            setOpaque(false);
+        }
+
+        @Override public Dimension getPreferredScrollableViewportSize() { return getPreferredSize(); }
+        @Override public int getScrollableUnitIncrement(Rectangle r, int orientation, int direction) { return 18; }
+        @Override public int getScrollableBlockIncrement(Rectangle r, int orientation, int direction) {
+            return Math.max(18, r.height - 18);
+        }
+        @Override public boolean getScrollableTracksViewportWidth() { return true; }
+        @Override public boolean getScrollableTracksViewportHeight() { return false; }
+    }
+
+    private static void setPreferredSizeIfChanged(Component component, Dimension size) {
+        if (!size.equals(component.getPreferredSize())) component.setPreferredSize(size);
     }
 
     private static JPanel transparentPanel(
@@ -460,6 +510,7 @@ public class GameView extends JPanel implements GameStateListener {
         boardView.setBoard(board);
         displayedDifficulty = board == null
                 ? null : board.getDifficulty();
+        guide.setDifficulty(displayedDifficulty);
         updateTokenButtons();
 
         difficultyLabel.setText(
@@ -514,6 +565,8 @@ public class GameView extends JPanel implements GameStateListener {
                 ? "Waiting for players"
                 : player.getName() + "'s turn");
         currentPlayerLabel.setForeground(accent);
+        turnBeacon.setAccent(accent);
+        syncTurnPulse();
         currentPlayerLabel.setToolTipText(
                 player == null ? null : "Player: " + player.getName());
 
@@ -526,6 +579,54 @@ public class GameView extends JPanel implements GameStateListener {
                 BorderFactory.createMatteBorder(0, 5, 0, 0, accent),
                 BorderFactory.createEmptyBorder(6, 8, 6, 8)));
 
+    }
+
+    private void syncTurnPulse() {
+        if (displayedPlayer != null && isShowing() && !resultDisplayed
+                && displayedPhase != TurnPhase.GAME_FINISHED) {
+            if (!turnPulse.isRunning()) turnPulse.start();
+        } else {
+            turnPulse.stop();
+        }
+    }
+
+    private static final class TurnBeacon extends javax.swing.JComponent {
+        private Color accent = GOLD;
+        private int frame;
+
+        TurnBeacon() {
+            setPreferredSize(new Dimension(36, 42));
+        }
+
+        void setAccent(Color color) {
+            if (!accent.equals(color)) {
+                accent = color;
+                frame = 0;
+                repaint();
+            }
+        }
+
+        void advance() {
+            frame = (frame + 1) % 18;
+            repaint();
+        }
+
+        @Override
+        protected void paintComponent(Graphics graphics) {
+            Graphics2D g = (Graphics2D) graphics.create();
+            try {
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                int x = getWidth() / 2;
+                int y = getHeight() / 2;
+                int radius = 12 + (int) (3 * Math.sin(frame * Math.PI / 9));
+                g.setColor(new Color(accent.getRed(), accent.getGreen(), accent.getBlue(), 80));
+                g.fillOval(x - radius, y - radius, radius * 2, radius * 2);
+                g.setColor(accent);
+                g.fillOval(x - 6, y - 6, 12, 12);
+            } finally {
+                g.dispose();
+            }
+        }
     }
 
     /**
@@ -899,6 +1000,8 @@ private void animateDiceRoll() {
             return;
         }
         stopDisplayTimer();
+        turnPulse.stop();
+        boardView.setCurrentPlayer(null);
         setRollEnabled(false);
         setTokenSelectionEnabled(false);
         setActionInstruction(null);
@@ -952,6 +1055,7 @@ private void animateDiceRoll() {
         resultText.setCaretPosition(0);
         playerCard.setVisible(false);
         controls.setVisible(false);
+        compactControls.setVisible(false);
         remove(boardCard);
         add(resultPanel, BorderLayout.CENTER);
         showSavePending();
@@ -992,6 +1096,7 @@ private void animateDiceRoll() {
             add(boardCard, BorderLayout.CENTER);
             playerCard.setVisible(true);
             controls.setVisible(true);
+            compactControls.setVisible(true);
         }
         resultDisplayed = false;
         displayedResult = null;

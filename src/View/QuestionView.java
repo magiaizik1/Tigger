@@ -24,6 +24,8 @@ import javax.swing.JScrollPane;
 import javax.swing.Scrollable;
 import javax.swing.SwingConstants;
 import javax.swing.JTextArea;
+import javax.swing.JViewport;
+import javax.swing.SwingUtilities;
 
 /** Displays a pending question and its feedback on the Swing EDT. */
 public final class QuestionView extends JPanel {
@@ -45,15 +47,22 @@ public final class QuestionView extends JPanel {
     private static final int MAX_PREFERRED_SCROLL_HEIGHT = 220;
 
     private final JTextArea prompt = new JTextArea();
-    private final JLabel context = new JLabel();
+    private static final Color CORRECT_BACKGROUND = new Color(26, 82, 64);
+    private static final Color CORRECT_TEXT = new Color(209, 255, 226);
+    private static final Color INCORRECT_BACKGROUND = new Color(107, 45, 58);
+    private static final Color INCORRECT_TEXT = new Color(255, 224, 227);
+
+    private final JTextArea context = new JTextArea();
     private final JLabel feedback = new JLabel(" ");
     private final JButton continueButton = new JButton("Continue");
     private final AnswerButton[] answers = new AnswerButton[4];
     private final QuestionContent content = new QuestionContent();
-    private final JScrollPane scroll = new JScrollPane(content,
+    private final JScrollPane scroll = new JScrollPane(
             JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED,
             JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
     private int viewportWidth;
+    private int correctOption = -1;
+    private int selectedOption = -1;
     private Runnable continueAction;
 
     public QuestionView(IntConsumer onAnswer) {
@@ -71,7 +80,13 @@ public final class QuestionView extends JPanel {
         prompt.setBackground(CARD);
         prompt.setForeground(TEXT);
         prompt.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 13));
-        context.setForeground(TEXT);
+        context.setForeground(MUTED);
+        context.setEditable(false);
+        context.setFocusable(false);
+        context.setOpaque(false);
+        context.setLineWrap(true);
+        context.setWrapStyleWord(true);
+        context.setFont(prompt.getFont().deriveFont(Font.PLAIN));
         context.setVisible(false);
         content.add(context);
         content.add(prompt);
@@ -82,6 +97,7 @@ public final class QuestionView extends JPanel {
             button.addActionListener(event -> {
                 if (button.isEnabled()) {
                     // Lock all answers before notifying the controller.
+                    selectedOption = selectedIndex;
                     disableAnswers();
                     onAnswer.accept(selectedIndex);
                 }
@@ -89,6 +105,8 @@ public final class QuestionView extends JPanel {
             answers[index] = button;
             content.add(button);
         }
+        scroll.setViewport(new AnswerViewport());
+        scroll.setViewportView(content);
         scroll.setBorder(BorderFactory.createEmptyBorder());
         scroll.setOpaque(false);
         scroll.getViewport().setOpaque(false);
@@ -123,6 +141,24 @@ public final class QuestionView extends JPanel {
         closeQuestion();
     }
 
+    private static final class AnswerViewport extends JViewport {
+        @Override
+        public void scrollRectToVisible(Rectangle target) {
+            Point before = getViewPosition();
+            super.scrollRectToVisible(target);
+            JViewport outer = (JViewport) SwingUtilities.getAncestorOfClass(JViewport.class, getParent());
+            if (outer != null) {
+                Point after = getViewPosition();
+                Rectangle visible = new Rectangle(target);
+                visible.translate(before.x - after.x, before.y - after.y);
+                visible = visible.intersection(new Rectangle(getExtentSize()));
+                if (!visible.isEmpty()) {
+                    outer.scrollRectToVisible(SwingUtilities.convertRectangle(this, visible, outer));
+                }
+            }
+        }
+    }
+
     public void setQuestionContext(String text) {
         context.setText(Objects.requireNonNull(text, "context"));
         context.setVisible(!text.isBlank());
@@ -130,16 +166,26 @@ public final class QuestionView extends JPanel {
     }
 
     public void showQuestion(String text, List<String> options) {
+        showQuestion(text, options, -1);
+    }
+
+    public void showQuestion(String text, List<String> options, int correctOption) {
         if (options.size() != answers.length) {
             throw new IllegalArgumentException("Expected exactly four answers.");
         }
 
+        if (correctOption < -1 || correctOption >= answers.length) {
+            throw new IllegalArgumentException("Invalid correct answer index.");
+        }
+        this.correctOption = correctOption;
+        selectedOption = -1;
         clearContinue();
         prompt.setText(text);
         feedback.setText(" ");
         for (int index = 0; index < answers.length; index++) {
             AnswerButton button = answers[index];
             button.setAnswer(options.get(index));
+            button.setFeedbackMark("", null);
             button.setBackground(BACKGROUND);
             button.setForeground(TEXT);
             button.setEnabled(true);
@@ -154,6 +200,21 @@ public final class QuestionView extends JPanel {
     public void showFeedback(boolean correct) {
         disableAnswers();
         feedback.setText(correct ? "Correct answer" : "Incorrect answer");
+        feedback.setForeground(correct ? CORRECT_TEXT : INCORRECT_TEXT);
+        if (correctOption >= 0) {
+            AnswerButton correctAnswer = answers[correctOption];
+            correctAnswer.setBackground(CORRECT_BACKGROUND);
+            correctAnswer.setForeground(CORRECT_TEXT);
+            correctAnswer.setFeedbackMark("✓", "Correct option");
+            if (!correct && selectedOption >= 0 && selectedOption != correctOption) {
+                AnswerButton selectedAnswer = answers[selectedOption];
+                selectedAnswer.setBackground(INCORRECT_BACKGROUND);
+                selectedAnswer.setForeground(INCORRECT_TEXT);
+                selectedAnswer.setFeedbackMark("×", "Your selection, incorrect");
+            }
+            correctAnswer.scrollRectToVisible(new Rectangle(0, 0, correctAnswer.getWidth(),
+                    correctAnswer.getHeight()));
+        }
     }
 
     public void disableAnswers() {
@@ -187,6 +248,9 @@ public final class QuestionView extends JPanel {
     /** A real button with a non-interactive, plain-text wrapping label. */
     private static final class AnswerButton extends JButton {
         private static final long serialVersionUID = 1L;
+        private final JLabel mark = new JLabel("", SwingConstants.CENTER) {
+            @Override public boolean contains(int x, int y) { return false; }
+        };
         private final JTextArea label = new JTextArea() {
             @Override
             public boolean contains(int x, int y) {
@@ -199,7 +263,9 @@ public final class QuestionView extends JPanel {
             styleButton(this, BACKGROUND, TEXT);
             putClientProperty("html.disable", Boolean.TRUE);
             setHorizontalAlignment(JButton.LEFT);
-            setLayout(new BorderLayout());
+            setLayout(new BorderLayout(5, 0));
+            mark.setPreferredSize(new Dimension(21, 1));
+            mark.setFont(getFont().deriveFont(Font.BOLD, 16f));
             label.setEditable(false);
             label.setFocusable(false);
             label.setHighlighter(null);
@@ -210,9 +276,13 @@ public final class QuestionView extends JPanel {
             label.setWrapStyleWord(true);
             label.setFont(getFont());
             label.setForeground(getForeground());
-            addPropertyChangeListener("foreground", event -> label.setForeground(getForeground()));
+            addPropertyChangeListener("foreground", event -> {
+                label.setForeground(getForeground());
+                mark.setForeground(getForeground());
+            });
             addPropertyChangeListener("font", event -> label.setFont(getFont()));
             add(label, BorderLayout.CENTER);
+            add(mark, BorderLayout.LINE_START);
             addFocusListener(new FocusAdapter() {
                 @Override
                 public void focusGained(FocusEvent event) {
@@ -227,9 +297,14 @@ public final class QuestionView extends JPanel {
             label.setText(text);
         }
 
+        void setFeedbackMark(String symbol, String description) {
+            mark.setText(symbol);
+            getAccessibleContext().setAccessibleDescription(description);
+        }
+
         int heightAt(int width) {
             Insets insets = getInsets();
-            return wrappedHeight(label, Math.max(1, width - insets.left - insets.right))
+            return wrappedHeight(label, Math.max(1, width - insets.left - insets.right - 26))
                     + insets.top + insets.bottom;
         }
 

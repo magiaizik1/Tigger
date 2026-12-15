@@ -329,11 +329,13 @@ final class SystemTestSupport {
         void assertPosition(Token token, int index) { assertEquals(pos(level, index), token.getPosition(), () -> "phase=" + phase() + "; UI=" + messages() + "; errors=" + errors + "; buttons=" + edt(() -> components(eventHost, JButton.class).stream().map(JButton::getText).toList())); }
         void assertRedTurn() {
             assertSame(red(), game().getCurrentPlayer());
-            assertTrue(labels().contains("RED's turn"), "View must agree with model's active player");
+            assertTrue(labels().contains(red().getName() + "'s turn")
+                    && labels().contains("Color: RED"), "View must agree with model's active player");
         }
         void assertBlueTurn() {
             assertSame(blue(), game().getCurrentPlayer(), () -> "phase=" + phase() + "; UI=" + messages() + "; errors=" + errors);
-            assertTrue(labels().contains("BLUE's turn"), "View must agree with model's active player");
+            assertTrue(labels().contains(blue().getName() + "'s turn")
+                    && labels().contains("Color: BLUE"), "View must agree with model's active player");
         }
         void assertHealthy() {
             assertTrue(errors.isEmpty(), () -> "Event UI errors: " + errors);
