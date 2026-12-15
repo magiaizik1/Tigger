@@ -35,12 +35,19 @@ public final class RouteResolver {
         List<BoardPosition> route = route(board, token);
         int current = currentIndex(route, token);
 
+        // A token that has entered its home path must remain there.
+        // A common-path token still stops at its original start square.
+        int lowerBound = token.isOnHomePath()
+                ? route.indexOf(board.getHomePath(token.getOwner().getColor())
+                        .getSquare(0).getPosition())
+                : 0;
+
         return segment(
                 board,
                 token,
                 route,
                 current,
-                Math.max(0, current - steps));
+                Math.max(lowerBound, current - steps));
     }
 
     public MovePath resolveCastleExit(
@@ -160,7 +167,7 @@ public final class RouteResolver {
      * when a previous roll ended on that arrow.
      *
      * Backward movement follows the same route in reverse,
-     * stopping at the start square.
+     * stopping at the start square or the first home square.
      */
     private List<BoardPosition> route(
             Board board, Token token) {

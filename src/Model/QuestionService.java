@@ -12,7 +12,7 @@ import java.util.Random;
  */
 public final class QuestionService {
 
-    private static final int MINIMUM_QUESTION_COUNT = 30;
+    private static final int MINIMUM_QUESTION_COUNT = QuestionBankImpact.MINIMUM_QUESTION_COUNT;
 
     private final QuestionRepository repository;
     private final Random random;

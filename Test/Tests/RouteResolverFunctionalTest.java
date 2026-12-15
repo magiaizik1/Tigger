@@ -361,36 +361,37 @@ class RouteResolverFunctionalTest {
     }
 
     @Test
-    void backwardHomeMovementAndHardRingTransitionsFollowThePersonalRouteInReverse() {
-        Board board = board(Difficulty.HARD);
-        Token token = token(PlayerColor.RED);
-        token.enterHomePath(home(PlayerColor.RED, 2));
+    void backwardHomeMovementStopsAtFirstHomeSquareForEveryColorAndDifficulty() {
+        for (Difficulty difficulty : Difficulty.values()) {
+            Board board = board(difficulty);
+            for (PlayerColor color : PlayerColor.values()) {
+                Token token = token(color);
+                token.enterHomePath(home(color, 2));
 
-        MovePath inHome = resolver.resolveBackward(board, token, 1);
+                MovePath inHome = resolver.resolveBackward(board, token, 1);
+                assertEquals(home(color, 1), inHome.getDestinationPosition());
+                assertEquals(TokenState.HOME_PATH, inHome.getDestinationState());
+                assertEquals(List.of(home(color, 1)), inHome.getTraversedPositions());
 
-        assertEquals(
-                home(PlayerColor.RED, 1),
-                inHome.getDestinationPosition());
+                for (int steps : new int[] {2, 5, Integer.MAX_VALUE}) {
+                    MovePath clamped = resolver.resolveBackward(board, token, steps);
+                    assertEquals(home(color, 0), clamped.getDestinationPosition());
+                    assertEquals(TokenState.HOME_PATH, clamped.getDestinationState());
+                    assertEquals(List.of(home(color, 1), home(color, 0)),
+                            clamped.getTraversedPositions());
+                    assertEquals(home(color, 2), token.getPosition());
+                }
 
-        assertEquals(TokenState.HOME_PATH, inHome.getDestinationState());
-
-        MovePath crossing = resolver.resolveBackward(board, token, 5);
-
-        assertEquals(
-                new BoardPosition(BoardPath.COMMON_52, 49),
-                crossing.getDestinationPosition());
-
-        assertEquals(
-                List.of(
-                        home(PlayerColor.RED, 1),
-                        home(PlayerColor.RED, 0),
-                        new BoardPosition(BoardPath.COMMON_52, 51),
-                        new BoardPosition(BoardPath.COMMON_52, 50),
-                        new BoardPosition(BoardPath.COMMON_52, 49)),
-                crossing.getTraversedPositions());
-
-        assertEquals(TokenState.COMMON_PATH, crossing.getDestinationState());
-        assertEquals(home(PlayerColor.RED, 2), token.getPosition());
+                token.enterHomePath(home(color, 0));
+                for (int steps : new int[] {0, 1, 3, Integer.MAX_VALUE}) {
+                    MovePath unchanged = resolver.resolveBackward(board, token, steps);
+                    assertEquals(home(color, 0), unchanged.getDestinationPosition());
+                    assertEquals(TokenState.HOME_PATH, unchanged.getDestinationState());
+                    assertTrue(unchanged.getTraversedPositions().isEmpty());
+                    assertEquals(home(color, 0), token.getPosition());
+                }
+            }
+        }
     }
 
     @Test

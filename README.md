@@ -72,11 +72,17 @@ The start screen provides **New Game**, **Game History** and **Question Manageme
 - The third consecutive normal six is cancelled without moving a token.
 - Movement respects legal routes, colored arrows, protected squares, captures,
   Double Blocks and exact arrival at the finish.
+- Backward movement stops at the first home square once a token enters its home path;
+  common-path backward movement still stops at the player's start square.
 - A special UltraBoost turn uses the UltraBoost die and does not count towards
   the normal consecutive-six sequence.
 - Question squares present four possible answers. Correct and incorrect answers
   apply forward and backward movement effects according to question difficulty
   (one, two or three steps), subject to the movement rules.
+
+The proposed HARD finish presentation uses four owner-colored triangles in a
+3×3 area. This is a visual change only: all six logical home positions and exact
+finish rules remain unchanged. Final team approval and graphical acceptance are pending.
 
 ### Surprise events
 
@@ -157,6 +163,14 @@ through the course-approved submission channel.
 
 The administrator and game share the same question repository. Changes are
 persisted to SQLite; each started game uses its own validated question snapshot.
+MEDIUM and HARD require at least 30 valid questions and every required difficulty level.
+EASY does not require the question bank. The runtime minimum is distinct from the
+submission requirement of at least 40 original questions.
+The proposed administrator policy warns before a change introduces or worsens a
+readiness deficit and requires explicit confirmation. If bank readiness changes
+before a mutation commits, the mutation is rejected and must be reviewed again.
+Repair operations remain available. Team approval of the warning policy is pending.
+Simultaneous first-run initialization by separate application processes is not verified.
 A missing or invalid question bank prevents starting a game that requires
 unavailable questions. Existing database contents are not overwritten by the
 bundled seed on subsequent launches.
@@ -195,7 +209,8 @@ Tigger/
 ├── Test/
 │   ├── Controller/          Controller-level integration and test access
 │   ├── Tests/               Unit, functional and component tests
-│   └── SystemTests/         End-to-end game-flow and regression scenarios
+│   ├── SystemTests/         End-to-end game-flow and regression scenarios
+│   └── View/                Renderer regression tests
 ├── lib/                     SQLite JDBC and SLF4J dependencies
 ├── .classpath
 ├── .project
@@ -223,8 +238,8 @@ and result persistence, and `Main` for connecting the application components.
 ## 6. Automated testing
 
 In Eclipse, right-click the entire `Test` source folder and select
-**Run As > JUnit Test**. If that option is unavailable, run all three packages:
-`Tests`, `SystemTests` and `Controller`.
+**Run As > JUnit Test**. If that option is unavailable, run all four packages:
+`Tests`, `SystemTests`, `Controller` and `View`.
 
 Coverage includes board generation, dice and turns, movement and captures,
 question and surprise effects, authentication and CRUD, SQLite persistence,
