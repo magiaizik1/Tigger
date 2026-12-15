@@ -41,6 +41,45 @@ class QuestionAdminViewTest {
         });
     }
 
+    @Test void sortedRowsPreserveLiteralTextAndSelection() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            QuestionAdminView view = new QuestionAdminView();
+            Question first = new Question(2, "Plain", List.of("A", "B", "C", "D"),
+                    0, Difficulty.EASY);
+            Question target = new Question(17, "<html><b>שאלה & טקסט</b>",
+                    List.of("א", "<html>ב & ג", "ד", "ה"), 1, Difficulty.HARD);
+            view.setQuestions(List.of(first, target));
+            JTable table = find(view, JTable.class, t -> true);
+            assertNotNull(table);
+            table.getRowSorter().setSortKeys(List.of(new RowSorter.SortKey(0, SortOrder.DESCENDING)));
+            assertEquals(17, table.getValueAt(0, 0));
+            assertEquals(Integer.class, table.getColumnClass(0));
+            assertLiteralCell(table, 0, 1, target.getText());
+            for (int index = 0; index < 4; index++) {
+                assertLiteralCell(table, 0, 3 + index, target.getOptions().get(index));
+            }
+            assertLiteralCell(table, 0, 7, target.getOptions().get(1));
+            assertLiteralCell(table, 1, 1, first.getText());
+
+            table.setRowSelectionInterval(0, 0);
+            assertEquals(target.getId(), view.getSelectedQuestionId().orElseThrow());
+            assertEquals(target.getText(), view.getQuestionText());
+            assertEquals(target.getOptions(), view.getAnswerOptions());
+            assertEquals(target.getCorrectOptionIndex(), view.getCorrectIndex());
+            assertEquals(target.getDifficulty(), view.getSelectedDifficulty());
+            table.clearSelection();
+            assertFalse(button(view, "Update").isEnabled());
+            assertFalse(button(view, "Delete").isEnabled());
+        });
+    }
+
+    private static void assertLiteralCell(JTable table, int row, int column, String expected) {
+        JLabel cell = assertInstanceOf(JLabel.class,
+                table.prepareRenderer(table.getCellRenderer(row, column), row, column));
+        assertEquals(expected, cell.getText());
+        assertNull(cell.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey));
+    }
+
     private static JButton button(Container root, String text) {
         JButton button = find(root, JButton.class, b -> text.equals(b.getText()));
         assertNotNull(button, "Missing button: " + text);
