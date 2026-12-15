@@ -17,6 +17,7 @@ import javax.swing.JButton;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
+import javax.swing.Scrollable;
 import javax.swing.JTextArea;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
@@ -31,6 +32,7 @@ import java.awt.Font;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.GridLayout;
+import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.event.ActionListener;
 import java.awt.event.HierarchyEvent;
@@ -158,6 +160,9 @@ public class GameView extends JPanel implements GameStateListener {
     private final Timer turnPulse = new Timer(95, e -> turnBeacon.advance());
 
     private final JPanel controls;
+    private final JPanel playPanel;
+    private final JScrollPane compactControls = new JScrollPane(
+            JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
     private final JPanel eventHost;
     private boolean controlsOnSide;
 
@@ -327,8 +332,8 @@ public class GameView extends JPanel implements GameStateListener {
         actions.add(statusCard, BorderLayout.CENTER);
         boardCard.add(tokenBar, BorderLayout.SOUTH);
 
-        controls = transparentPanel(new BorderLayout(0, 4));
-        JPanel playPanel = transparentPanel(new BorderLayout(0, 6));
+        controls = new ControlsPanel();
+        playPanel = transparentPanel(new BorderLayout(0, 6));
         playPanel.add(actions, BorderLayout.NORTH);
         playPanel.add(eventHost, BorderLayout.CENTER);
         controls.add(playPanel, BorderLayout.NORTH);
@@ -337,7 +342,12 @@ public class GameView extends JPanel implements GameStateListener {
 
         add(playerCard, BorderLayout.NORTH);
         add(boardCard, BorderLayout.CENTER);
-        add(controls, BorderLayout.SOUTH);
+        compactControls.setBorder(BorderFactory.createEmptyBorder());
+        compactControls.getViewport().setBackground(BACKGROUND);
+        compactControls.getVerticalScrollBar().setUnitIncrement(18);
+        compactControls.getAccessibleContext().setAccessibleName("Game controls and guide");
+        compactControls.setViewportView(controls);
+        add(compactControls, BorderLayout.SOUTH);
         resultPanel.setBorder(BorderFactory.createEmptyBorder(24, 24, 24, 24));
         resultText.setEditable(false);
         resultText.setLineWrap(true);
@@ -385,22 +395,47 @@ public class GameView extends JPanel implements GameStateListener {
         boolean useSidebar = getWidth() >= 740;
         if (useSidebar != controlsOnSide) {
             controlsOnSide = useSidebar;
-            BorderLayout layout = (BorderLayout) getLayout();
-            layout.removeLayoutComponent(controls);
-            layout.addLayoutComponent(controls, useSidebar ? BorderLayout.EAST : BorderLayout.SOUTH);
+            if (useSidebar) {
+                remove(compactControls);
+                compactControls.setViewportView(null);
+                add(controls, BorderLayout.EAST);
+            } else {
+                remove(controls);
+                compactControls.setViewportView(controls);
+                add(compactControls, BorderLayout.SOUTH);
+            }
         }
         boolean hasEvent = eventHost.getComponentCount() > 0;
         int width = useSidebar ? Math.clamp(getWidth() - 420, 350, 442)
                 : Math.max(0, getWidth() - getInsets().left - getInsets().right);
-        int dockHeight = Math.min(getHeight() / 2, hasEvent ? 330 : 235);
-        setPreferredSizeIfChanged(controls, new Dimension(width, useSidebar ? 0 : dockHeight));
-
-        // Leave a separate scrollable guide visible while an event is being answered.
-        int eventHeight = hasEvent ? (useSidebar ? Math.min(360, getHeight() * 42 / 100)
-                : Math.max(70, dockHeight - 155)) : 0;
+        int eventHeight = 0;
+        if (hasEvent) {
+            eventHeight = useSidebar ? Math.min(360, getHeight() * 42 / 100)
+                    : Math.max(200, eventHost.getLayout().preferredLayoutSize(eventHost).height);
+        }
         setPreferredSizeIfChanged(eventHost, new Dimension(width, eventHeight));
-        eventHost.setSize(width, eventHost.getHeight());
+        setPreferredSizeIfChanged(controls, new Dimension(width,
+                useSidebar ? 0 : playPanel.getPreferredSize().height + 150));
+        if (!useSidebar) {
+            int dockHeight = Math.min(getHeight() / 2, hasEvent ? 330 : 235);
+            setPreferredSizeIfChanged(compactControls, new Dimension(width, dockHeight));
+        }
         super.doLayout();
+    }
+
+    private static final class ControlsPanel extends JPanel implements Scrollable {
+        ControlsPanel() {
+            super(new BorderLayout(0, 4));
+            setOpaque(false);
+        }
+
+        @Override public Dimension getPreferredScrollableViewportSize() { return getPreferredSize(); }
+        @Override public int getScrollableUnitIncrement(Rectangle r, int orientation, int direction) { return 18; }
+        @Override public int getScrollableBlockIncrement(Rectangle r, int orientation, int direction) {
+            return Math.max(18, r.height - 18);
+        }
+        @Override public boolean getScrollableTracksViewportWidth() { return true; }
+        @Override public boolean getScrollableTracksViewportHeight() { return false; }
     }
 
     private static void setPreferredSizeIfChanged(Component component, Dimension size) {
@@ -966,6 +1001,7 @@ private void animateDiceRoll() {
         }
         stopDisplayTimer();
         turnPulse.stop();
+        boardView.setCurrentPlayer(null);
         setRollEnabled(false);
         setTokenSelectionEnabled(false);
         setActionInstruction(null);
@@ -1019,6 +1055,7 @@ private void animateDiceRoll() {
         resultText.setCaretPosition(0);
         playerCard.setVisible(false);
         controls.setVisible(false);
+        compactControls.setVisible(false);
         remove(boardCard);
         add(resultPanel, BorderLayout.CENTER);
         showSavePending();
@@ -1059,6 +1096,7 @@ private void animateDiceRoll() {
             add(boardCard, BorderLayout.CENTER);
             playerCard.setVisible(true);
             controls.setVisible(true);
+            compactControls.setVisible(true);
         }
         resultDisplayed = false;
         displayedResult = null;

@@ -24,6 +24,8 @@ import javax.swing.JScrollPane;
 import javax.swing.Scrollable;
 import javax.swing.SwingConstants;
 import javax.swing.JTextArea;
+import javax.swing.JViewport;
+import javax.swing.SwingUtilities;
 
 /** Displays a pending question and its feedback on the Swing EDT. */
 public final class QuestionView extends JPanel {
@@ -55,7 +57,7 @@ public final class QuestionView extends JPanel {
     private final JButton continueButton = new JButton("Continue");
     private final AnswerButton[] answers = new AnswerButton[4];
     private final QuestionContent content = new QuestionContent();
-    private final JScrollPane scroll = new JScrollPane(content,
+    private final JScrollPane scroll = new JScrollPane(
             JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED,
             JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
     private int viewportWidth;
@@ -103,6 +105,8 @@ public final class QuestionView extends JPanel {
             answers[index] = button;
             content.add(button);
         }
+        scroll.setViewport(new AnswerViewport());
+        scroll.setViewportView(content);
         scroll.setBorder(BorderFactory.createEmptyBorder());
         scroll.setOpaque(false);
         scroll.getViewport().setOpaque(false);
@@ -135,6 +139,24 @@ public final class QuestionView extends JPanel {
         footer.add(continueButton, BorderLayout.EAST);
         add(footer, BorderLayout.SOUTH);
         closeQuestion();
+    }
+
+    private static final class AnswerViewport extends JViewport {
+        @Override
+        public void scrollRectToVisible(Rectangle target) {
+            Point before = getViewPosition();
+            super.scrollRectToVisible(target);
+            JViewport outer = (JViewport) SwingUtilities.getAncestorOfClass(JViewport.class, getParent());
+            if (outer != null) {
+                Point after = getViewPosition();
+                Rectangle visible = new Rectangle(target);
+                visible.translate(before.x - after.x, before.y - after.y);
+                visible = visible.intersection(new Rectangle(getExtentSize()));
+                if (!visible.isEmpty()) {
+                    outer.scrollRectToVisible(SwingUtilities.convertRectangle(this, visible, outer));
+                }
+            }
+        }
     }
 
     public void setQuestionContext(String text) {

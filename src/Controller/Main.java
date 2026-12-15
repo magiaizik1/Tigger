@@ -244,7 +244,7 @@ public final class Main {
         int width = Math.min(PREFERRED_WINDOW_WIDTH, area.width);
         int height = Math.min(PREFERRED_WINDOW_HEIGHT, area.height);
         frame.setMinimumSize(new Dimension(
-                Math.min(800, area.width), Math.min(680, area.height)));
+                Math.min(660, area.width), Math.min(680, area.height)));
         frame.setSize(width, height);
         frame.setLocation(
                 area.x + (area.width - width) / 2,
