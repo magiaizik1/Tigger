@@ -1,11 +1,17 @@
 package Model;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 public class GameSettings {
+
+    private static final Pattern NAME_EDGE_SPACES =
+            Pattern.compile("\\A[\\p{javaWhitespace}\\p{Z}]+|[\\p{javaWhitespace}\\p{Z}]+\\z");
 
     private final List<PlayerConfig> players;
     private final Difficulty difficulty;
@@ -58,8 +64,10 @@ public class GameSettings {
         }
 
         Set<PlayerColor> usedColors = new HashSet<>();
+        Map<String, Integer> usedNames = new HashMap<>();
 
-        for (PlayerConfig player : players) {
+        for (int index = 0; index < players.size(); index++) {
+            PlayerConfig player = players.get(index);
 
             if (player == null) {
                 throw new IllegalArgumentException(
@@ -67,7 +75,8 @@ public class GameSettings {
                 );
             }
 
-            if (!PlayerConfig.hasVisibleName(player.getName())) {
+            String name = player.getName();
+            if (!PlayerConfig.hasVisibleName(name)) {
                 throw new IllegalArgumentException(
                     "Player name cannot be empty."
                 );
@@ -84,7 +93,14 @@ public class GameSettings {
                     "Each player must have a unique color."
                 );
             }
+
+            int playerNumber = index + 1;
+            String nameKey = NAME_EDGE_SPACES.matcher(name).replaceAll("");
+            Integer firstPlayer = usedNames.putIfAbsent(nameKey, playerNumber);
+            if (firstPlayer != null) {
+                throw new IllegalArgumentException(
+                        "Players " + firstPlayer + " and " + playerNumber + " need different names.");
+            }
         }
     }
 }
-
