@@ -98,6 +98,7 @@ public class GameView extends JPanel implements GameStateListener {
             actionInstruction = null;
         }
         observedGame = game;
+        if (displayedBoard != game.getBoard()) showRules(false);
         displayedBoard = game.getBoard();
         displayedPlayer = game.getCurrentPlayer();
         displayedPhase = phase;
@@ -156,6 +157,7 @@ public class GameView extends JPanel implements GameStateListener {
     private final JButton[] tokenButtons = new JButton[Player.TOKEN_COUNT];
     private IntConsumer tokenAction;
     private final GameGuidePanel guide = new GameGuidePanel();
+    private final JButton rulesButton = new JButton("Show rules");
     private final TurnBeacon turnBeacon = new TurnBeacon();
     private final Timer turnPulse = new Timer(95, e -> turnBeacon.advance());
 
@@ -359,7 +361,13 @@ public class GameView extends JPanel implements GameStateListener {
         playPanel.add(actions, BorderLayout.NORTH);
         playPanel.add(eventHost, BorderLayout.CENTER);
         controls.add(playPanel, BorderLayout.NORTH);
-        controls.add(guide, BorderLayout.CENTER);
+        JPanel help = transparentPanel(new BorderLayout(0, 4));
+        NavigationButtonStyle.apply(rulesButton);
+        rulesButton.addActionListener(e -> showRules(!guide.isVisible()));
+        help.add(rulesButton, BorderLayout.NORTH);
+        help.add(guide, BorderLayout.CENTER);
+        controls.add(help, BorderLayout.CENTER);
+        showRules(false);
         eventHost.setOpaque(false);
 
         add(playerCard, BorderLayout.NORTH);
@@ -437,12 +445,22 @@ public class GameView extends JPanel implements GameStateListener {
         }
         setPreferredSizeIfChanged(eventHost, new Dimension(width, eventHeight));
         setPreferredSizeIfChanged(controls, new Dimension(width,
-                useSidebar ? 0 : playPanel.getPreferredSize().height + 150));
+                useSidebar ? 0 : playPanel.getPreferredSize().height + rulesButton.getPreferredSize().height
+                        + (guide.isVisible() ? 300 : 8)));
         if (!useSidebar) {
             int dockHeight = Math.min(getHeight() / 2, hasEvent ? 330 : 235);
             setPreferredSizeIfChanged(compactControls, new Dimension(width, dockHeight));
         }
         super.doLayout();
+    }
+
+    private void showRules(boolean visible) {
+        guide.setVisible(visible);
+        rulesButton.setText(visible ? "Hide rules" : "Show rules");
+        rulesButton.getAccessibleContext().setAccessibleDescription(
+                visible ? "Hide game rules and board legend" : "Show game rules and board legend");
+        revalidate();
+        repaint();
     }
 
     private static final class ControlsPanel extends JPanel implements Scrollable {
@@ -527,6 +545,7 @@ public class GameView extends JPanel implements GameStateListener {
             displayedPhase = null;
             displayedRoll = null;
             actionInstruction = null;
+            showRules(false);
             displayedBoard = board;
         }
         boardView.setBoard(board);
