@@ -70,7 +70,7 @@ class FinalGameFlowSystemTest {
     }
 
     @Test
-    void identicalNamesUseRankedColorsOnScreenAndOriginalNamesInHistory(@TempDir Path directory)
+    void twoPlayerResultsUseTheSameRankingInTheViewAndHistory(@TempDir Path directory)
             throws Exception {
         try (Fixture f = new Fixture(Difficulty.EASY)) {
             Path csv = directory.resolve("Game.csv");
@@ -79,7 +79,7 @@ class FinalGameFlowSystemTest {
             edt(() -> {
                 f.controller.setGameHistoryRepository(history);
                 f.controller.startGame(new GameSettings(List.of(
-                        new PlayerConfig("Dana", PlayerColor.RED),
+                        new PlayerConfig("Roni", PlayerColor.RED),
                         new PlayerConfig("Dana", PlayerColor.BLUE)), Difficulty.EASY));
                 return null;
             });
@@ -89,21 +89,21 @@ class FinalGameFlowSystemTest {
             finishOnHomeSquare(f, f.blue());
 
             assertCompleted(f, List.of(f.blue(), f.red()));
-            assertTrue(f.messages().contains("Winner: Dana (BLUE)\n\nFinal ranking:\n"
-                    + "1. Dana (BLUE)\n2. Dana (RED)\n"));
+            assertTrue(f.messages().contains("Winner: Dana\n\nFinal ranking:\n"
+                    + "1. Dana\n2. Roni\n"));
             assertTrue(view.successDisplayed.await(5, TimeUnit.SECONDS));
-            assertEquals(List.of("Dana", "Dana"), history.loadAll().getFirst().getRankedPlayerNames());
+            assertEquals(List.of("Dana", "Roni"), history.loadAll().getFirst().getRankedPlayerNames());
             List<String> rows = Files.readAllLines(csv);
             assertEquals(2, rows.size());
             List<String> fields = List.of(rows.get(1).split(",", -1));
             assertEquals(8, fields.size());
-            assertEquals(List.of("Dana", "Dana", "N/A", "N/A"), fields.subList(3, 7));
+            assertEquals(List.of("Dana", "Roni", "N/A", "N/A"), fields.subList(3, 7));
             f.assertHealthy();
         }
     }
 
     @Test
-    void generatedColorSuffixCannotHideTheWinnerBehindAnIdenticalLabel(@TempDir Path directory)
+    void playerNamesContainingColorLabelsStayLiteralInRankingAndHistory(@TempDir Path directory)
             throws Exception {
         try (Fixture f = new Fixture(Difficulty.EASY)) {
             Path csv = directory.resolve("Game.csv");
@@ -112,7 +112,7 @@ class FinalGameFlowSystemTest {
             edt(() -> {
                 f.controller.setGameHistoryRepository(history);
                 f.controller.startGame(new GameSettings(List.of(
-                        new PlayerConfig("Dana", PlayerColor.RED),
+                        new PlayerConfig("Dana (RED)", PlayerColor.RED),
                         new PlayerConfig("Dana", PlayerColor.BLUE),
                         new PlayerConfig("Dana (BLUE)", PlayerColor.GREEN)), Difficulty.EASY));
                 return null;
@@ -130,9 +130,9 @@ class FinalGameFlowSystemTest {
             assertCompleted(f, List.of(f.blue(), f.red(), green));
             assertTrue(view.successDisplayed.await(5, TimeUnit.SECONDS));
             String summary = f.messages();
-            assertTrue(summary.contains("Winner: BLUE: Dana\n\nFinal ranking:\n"
-                    + "1. BLUE: Dana\n2. RED: Dana\n3. GREEN: Dana (BLUE)\n"), summary);
-            List<String> originalNames = List.of("Dana", "Dana", "Dana (BLUE)");
+            assertTrue(summary.contains("Winner: Dana\n\nFinal ranking:\n"
+                    + "1. Dana\n2. Dana (RED)\n3. Dana (BLUE)\n"), summary);
+            List<String> originalNames = List.of("Dana", "Dana (RED)", "Dana (BLUE)");
             assertEquals(originalNames, history.loadAll().getFirst().getRankedPlayerNames());
             List<String> rows = Files.readAllLines(csv);
             assertEquals(2, rows.size());
