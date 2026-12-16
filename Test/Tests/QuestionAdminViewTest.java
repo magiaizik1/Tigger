@@ -116,4 +116,38 @@ class QuestionAdminViewTest {
         }
         return null;
     }
+
+    @Test void correctMarkerTracksChangesAndLogoutKeepsItsAction() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            QuestionAdminView view = new QuestionAdminView();
+            view.setQuestions(List.of(new Question(2, "Example", List.of("A", "B", "C", "D"),
+                    0, Difficulty.MEDIUM)));
+            find(view, JTable.class, t -> true).setRowSelectionInterval(0, 0);
+            JRadioButton first = find(view, JRadioButton.class, b -> "0".equals(b.getActionCommand()));
+            JRadioButton last = find(view, JRadioButton.class, b -> "3".equals(b.getActionCommand()));
+            var marked = first.getParent().getBackground();
+            var plain = last.getParent().getBackground();
+            assertNotEquals(marked, plain);
+            last.doClick(0);
+            assertEquals(3, view.getCorrectIndex());
+            assertFalse(first.isSelected());
+            assertEquals(plain, first.getParent().getBackground());
+            assertEquals(marked, last.getParent().getBackground());
+            assertTrue(last.getAccessibleContext().getAccessibleName().contains("Answer 4"));
+            view.clearForm();
+            assertEquals(plain, last.getParent().getBackground());
+            JButton logout = button(view, "Logout");
+            JButton reference = new JButton();
+            View.NavigationButtonStyle.apply(reference);
+            assertEquals(reference.getBorder().getClass(), logout.getBorder().getClass());
+            int[] calls = {0};
+            view.setLogoutAction(() -> calls[0]++);
+            view.setBusy(true);
+            logout.doClick(0);
+            assertEquals(0, calls[0]);
+            view.setBusy(false);
+            logout.doClick(0);
+            assertEquals(1, calls[0]);
+        });
+    }
 }
