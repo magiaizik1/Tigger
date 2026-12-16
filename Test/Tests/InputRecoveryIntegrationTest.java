@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class InputRecoveryIntegrationTest {
     @TempDir Path directory;
 
-    @Test void correctedInvisibleNameStartsExactlyOneGameOnSameForm() throws Exception {
+    @Test void correctedBlankAndDuplicateNamesStartExactlyOneGameOnSameForm() throws Exception {
         AtomicInteger starts = new AtomicInteger();
         AtomicInteger generated = new AtomicInteger();
         BoardGenerator generator = new BoardGenerator(new Random(42)) {
@@ -59,7 +59,17 @@ class InputRecoveryIntegrationTest {
                 assertEquals(0, starts.get());
                 assertEquals(0, generated.get());
                 assertTrue(button(form, "START GAME").isEnabled());
-                playerField(form, 1).setText("דנה");
+                playerField(form, 1).setText("  דנה\u00A0");
+                button(form, "START GAME").doClick(0);
+                assertNotNull(find(form, JLabel.class,
+                        l -> "Players 1 and 2 need different names.".equals(l.getText())));
+                assertNull(game.getGame());
+                assertEquals(0, starts.get());
+                assertEquals(0, generated.get());
+                assertEquals("  דנה\u00A0", playerField(form, 1).getText());
+                assertEquals("דנה", playerField(form, 2).getText());
+
+                playerField(form, 1).setText("רוני");
                 button(form, "START GAME").doClick(0);
                 button(form, "START GAME").doClick(0);
             });
@@ -70,11 +80,12 @@ class InputRecoveryIntegrationTest {
                 assertEquals(Difficulty.EASY, game.getGame().getDifficulty());
                 var players = game.getGame().getPlayers();
                 assertEquals(2, players.size());
-                assertEquals("דנה", players.get(0).getName());
+                assertEquals("רוני", players.get(0).getName());
                 assertEquals("דנה", players.get(1).getName());
                 assertTrue(players.get(0).getColor() != players.get(1).getColor());
-                assertNull(find(form, JLabel.class,
-                        l -> "Player name cannot be empty.".equals(l.getText())));
+                JLabel setupFeedback = find(form, JLabel.class,
+                        l -> "Game settings error".equals(l.getAccessibleContext().getAccessibleName()));
+                assertTrue(setupFeedback.getText().isBlank());
             });
         } finally {
             edt(game::abandonGame);
