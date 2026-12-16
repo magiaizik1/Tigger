@@ -65,8 +65,8 @@ public class GameView extends JPanel implements GameStateListener {
     private final JPanel resultPanel = new JPanel(new BorderLayout(12, 12));
     private final JTextArea resultText = new JTextArea();
     private final JLabel saveStatus = new JLabel(" ");
-    private final JButton resultBack = NavigationButton.create("Return to menu");
-    private final JButton gameBack = NavigationButton.create("Leave game");
+    private final JButton resultBack = new JButton("Return to menu");
+    private final JButton gameBack = new JButton("Leave game");
     private final JPanel boardCard;
     private TurnPhase displayedPhase;
     private Board displayedBoard;
@@ -287,6 +287,7 @@ public class GameView extends JPanel implements GameStateListener {
         JPanel buttonPanel = transparentPanel(
                 new FlowLayout(FlowLayout.CENTER, 6, 4));
         buttonPanel.add(rollButton);
+        NavigationButtonStyle.apply(gameBack);
         buttonPanel.add(gameBack);
         gameBack.addActionListener(e -> {
             if (returnToMenuAction != null) returnToMenuAction.run();
@@ -363,6 +364,7 @@ public class GameView extends JPanel implements GameStateListener {
         resultPanel.add(new JScrollPane(resultText), BorderLayout.CENTER);
         JPanel resultFooter = transparentPanel(new BorderLayout(8, 8));
         resultFooter.add(saveStatus, BorderLayout.CENTER);
+        NavigationButtonStyle.apply(resultBack);
         resultFooter.add(resultBack, BorderLayout.EAST);
         resultPanel.add(resultFooter, BorderLayout.SOUTH);
         resultBack.addActionListener(e -> {

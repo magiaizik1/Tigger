@@ -231,6 +231,25 @@ class CsvGameHistoryRepositoryTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "\u00A0", "\u2003", " \u00A0\u2003 ",
+            "\"\u00A0\"", "\"\u2003\"", "\" \u00A0\u2003 \""
+    })
+    void unicodeWhitespaceOnlyRankingFieldIsRejectedWithoutChangingHistory(String csvField) throws Exception {
+        var existing = result(List.of("A", "B"), Duration.ofSeconds(75));
+        repository.append(existing);
+        String invalidRow = UUID.randomUUID() + ",EASY,07/12/2026;12:00:00,A,"
+                + csvField + ",N/A,N/A,00:01:15\r\n";
+        Files.writeString(file, invalidRow, StandardOpenOption.APPEND);
+        byte[] original = Files.readAllBytes(file);
+
+        assertThrows(StorageException.class, repository::loadAll);
+        assertThrows(StorageException.class,
+                () -> repository.append(result(List.of("C", "D"), Duration.ZERO)));
+        assertArrayEquals(original, Files.readAllBytes(file));
+    }
+
     @Test
     void independentRepositoriesCanAppendToTheSameFileConcurrently() throws Exception {
         GameResult first = result(List.of("A", "B"), Duration.ZERO);

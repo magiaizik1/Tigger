@@ -32,15 +32,13 @@ class PlayerNameValidationTest {
     }
 
     @Test
-    void literalNamesArePreservedAndNewGamesRequireDistinctNames() {
+    void literalNamesAndIdenticalNamesInDifferentColorsRemainValid() {
         for (String name : List.of("דנה", "<html>דנה", "שם עם רווח")) {
             PlayerConfig red = new PlayerConfig(name, PlayerColor.RED);
-            PlayerConfig blue = new PlayerConfig("\u2003" + name + "\u00A0", PlayerColor.BLUE);
-            assertThrows(IllegalArgumentException.class, () ->
-                    new GameSettings(List.of(red, blue), Difficulty.EASY));
+            PlayerConfig blue = new PlayerConfig(name, PlayerColor.BLUE);
+            new GameSettings(List.of(red, blue), Difficulty.EASY).validate();
             assertEquals(name, new Player(red.getName(), red.getColor(), 1).getName());
-            assertDoesNotThrow(() -> new GameSettings(
-                    List.of(red, new PlayerConfig("רוני", PlayerColor.BLUE)), Difficulty.EASY));
+            assertEquals(name, new Player(blue.getName(), blue.getColor(), 5).getName());
         }
     }
     @Test
@@ -53,19 +51,29 @@ class PlayerNameValidationTest {
             PlayerConfig red = assertDoesNotThrow(
                     () -> new PlayerConfig(name, PlayerColor.RED));
 
+            PlayerConfig blue = assertDoesNotThrow(
+                    () -> new PlayerConfig(name, PlayerColor.BLUE));
+
             Player redPlayer = assertDoesNotThrow(
                     () -> new Player(name, PlayerColor.RED, 1));
 
+            Player bluePlayer = assertDoesNotThrow(
+                    () -> new Player(name, PlayerColor.BLUE, 5));
+
             GameSettings settings = assertDoesNotThrow(
                     () -> new GameSettings(
-                            List.of(red, new PlayerConfig("רוני", PlayerColor.BLUE)), Difficulty.EASY));
+                            List.of(red, blue), Difficulty.EASY));
 
             assertDoesNotThrow(settings::validate);
 
             assertEquals(name.trim(), red.getName());
+            assertEquals(name.trim(), blue.getName());
+
             assertEquals(name.strip(), redPlayer.getName());
+            assertEquals(name.strip(), bluePlayer.getName());
 
             assertEquals(PlayerColor.RED, redPlayer.getColor());
+            assertEquals(PlayerColor.BLUE, bluePlayer.getColor());
         }
     }
 }

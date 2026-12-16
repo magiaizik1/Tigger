@@ -210,7 +210,8 @@ public class GameSetupView extends JPanel {
         JPanel actionPanel = new JPanel(
                 new FlowLayout(FlowLayout.CENTER, 12, 0));
         actionPanel.setOpaque(false);
-        backButton = NavigationButton.create("BACK");
+        backButton = new JButton("BACK");
+        NavigationButtonStyle.apply(backButton);
         actionPanel.add(backButton);
         actionPanel.add(startButton);
 

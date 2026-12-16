@@ -34,7 +34,7 @@ final class HardSquareRenderer {
             });
             g.fill(cell);
             g.setColor(border);
-            g.setStroke(new BasicStroke(1f));
+            g.setStroke(BoardView.CELL_BORDER_STROKE);
             g.draw(cell);
             switch (square.getType()) {
                 case START -> {

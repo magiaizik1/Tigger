@@ -13,6 +13,8 @@ import java.util.UUID;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -119,6 +121,12 @@ class GameResultTest {
             IllegalArgumentException.class,
             () -> make(Arrays.asList("A", null), duration)
         );
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\u00A0", "\u2003", " \u00A0\u2003 "})
+    void unicodeWhitespaceOnlyNameRejected(String blankName) {
+        assertThrows(IllegalArgumentException.class, () -> make(List.of("A", blankName), duration));
     }
 
     // UT-A-07
