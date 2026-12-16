@@ -89,17 +89,15 @@ public class GameSetupView extends JPanel {
 
         // The outer layout centers the form and limits its width.
         // Extra window space does not enlarge individual input fields.
-        JPanel centered = new JPanel(new GridBagLayout());
+        JPanel centered = new JPanel(null) {
+            @Override public void doLayout() {
+                int width = Math.min(620, getWidth());
+                content.setBounds((getWidth() - width) / 2, 0, width, getHeight());
+            }
+        };
         centered.setOpaque(false);
 
-        GridBagConstraints constraints = new GridBagConstraints();
-        constraints.gridx = 0;
-        constraints.gridy = 0;
-        constraints.weightx = 1;
-        constraints.weighty = 1;
-        constraints.fill = GridBagConstraints.VERTICAL;
-
-        centered.add(content, constraints);
+        centered.add(content);
         add(centered, BorderLayout.CENTER);
 
         playerCountComboBox.addActionListener(event -> {
@@ -165,7 +163,15 @@ public class GameSetupView extends JPanel {
 
         // Scrolling keeps all four player cards accessible when the
         // application provides less vertical space than the form needs.
-        JPanel playersContainer = new JPanel(new BorderLayout());
+        JPanel playersContainer = new JPanel(new BorderLayout()) {
+            @Override public Dimension getPreferredSize() {
+                // Size to the viewport, including when a vertical scrollbar appears.
+                Dimension size = super.getPreferredSize();
+                if (getParent() instanceof javax.swing.JViewport viewport)
+                    size.width = viewport.getExtentSize().width;
+                return size;
+            }
+        };
         playersContainer.setOpaque(false);
         playersContainer.add(playersPanel, BorderLayout.NORTH);
 
@@ -271,7 +277,8 @@ public class GameSetupView extends JPanel {
                     BorderFactory.createLineBorder(
                             new Color(199, 179, 143)),
                     BorderFactory.createEmptyBorder(7, 10, 7, 10)));
-            nameField.setPreferredSize(new Dimension(260, 38));
+            nameField.setPreferredSize(new Dimension(240, 38));
+            nameField.setMinimumSize(new Dimension(70, 38));
             nameField.getAccessibleContext().setAccessibleName(
                     "Player " + (i + 1) + " name");
 
@@ -281,6 +288,7 @@ public class GameSetupView extends JPanel {
             styleComboBox(colorSelector);
             colorSelector.setSelectedItem(savedColors.get(i));
             colorSelector.setRenderer(new PlayerColorRenderer());
+            colorSelector.setMinimumSize(new Dimension(145, 38));
             colorSelector.getAccessibleContext().setAccessibleName(
                     "Player " + (i + 1) + " color");
 
