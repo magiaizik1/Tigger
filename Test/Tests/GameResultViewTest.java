@@ -4,6 +4,10 @@ import Model.*;
 import View.GameView;
 import org.junit.jupiter.api.Test;
 import javax.swing.*;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -11,6 +15,18 @@ import static Tests.OfriTestSupport.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class GameResultViewTest {
+    @Test void legacyRankingWithRepeatedNamesAndLiteralColorSuffixesStaysUnambiguous() throws Exception {
+        edt(() -> {
+            GameView view = new GameView();
+            GameResult result = new GameResult(UUID.randomUUID(), Difficulty.EASY, Instant.EPOCH,
+                    List.of("Dana", "Dana", "Dana (BLUE)"), Duration.ZERO);
+            view.showGameResult(result, List.of(PlayerColor.BLUE, PlayerColor.RED, PlayerColor.GREEN));
+            String summary = find(view, JTextArea.class, a -> a.getText().startsWith("Winner:")).getText();
+            assertTrue(summary.contains("Winner: BLUE: Dana\n\nFinal ranking:\n"
+                    + "1. BLUE: Dana\n2. RED: Dana\n3. GREEN: Dana (BLUE)\n"), summary);
+        });
+    }
+
     @Test void finishedGameDisablesControlsAndStopsTimer() throws Exception {
         edt(() -> {
             GameView view = new GameView();
