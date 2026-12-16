@@ -165,6 +165,8 @@ public class GameView extends JPanel implements GameStateListener {
     private final JPanel playPanel;
     private final JScrollPane compactControls = new JScrollPane(
             JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+    private final JScrollPane sidebar = new JScrollPane(
+            JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
     private final JPanel eventHost;
     private boolean controlsOnSide;
 
@@ -376,6 +378,10 @@ public class GameView extends JPanel implements GameStateListener {
         compactControls.getViewport().setBackground(BACKGROUND);
         compactControls.getVerticalScrollBar().setUnitIncrement(18);
         compactControls.getAccessibleContext().setAccessibleName("Game controls and guide");
+        sidebar.setBorder(BorderFactory.createEmptyBorder());
+        sidebar.getViewport().setBackground(BACKGROUND);
+        sidebar.getVerticalScrollBar().setUnitIncrement(18);
+        sidebar.getAccessibleContext().setAccessibleName("Game sidebar");
         compactControls.setViewportView(controls);
         add(compactControls, BorderLayout.SOUTH);
         resultPanel.setBorder(BorderFactory.createEmptyBorder(24, 24, 24, 24));
@@ -428,9 +434,11 @@ public class GameView extends JPanel implements GameStateListener {
             if (useSidebar) {
                 remove(compactControls);
                 compactControls.setViewportView(null);
-                add(controls, BorderLayout.EAST);
+                sidebar.setViewportView(controls);
+                add(sidebar, BorderLayout.EAST);
             } else {
-                remove(controls);
+                remove(sidebar);
+                sidebar.setViewportView(null);
                 compactControls.setViewportView(controls);
                 add(compactControls, BorderLayout.SOUTH);
             }
@@ -444,10 +452,14 @@ public class GameView extends JPanel implements GameStateListener {
                     : Math.max(200, eventHost.getLayout().preferredLayoutSize(eventHost).height);
         }
         setPreferredSizeIfChanged(eventHost, new Dimension(width, eventHeight));
-        setPreferredSizeIfChanged(controls, new Dimension(width,
-                useSidebar ? 0 : playPanel.getPreferredSize().height + rulesButton.getPreferredSize().height
-                        + (guide.isVisible() ? 300 : 8)));
-        if (!useSidebar) {
+        // Reserve space for the legend even when an event fills the side column.
+        // Both layouts can scroll rather than clipping controls below the event.
+        int contentHeight = playPanel.getPreferredSize().height + rulesButton.getPreferredSize().height
+                + (guide.isVisible() ? 300 : 8);
+        setPreferredSizeIfChanged(controls, new Dimension(width, contentHeight));
+        if (useSidebar) {
+            setPreferredSizeIfChanged(sidebar, new Dimension(width, 0));
+        } else {
             int dockHeight = Math.min(getHeight() / 2, hasEvent ? 330 : 235);
             setPreferredSizeIfChanged(compactControls, new Dimension(width, dockHeight));
         }
@@ -1120,6 +1132,7 @@ private void animateDiceRoll() {
         playerCard.setVisible(false);
         controls.setVisible(false);
         compactControls.setVisible(false);
+        sidebar.setVisible(false);
         remove(boardCard);
         add(resultPanel, BorderLayout.CENTER);
         showSavePending();
@@ -1161,6 +1174,7 @@ private void animateDiceRoll() {
             playerCard.setVisible(true);
             controls.setVisible(true);
             compactControls.setVisible(true);
+            sidebar.setVisible(true);
         }
         resultDisplayed = false;
         displayedResult = null;
