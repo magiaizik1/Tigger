@@ -39,6 +39,7 @@ import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.IntConsumer;
 
 /**
@@ -56,6 +57,7 @@ import java.util.function.IntConsumer;
 public class BoardView extends JPanel implements GameStateListener {
 
     private Integer selectedTokenId;
+    private Set<Integer> highlightedTokenIds = Set.of();
     private Game observedGame;
     private final Model.BlockService blockService = new Model.BlockService();
 
@@ -67,6 +69,13 @@ public class BoardView extends JPanel implements GameStateListener {
         }
         selectedTokenId = tokenId;
         repaint();
+    }
+
+    void setHighlightedTokenIds(Set<Integer> ids) {
+        if (!highlightedTokenIds.equals(ids)) {
+            highlightedTokenIds = Set.copyOf(ids);
+            repaint();
+        }
     }
 
     @Override
@@ -736,9 +745,10 @@ public class BoardView extends JPanel implements GameStateListener {
             graphics.setStroke(new BasicStroke(2f));
             graphics.draw(circle);
 
-            if (selectedTokenId != null && selectedTokenId == token.getId()) {
+            boolean selected = selectedTokenId != null && selectedTokenId == token.getId();
+            if (selected || highlightedTokenIds.contains(token.getId())) {
                 graphics.setColor(GOLD);
-                graphics.setStroke(new BasicStroke(3f));
+                graphics.setStroke(new BasicStroke(selected ? 3f : 2.5f));
                 graphics.draw(circle);
             }
             drawTokenNumber(graphics, token, point, color, diameter);
