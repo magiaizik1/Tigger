@@ -35,6 +35,15 @@ class GameGuideAndLayoutTest {
         edt(() -> {
             GameView view = new GameView();
             view.setBoard(TestBoards.create(difficulty));
+            JButton toggle = button(view, "Show rules");
+            JButton legend = button(view, "Board legend");
+            assertFalse(visibleWithin(legend, view));
+            toggle.doClick(0);
+            assertTrue(visibleWithin(legend, view));
+            assertEquals("Hide rules", toggle.getText());
+            toggle.doClick(0);
+            assertFalse(visibleWithin(legend, view));
+            toggle.doClick(0);
             BufferedImage safe = marker(view, "Safe square");
             assertEquals(difficulty == Difficulty.HARD
                     ? new Color(248, 243, 231).getRGB() : new Color(183, 224, 188).getRGB(),
@@ -146,6 +155,8 @@ class GameGuideAndLayoutTest {
                 next.doClick(0);
                 assertEquals(1, eventChoice.get());
 
+                button(view, "Show rules").doClick(0);
+                frame.validate();
                 JButton legend = button(view, "Board legend");
                 assertReachable(legend);
                 legend.doClick(0);
@@ -210,5 +221,13 @@ class GameGuideAndLayoutTest {
             graphics.dispose();
         }
         return image;
+    }
+
+    private static boolean visibleWithin(java.awt.Component item, GameView view) {
+        while (item != view) {
+            if (item == null || !item.isVisible()) return false;
+            item = item.getParent();
+        }
+        return true;
     }
 }
