@@ -101,7 +101,8 @@ public class BoardView extends JPanel implements GameStateListener {
     private static final Color GOLD = new Color(238, 185, 94);
     private static final Color INK = new Color(35, 44, 58);
     private static final Color NORMAL_CELL = new Color(248, 243, 231);
-    private static final Color CELL_BORDER = new Color(63, 72, 94);
+    private static final Color CELL_BORDER = new Color(167, 176, 190);
+    static final BasicStroke CELL_BORDER_STROKE = new BasicStroke(0.85f);
 
     private static final HardSquareRenderer HARD_SQUARES = new HardSquareRenderer(NORMAL_CELL, INK, GOLD, CELL_BORDER);
 
@@ -286,7 +287,7 @@ public class BoardView extends JPanel implements GameStateListener {
             graphics.fill(cell);
 
             graphics.setColor(CELL_BORDER);
-            graphics.setStroke(new BasicStroke(1f));
+            graphics.setStroke(CELL_BORDER_STROKE);
             graphics.draw(cell);
         }
     }
@@ -294,8 +295,8 @@ public class BoardView extends JPanel implements GameStateListener {
     private void drawPaths(Graphics2D graphics) {
         if (board.getDifficulty() != Difficulty.HARD) drawCenter(graphics);
 
-        graphics.setStroke(new BasicStroke(2f));
-        graphics.setColor(new Color(104, 112, 130));
+        graphics.setStroke(new BasicStroke(1.25f));
+        graphics.setColor(new Color(157, 173, 195));
 
         for (BoardPath path : getAllPaths()) {
             for (int index = 0; index < path.size() - 1; index++) {
@@ -422,7 +423,7 @@ public class BoardView extends JPanel implements GameStateListener {
         graphics.setColor(squareColor(square));
         graphics.fill(cell);
         graphics.setColor(CELL_BORDER);
-        graphics.setStroke(new BasicStroke(1f));
+        graphics.setStroke(CELL_BORDER_STROKE);
         graphics.draw(cell);
         String symbol = switch (square.getType()) {
             case START -> "#";
