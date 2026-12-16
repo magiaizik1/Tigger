@@ -128,21 +128,11 @@ class GameSetupTest {
     }
 
     @Test
-    void acceptsDuplicateNamesWithDifferentColors() {
-        GameSettings settings = new GameSettings(
-            List.of(
-                player("Adi", PlayerColor.RED),
-                player("Adi", PlayerColor.BLUE)
-            ),
-            Difficulty.EASY
-        );
-
-        assertEquals(2, settings.getPlayers().size());
-
-        assertEquals(
-            settings.getPlayers().get(0).getName(),
-            settings.getPlayers().get(1).getName()
-        );
+    void rejectsDuplicateNamesWithDifferentColors() {
+        assertThrows(IllegalArgumentException.class, () ->
+                new GameSettings(List.of(
+                        player("Adi", PlayerColor.RED),
+                        player("Adi", PlayerColor.BLUE)), Difficulty.EASY));
     }
 
     @Test
@@ -299,54 +289,23 @@ class GameSetupTest {
         }
     }
     @Test
-    void onlyRepeatedColorsInvalidateSameNamePairs() {
-        String name = "דנה";
-        String otherName = "רוני";
-
+    void requiresBothDistinctNamesAndDistinctColors() {
         for (PlayerColor first : PlayerColor.values()) {
             for (PlayerColor second : PlayerColor.values()) {
-
-                String context = first + " / " + second;
-
                 List<PlayerConfig> sameNames = List.of(
-                        player(name, first),
-                        player(name, second));
+                        player("דנה", first), player("דנה", second));
+                assertThrows(IllegalArgumentException.class,
+                        () -> new GameSettings(sameNames, Difficulty.EASY));
 
+                List<PlayerConfig> differentNames = List.of(
+                        player("דנה", first), player("רוני", second));
                 if (first == second) {
                     assertThrows(IllegalArgumentException.class,
-                            () -> new GameSettings(
-                                    sameNames, Difficulty.EASY),
-                            context + ": same names");
-
-                    List<PlayerConfig> differentNames = List.of(
-                            player(name, first),
-                            player(otherName, second));
-
-                    assertThrows(IllegalArgumentException.class,
-                            () -> new GameSettings(
-                                    differentNames, Difficulty.EASY),
-                            context + ": different names");
-
+                            () -> new GameSettings(differentNames, Difficulty.EASY));
                 } else {
                     GameSettings settings = assertDoesNotThrow(
-                            () -> new GameSettings(
-                                    sameNames, Difficulty.EASY),
-                            context);
-
-                    assertDoesNotThrow(settings::validate, context);
-
-                    assertEquals(2,
-                            settings.getPlayers().size(), context);
-
-                    assertEquals(List.of(name, name),
-                            settings.getPlayers().stream()
-                                    .map(PlayerConfig::getName)
-                                    .toList(), context);
-
-                    assertEquals(List.of(first, second),
-                            settings.getPlayers().stream()
-                                    .map(PlayerConfig::getColor)
-                                    .toList(), context);
+                            () -> new GameSettings(differentNames, Difficulty.EASY));
+                    assertEquals(differentNames, settings.getPlayers());
                 }
             }
         }
