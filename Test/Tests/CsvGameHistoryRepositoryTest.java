@@ -124,7 +124,7 @@ class CsvGameHistoryRepositoryTest {
     @Test
     void appendKeepsPriorRowsAndRoundTripsTwoThreeAndFourPlayers() {
         List<GameResult> expected = List.of(
-                result(List.of("A", "B"), Duration.ZERO),
+                result(List.of("Dana", "Dana"), Duration.ZERO),
                 result(List.of("C", "D", "E"), Duration.ofHours(1)),
                 result(List.of("F", "G", "H", "I"), Duration.ofSeconds(2)));
         expected.forEach(repository::append);
