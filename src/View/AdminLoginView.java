@@ -172,8 +172,8 @@ public class AdminLoginView extends JPanel {
         passwordField.getAccessibleContext()
                 .setAccessibleName("Administrator password");
 
-        styleButton(loginButton, true);
-        styleButton(cancelButton, false);
+        styleLoginButton(loginButton);
+        NavigationButtonStyle.apply(cancelButton);
 
         loginButton.setMnemonic('L');
         cancelButton.setMnemonic('C');
@@ -226,44 +226,16 @@ public class AdminLoginView extends JPanel {
         return label;
     }
 
-    private static void styleButton(
-            JButton button, boolean primary) {
-
-        button.setFont(
-                new Font(Font.SANS_SERIF, Font.BOLD, 15));
-
-        button.setPreferredSize(
-                new Dimension(140, 44));
-
+    private static void styleLoginButton(JButton button) {
+        button.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 15));
+        button.setPreferredSize(new Dimension(140, 44));
         button.setOpaque(true);
         button.setFocusPainted(true);
-
-        if (primary) {
-
-            button.setBackground(GOLD);
-
-            button.setForeground(
-                    new Color(55, 32, 17));
-
-            button.setBorder(
-                    BorderFactory.createCompoundBorder(
-                            BorderFactory.createLineBorder(
-                                    new Color(255, 219, 153), 2),
-                            BorderFactory.createEmptyBorder(
-                                    8, 16, 8, 16)));
-
-        } else {
-
-            button.setBackground(CARD);
-            button.setForeground(MUTED);
-
-            button.setBorder(
-                    BorderFactory.createCompoundBorder(
-                            BorderFactory.createLineBorder(
-                                    new Color(91, 100, 120)),
-                            BorderFactory.createEmptyBorder(
-                                    8, 16, 8, 16)));
-        }
+        button.setBackground(GOLD);
+        button.setForeground(new Color(55, 32, 17));
+        button.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(new Color(255, 219, 153), 2),
+                BorderFactory.createEmptyBorder(8, 16, 8, 16)));
     }
 
     /**

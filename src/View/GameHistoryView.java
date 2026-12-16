@@ -101,7 +101,7 @@ public class GameHistoryView extends JPanel {
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         actions.setOpaque(false);
         styleAction(refreshButton, SURFACE, TEXT);
-        styleAction(backButton, GOLD, BACKGROUND);
+        NavigationButtonStyle.apply(backButton);
         actions.add(refreshButton);
         actions.add(backButton);
         statusLabel.setForeground(MUTED);
