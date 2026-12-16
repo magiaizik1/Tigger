@@ -98,6 +98,7 @@ public class GameView extends JPanel implements GameStateListener {
             actionInstruction = null;
         }
         observedGame = game;
+        if (displayedBoard != game.getBoard()) showRules(false);
         displayedBoard = game.getBoard();
         displayedPlayer = game.getCurrentPlayer();
         displayedPhase = phase;
@@ -156,12 +157,15 @@ public class GameView extends JPanel implements GameStateListener {
     private final JButton[] tokenButtons = new JButton[Player.TOKEN_COUNT];
     private IntConsumer tokenAction;
     private final GameGuidePanel guide = new GameGuidePanel();
+    private final JButton rulesButton = new JButton("Show rules");
     private final TurnBeacon turnBeacon = new TurnBeacon();
     private final Timer turnPulse = new Timer(95, e -> turnBeacon.advance());
 
     private final JPanel controls;
     private final JPanel playPanel;
     private final JScrollPane compactControls = new JScrollPane(
+            JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+    private final JScrollPane sidebar = new JScrollPane(
             JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
     private final JPanel eventHost;
     private boolean controlsOnSide;
@@ -217,13 +221,21 @@ public class GameView extends JPanel implements GameStateListener {
 
         messageArea = new JTextArea("Welcome to TIGGER.");
         messageArea.setEditable(false);
-        messageArea.setFocusable(false);
+        messageArea.setFocusable(true);
+        messageArea.setFocusTraversalKeysEnabled(true);
+        messageArea.getAccessibleContext().setAccessibleName("Game updates");
+        instructionLabel.getAccessibleContext().setAccessibleName("Next action");
+        instructionLabel.addPropertyChangeListener("text", event -> {
+            String text = instructionLabel.getText();
+            instructionLabel.setToolTipText(text);
+            instructionLabel.getAccessibleContext().setAccessibleDescription(text);
+        });
         messageArea.setLineWrap(true);
         messageArea.setWrapStyleWord(true);
         messageArea.setRows(2);
         messageArea.setFont(
                 new Font(Font.SANS_SERIF, Font.PLAIN, 13));
-        messageArea.setForeground(MUTED);
+        messageArea.setForeground(TEXT);
         messageArea.setBackground(CARD);
         messageArea.setBorder(
                 BorderFactory.createEmptyBorder(5, 0, 0, 0));
@@ -232,11 +244,14 @@ public class GameView extends JPanel implements GameStateListener {
         rollButton.setFont(
                 new Font(Font.SANS_SERIF, Font.BOLD, 16));
         rollButton.setOpaque(true);
-        rollButton.setFocusPainted(false);
-        rollButton.setPreferredSize(new Dimension(132, 42));
+        rollButton.setFocusPainted(true);
+        rollButton.setIcon(new DieIcon(5, 0, false, 30));
+        rollButton.setIconTextGap(5);
+        rollButton.setCursor(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR));
+        rollButton.setPreferredSize(new Dimension(158, 46));
         rollButton.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createLineBorder(BORDER),
-                BorderFactory.createEmptyBorder(10, 18, 10, 18)));
+                BorderFactory.createEmptyBorder(4, 6, 4, 6)));
         rollButton.setToolTipText(
                 "Roll when the current turn allows it.");
 
@@ -245,6 +260,14 @@ public class GameView extends JPanel implements GameStateListener {
 
         JPanel identity = transparentPanel(new BorderLayout(0, 2));
         playerCard.add(turnBeacon, BorderLayout.WEST);
+        javax.swing.JCheckBox motion = new javax.swing.JCheckBox("Reduce motion");
+        motion.setOpaque(false);
+        motion.setForeground(TEXT);
+        motion.setToolTipText("Keep the turn light steady and skip the dice animation.");
+        motion.addActionListener(e -> {
+            reducedMotion = motion.isSelected();
+            syncTurnPulse();
+        });
         identity.add(currentPlayerLabel, BorderLayout.NORTH);
         identity.add(playerColorLabel, BorderLayout.SOUTH);
 
@@ -255,7 +278,10 @@ public class GameView extends JPanel implements GameStateListener {
         metadata.add(difficultyLabel, BorderLayout.SOUTH);
 
         playerCard.add(identity, BorderLayout.CENTER);
-        playerCard.add(metadata, BorderLayout.EAST);
+        JPanel details = transparentPanel(new BorderLayout(8, 0));
+        details.add(motion, BorderLayout.WEST);
+        details.add(metadata, BorderLayout.EAST);
+        playerCard.add(details, BorderLayout.EAST);
 
         boardCard = createCard();
         boardCard.setLayout(new BorderLayout());
@@ -305,7 +331,7 @@ public class GameView extends JPanel implements GameStateListener {
         messages.setHorizontalScrollBarPolicy(
                 JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
         statusCard.add(messages, BorderLayout.CENTER);
-        statusCard.add(buttonPanel, BorderLayout.EAST);
+        statusCard.add(buttonPanel, BorderLayout.SOUTH);
 
         tokenBar.setVisible(false);
         for (int i = 0; i < tokenButtons.length; i++) {
@@ -337,7 +363,13 @@ public class GameView extends JPanel implements GameStateListener {
         playPanel.add(actions, BorderLayout.NORTH);
         playPanel.add(eventHost, BorderLayout.CENTER);
         controls.add(playPanel, BorderLayout.NORTH);
-        controls.add(guide, BorderLayout.CENTER);
+        JPanel help = transparentPanel(new BorderLayout(0, 4));
+        NavigationButtonStyle.apply(rulesButton);
+        rulesButton.addActionListener(e -> showRules(!guide.isVisible()));
+        help.add(rulesButton, BorderLayout.NORTH);
+        help.add(guide, BorderLayout.CENTER);
+        controls.add(help, BorderLayout.CENTER);
+        showRules(false);
         eventHost.setOpaque(false);
 
         add(playerCard, BorderLayout.NORTH);
@@ -346,6 +378,10 @@ public class GameView extends JPanel implements GameStateListener {
         compactControls.getViewport().setBackground(BACKGROUND);
         compactControls.getVerticalScrollBar().setUnitIncrement(18);
         compactControls.getAccessibleContext().setAccessibleName("Game controls and guide");
+        sidebar.setBorder(BorderFactory.createEmptyBorder());
+        sidebar.getViewport().setBackground(BACKGROUND);
+        sidebar.getVerticalScrollBar().setUnitIncrement(18);
+        sidebar.getAccessibleContext().setAccessibleName("Game sidebar");
         compactControls.setViewportView(controls);
         add(compactControls, BorderLayout.SOUTH);
         resultPanel.setBorder(BorderFactory.createEmptyBorder(24, 24, 24, 24));
@@ -398,9 +434,11 @@ public class GameView extends JPanel implements GameStateListener {
             if (useSidebar) {
                 remove(compactControls);
                 compactControls.setViewportView(null);
-                add(controls, BorderLayout.EAST);
+                sidebar.setViewportView(controls);
+                add(sidebar, BorderLayout.EAST);
             } else {
-                remove(controls);
+                remove(sidebar);
+                sidebar.setViewportView(null);
                 compactControls.setViewportView(controls);
                 add(compactControls, BorderLayout.SOUTH);
             }
@@ -414,13 +452,27 @@ public class GameView extends JPanel implements GameStateListener {
                     : Math.max(200, eventHost.getLayout().preferredLayoutSize(eventHost).height);
         }
         setPreferredSizeIfChanged(eventHost, new Dimension(width, eventHeight));
-        setPreferredSizeIfChanged(controls, new Dimension(width,
-                useSidebar ? 0 : playPanel.getPreferredSize().height + 150));
-        if (!useSidebar) {
+        // Reserve space for the legend even when an event fills the side column.
+        // Both layouts can scroll rather than clipping controls below the event.
+        int contentHeight = playPanel.getPreferredSize().height + rulesButton.getPreferredSize().height
+                + (guide.isVisible() ? 300 : 8);
+        setPreferredSizeIfChanged(controls, new Dimension(width, contentHeight));
+        if (useSidebar) {
+            setPreferredSizeIfChanged(sidebar, new Dimension(width, 0));
+        } else {
             int dockHeight = Math.min(getHeight() / 2, hasEvent ? 330 : 235);
             setPreferredSizeIfChanged(compactControls, new Dimension(width, dockHeight));
         }
         super.doLayout();
+    }
+
+    private void showRules(boolean visible) {
+        guide.setVisible(visible);
+        rulesButton.setText(visible ? "Hide rules" : "Show rules");
+        rulesButton.getAccessibleContext().setAccessibleDescription(
+                visible ? "Hide game rules and board legend" : "Show game rules and board legend");
+        revalidate();
+        repaint();
     }
 
     private static final class ControlsPanel extends JPanel implements Scrollable {
@@ -505,6 +557,7 @@ public class GameView extends JPanel implements GameStateListener {
             displayedPhase = null;
             displayedRoll = null;
             actionInstruction = null;
+            showRules(false);
             displayedBoard = board;
         }
         boardView.setBoard(board);
@@ -565,6 +618,8 @@ public class GameView extends JPanel implements GameStateListener {
                 ? "Waiting for players"
                 : player.getName() + "'s turn");
         currentPlayerLabel.setForeground(accent);
+        currentPlayerLabel.getAccessibleContext().setAccessibleName(player == null
+                ? "Waiting for players" : "Current turn: " + player.getName() + ", " + player.getColor());
         turnBeacon.setAccent(accent);
         syncTurnPulse();
         currentPlayerLabel.setToolTipText(
@@ -581,8 +636,10 @@ public class GameView extends JPanel implements GameStateListener {
 
     }
 
+    private boolean reducedMotion;
+
     private void syncTurnPulse() {
-        if (displayedPlayer != null && isShowing() && !resultDisplayed
+        if (!reducedMotion && displayedPlayer != null && isShowing() && !resultDisplayed
                 && displayedPhase != TurnPhase.GAME_FINISHED) {
             if (!turnPulse.isRunning()) turnPulse.start();
         } else {
@@ -853,16 +910,16 @@ public class GameView extends JPanel implements GameStateListener {
             instructionLabel.setText(actionInstruction);
         } else if (selectionAllowed) {
             instructionLabel.setText(
-                    "Next action: select one of your tokens.");
+                    "Choose one of your tokens to move.");
         } else if (canRoll) {
-            instructionLabel.setText("Next action: roll the dice.");
+            instructionLabel.setText("Roll the dice.");
         } else if (displayedPhase == TurnPhase.WAITING_FOR_EVENT) {
-            instructionLabel.setText("Waiting for a question or surprise action.");
+            instructionLabel.setText("Follow the question or surprise below.");
         } else if (displayedPhase == TurnPhase.RESOLVING) {
-            instructionLabel.setText("Resolving movement and landing effects...");
+            instructionLabel.setText("Moving your token. Please wait...");
         } else {
             instructionLabel.setText(
-                    "No player action is currently available.");
+                    "Please wait for the next action.");
         }
     }
 
@@ -877,6 +934,10 @@ private void animateDiceRoll() {
         return;
     }
 
+    if (reducedMotion) {
+        rollAction.run();
+        return;
+    }
     diceAnimating = true;
     applyControlAvailability();
 
@@ -1071,6 +1132,7 @@ private void animateDiceRoll() {
         playerCard.setVisible(false);
         controls.setVisible(false);
         compactControls.setVisible(false);
+        sidebar.setVisible(false);
         remove(boardCard);
         add(resultPanel, BorderLayout.CENTER);
         showSavePending();
@@ -1112,6 +1174,7 @@ private void animateDiceRoll() {
             playerCard.setVisible(true);
             controls.setVisible(true);
             compactControls.setVisible(true);
+            sidebar.setVisible(true);
         }
         resultDisplayed = false;
         displayedResult = null;
@@ -1145,7 +1208,14 @@ private void animateDiceRoll() {
 
         private final boolean multiplier;
 
+        private final int size;
+
         private DieIcon(int value, int offset, boolean multiplier) {
+            this(value, offset, multiplier, 44);
+        }
+
+        private DieIcon(int value, int offset, boolean multiplier, int size) {
+            this.size = size;
             this.multiplier = multiplier;
             if (value < 0 || value > 6) {
                 throw new IllegalArgumentException(
@@ -1158,12 +1228,12 @@ private void animateDiceRoll() {
 
         @Override
         public int getIconWidth() {
-            return 44;
+            return size;
         }
 
         @Override
         public int getIconHeight() {
-            return 44;
+            return size;
         }
 
         @Override
