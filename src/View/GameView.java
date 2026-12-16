@@ -217,13 +217,21 @@ public class GameView extends JPanel implements GameStateListener {
 
         messageArea = new JTextArea("Welcome to TIGGER.");
         messageArea.setEditable(false);
-        messageArea.setFocusable(false);
+        messageArea.setFocusable(true);
+        messageArea.setFocusTraversalKeysEnabled(true);
+        messageArea.getAccessibleContext().setAccessibleName("Game updates");
+        instructionLabel.getAccessibleContext().setAccessibleName("Next action");
+        instructionLabel.addPropertyChangeListener("text", event -> {
+            String text = instructionLabel.getText();
+            instructionLabel.setToolTipText(text);
+            instructionLabel.getAccessibleContext().setAccessibleDescription(text);
+        });
         messageArea.setLineWrap(true);
         messageArea.setWrapStyleWord(true);
         messageArea.setRows(2);
         messageArea.setFont(
                 new Font(Font.SANS_SERIF, Font.PLAIN, 13));
-        messageArea.setForeground(MUTED);
+        messageArea.setForeground(TEXT);
         messageArea.setBackground(CARD);
         messageArea.setBorder(
                 BorderFactory.createEmptyBorder(5, 0, 0, 0));
@@ -232,11 +240,14 @@ public class GameView extends JPanel implements GameStateListener {
         rollButton.setFont(
                 new Font(Font.SANS_SERIF, Font.BOLD, 16));
         rollButton.setOpaque(true);
-        rollButton.setFocusPainted(false);
-        rollButton.setPreferredSize(new Dimension(132, 42));
+        rollButton.setFocusPainted(true);
+        rollButton.setIcon(new DieIcon(5, 0, false, 30));
+        rollButton.setIconTextGap(5);
+        rollButton.setCursor(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR));
+        rollButton.setPreferredSize(new Dimension(158, 46));
         rollButton.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createLineBorder(BORDER),
-                BorderFactory.createEmptyBorder(10, 18, 10, 18)));
+                BorderFactory.createEmptyBorder(4, 6, 4, 6)));
         rollButton.setToolTipText(
                 "Roll when the current turn allows it.");
 
@@ -245,6 +256,14 @@ public class GameView extends JPanel implements GameStateListener {
 
         JPanel identity = transparentPanel(new BorderLayout(0, 2));
         playerCard.add(turnBeacon, BorderLayout.WEST);
+        javax.swing.JCheckBox motion = new javax.swing.JCheckBox("Reduce motion");
+        motion.setOpaque(false);
+        motion.setForeground(TEXT);
+        motion.setToolTipText("Keep the turn light steady and skip the dice animation.");
+        motion.addActionListener(e -> {
+            reducedMotion = motion.isSelected();
+            syncTurnPulse();
+        });
         identity.add(currentPlayerLabel, BorderLayout.NORTH);
         identity.add(playerColorLabel, BorderLayout.SOUTH);
 
@@ -255,7 +274,10 @@ public class GameView extends JPanel implements GameStateListener {
         metadata.add(difficultyLabel, BorderLayout.SOUTH);
 
         playerCard.add(identity, BorderLayout.CENTER);
-        playerCard.add(metadata, BorderLayout.EAST);
+        JPanel details = transparentPanel(new BorderLayout(8, 0));
+        details.add(motion, BorderLayout.WEST);
+        details.add(metadata, BorderLayout.EAST);
+        playerCard.add(details, BorderLayout.EAST);
 
         boardCard = createCard();
         boardCard.setLayout(new BorderLayout());
@@ -305,7 +327,7 @@ public class GameView extends JPanel implements GameStateListener {
         messages.setHorizontalScrollBarPolicy(
                 JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
         statusCard.add(messages, BorderLayout.CENTER);
-        statusCard.add(buttonPanel, BorderLayout.EAST);
+        statusCard.add(buttonPanel, BorderLayout.SOUTH);
 
         tokenBar.setVisible(false);
         for (int i = 0; i < tokenButtons.length; i++) {
@@ -565,6 +587,8 @@ public class GameView extends JPanel implements GameStateListener {
                 ? "Waiting for players"
                 : player.getName() + "'s turn");
         currentPlayerLabel.setForeground(accent);
+        currentPlayerLabel.getAccessibleContext().setAccessibleName(player == null
+                ? "Waiting for players" : "Current turn: " + player.getName() + ", " + player.getColor());
         turnBeacon.setAccent(accent);
         syncTurnPulse();
         currentPlayerLabel.setToolTipText(
@@ -581,8 +605,10 @@ public class GameView extends JPanel implements GameStateListener {
 
     }
 
+    private boolean reducedMotion;
+
     private void syncTurnPulse() {
-        if (displayedPlayer != null && isShowing() && !resultDisplayed
+        if (!reducedMotion && displayedPlayer != null && isShowing() && !resultDisplayed
                 && displayedPhase != TurnPhase.GAME_FINISHED) {
             if (!turnPulse.isRunning()) turnPulse.start();
         } else {
@@ -853,16 +879,16 @@ public class GameView extends JPanel implements GameStateListener {
             instructionLabel.setText(actionInstruction);
         } else if (selectionAllowed) {
             instructionLabel.setText(
-                    "Next action: select one of your tokens.");
+                    "Choose one of your tokens to move.");
         } else if (canRoll) {
-            instructionLabel.setText("Next action: roll the dice.");
+            instructionLabel.setText("Roll the dice.");
         } else if (displayedPhase == TurnPhase.WAITING_FOR_EVENT) {
-            instructionLabel.setText("Waiting for a question or surprise action.");
+            instructionLabel.setText("Follow the question or surprise below.");
         } else if (displayedPhase == TurnPhase.RESOLVING) {
-            instructionLabel.setText("Resolving movement and landing effects...");
+            instructionLabel.setText("Moving your token. Please wait...");
         } else {
             instructionLabel.setText(
-                    "No player action is currently available.");
+                    "Please wait for the next action.");
         }
     }
 
@@ -877,6 +903,10 @@ private void animateDiceRoll() {
         return;
     }
 
+    if (reducedMotion) {
+        rollAction.run();
+        return;
+    }
     diceAnimating = true;
     applyControlAvailability();
 
@@ -1145,7 +1175,14 @@ private void animateDiceRoll() {
 
         private final boolean multiplier;
 
+        private final int size;
+
         private DieIcon(int value, int offset, boolean multiplier) {
+            this(value, offset, multiplier, 44);
+        }
+
+        private DieIcon(int value, int offset, boolean multiplier, int size) {
+            this.size = size;
             this.multiplier = multiplier;
             if (value < 0 || value > 6) {
                 throw new IllegalArgumentException(
@@ -1158,12 +1195,12 @@ private void animateDiceRoll() {
 
         @Override
         public int getIconWidth() {
-            return 44;
+            return size;
         }
 
         @Override
         public int getIconHeight() {
-            return 44;
+            return size;
         }
 
         @Override
