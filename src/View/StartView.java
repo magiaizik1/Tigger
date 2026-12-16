@@ -7,7 +7,11 @@ import javax.swing.JButton;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 
-import java.awt.BorderLayout;
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.IOException;
+import java.io.InputStream;
+import java.awt.geom.RoundRectangle2D;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Dimension;
@@ -39,7 +43,7 @@ public class StartView extends JPanel {
         JPanel hero = new JPanel();
         hero.setOpaque(false);
         hero.setLayout(new BoxLayout(hero, BoxLayout.Y_AXIS));
-        addCentered(hero, new GameMark());
+        addCentered(hero, createArtwork());
         hero.add(Box.createVerticalStrut(8));
         addCentered(hero, label("TIGGER", 62, Font.BOLD, GOLD));
         addCentered(hero, label("Ludo Game", 22, Font.PLAIN, TEXT));
@@ -116,6 +120,58 @@ public class StartView extends JPanel {
             g.fillRect(0, 0, getWidth(), getHeight());
         } finally {
             g.dispose();
+        }
+    }
+
+    private static javax.swing.JComponent createArtwork() {
+        if (GameArtwork.IMAGE == null) {
+            return new GameMark(); // Keep the menu usable if the resource is unavailable.
+        }
+        return new GameArtwork();
+    }
+
+    /** Displays the chosen artwork without its unrelated title or loading bar. */
+    private static final class GameArtwork extends javax.swing.JComponent {
+        private static final BufferedImage IMAGE = loadArtwork();
+
+        GameArtwork() {
+            Dimension size = new Dimension(240, 240);
+            setPreferredSize(size);
+            setMaximumSize(size);
+            setMinimumSize(new Dimension(190, 190));
+        }
+
+        private static BufferedImage loadArtwork() {
+            try (InputStream input = StartView.class.getResourceAsStream("start-artwork.jpg")) {
+                return input == null ? null : ImageIO.read(input);
+            } catch (IOException exception) {
+                return null;
+            }
+        }
+
+        @Override
+        protected void paintComponent(Graphics graphics) {
+            super.paintComponent(graphics);
+            Graphics2D g = (Graphics2D) graphics.create();
+            try {
+                int sourceTop = IMAGE.getHeight() * 35 / 100;
+                int sourceBottom = IMAGE.getHeight() * 89 / 100;
+                int sourceHeight = sourceBottom - sourceTop;
+                double scale = Math.min((double) getWidth() / IMAGE.getWidth(),
+                        (double) getHeight() / sourceHeight);
+                int width = (int) Math.round(IMAGE.getWidth() * scale);
+                int height = (int) Math.round(sourceHeight * scale);
+                int x = (getWidth() - width) / 2;
+                int y = (getHeight() - height) / 2;
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                g.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
+                        RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+                g.clip(new RoundRectangle2D.Double(x, y, width, height, 20, 20));
+                g.drawImage(IMAGE, x, y, x + width, y + height,
+                        0, sourceTop, IMAGE.getWidth(), sourceBottom, null);
+            } finally {
+                g.dispose();
+            }
         }
     }
 

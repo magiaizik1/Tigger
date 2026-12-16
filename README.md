@@ -269,6 +269,7 @@ $sources = @(Get-ChildItem src -Recurse -Filter '*.java' -File |
 & javac --release 21 -encoding UTF-8 -cp "lib/*" -d $build $sources
 if ($LASTEXITCODE -ne 0) { throw "Compilation failed" }
 Copy-Item src/Model/questions.tsv (Join-Path $build 'Model/questions.tsv')
+Copy-Item src/View/start-artwork.jpg (Join-Path $build 'View/start-artwork.jpg')
 $manifest = Join-Path $build 'manifest.mf'
 @'
 Manifest-Version: 1.0
@@ -279,7 +280,7 @@ Class-Path: lib/sqlite-jdbc-3.46.1.0.jar lib/slf4j-api-1.7.36.jar
 '@ | Set-Content -Path $manifest -Encoding ascii
 & jar --create --file TIGGER.jar --manifest $manifest -C $build Model -C $build Controller -C $build View
 if ($LASTEXITCODE -ne 0) { throw "JAR creation failed" }
-& jar --list --file TIGGER.jar | Select-String '^Model/questions\.tsv$'
+& jar --list --file TIGGER.jar | Select-String '^(Model/questions\.tsv|View/start-artwork\.jpg)$'
 & java -jar TIGGER.jar
 ```
 
