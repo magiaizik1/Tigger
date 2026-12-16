@@ -75,6 +75,21 @@ public final class Main {
         return AdminAuthConfig.load().orElse(null);
     }
 
+    private static String adminSetupMessage() {
+        try {
+            Path path = AdminAuthConfig.getDefaultPath().toAbsolutePath();
+            if (java.nio.file.Files.notExists(path)) {
+                return "No administrator configuration was found at:\n" + path
+                        + "\nAn authorized administrator must run Controller.AdminSetupWindow"
+                        + "\nusing the same data directory, then restart TIGGER.";
+            }
+            return "Administrator access is unavailable. Restart TIGGER if setup just finished."
+                    + "\nOtherwise ask the administrator to check the file and permissions:\n" + path;
+        } catch (IllegalArgumentException | SecurityException ex) {
+            return "Check the tigger.dataDir setting and folder permissions, then restart TIGGER.";
+        }
+    }
+
     private static void createAndShowApplication() {
         openApplication(DefaultQuestionRepository.getInstance(),
                 new CsvGameHistoryRepository(Path.of("Game.csv"), ZoneOffset.UTC),
@@ -144,7 +159,7 @@ public final class Main {
         startView.setAdminAction(() -> {
             if (adminController == null) {
                 JOptionPane.showMessageDialog(screens,
-                        "Administrator access is not configured. See the README.",
+                        adminSetupMessage(),
                         "Question Management", JOptionPane.ERROR_MESSAGE);
                 return;
             }
