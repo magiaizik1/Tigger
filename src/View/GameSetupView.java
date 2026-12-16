@@ -179,8 +179,12 @@ public class GameSetupView extends JPanel {
         scrollPane.setPreferredSize(new Dimension(580, 330));
         scrollPane.setMinimumSize(new Dimension(360, 140));
 
+        errorLabel = createLabel(" ", 13, Font.PLAIN, ERROR);
+        errorLabel.setHorizontalAlignment(SwingConstants.CENTER);
+        errorLabel.getAccessibleContext().setAccessibleName("Game settings error");
         form.add(settingsCard, BorderLayout.NORTH);
         form.add(scrollPane, BorderLayout.CENTER);
+        form.add(errorLabel, BorderLayout.SOUTH);
 
         return form;
     }
@@ -188,9 +192,6 @@ public class GameSetupView extends JPanel {
     private JPanel createFooter() {
         JPanel footer = new JPanel(new BorderLayout(0, 10));
         footer.setOpaque(false);
-
-        errorLabel = createLabel(" ", 13, Font.PLAIN, ERROR);
-        errorLabel.setHorizontalAlignment(SwingConstants.CENTER);
 
         startButton = new JButton("START GAME");
         startButton.setFont(
@@ -209,11 +210,10 @@ public class GameSetupView extends JPanel {
         JPanel actionPanel = new JPanel(
                 new FlowLayout(FlowLayout.CENTER, 12, 0));
         actionPanel.setOpaque(false);
-        backButton = new JButton("BACK");
+        backButton = NavigationButton.create("BACK");
         actionPanel.add(backButton);
         actionPanel.add(startButton);
 
-        footer.add(errorLabel, BorderLayout.NORTH);
         footer.add(actionPanel, BorderLayout.CENTER);
 
         return footer;
