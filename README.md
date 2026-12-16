@@ -257,19 +257,25 @@ game completion and ranking, CSV persistence, navigation and save protection.
 
 ## 7. Build the runnable JAR
 
-From the project root, using JDK 21 on PATH, run the following in Windows PowerShell.
+From the project root, using JDK 21 on PATH, run the following as one script in Windows PowerShell.
 Only production sources are compiled into the JAR; the database driver remains
 in the accompanying `lib/` directory.
 
 ```powershell
 $build = Join-Path ([IO.Path]::GetTempPath()) ("tigger-" + [guid]::NewGuid())
-New-Item -ItemType Directory -Path $build | Out-Null
-$sources = @(Get-ChildItem src -Recurse -Filter '*.java' -File |
+New-Item -ItemType Directory -Path $build -ErrorAction Stop | Out-Null
+$sources = @(Get-ChildItem src -Recurse -Filter '*.java' -File -ErrorAction Stop |
     ForEach-Object { $_.FullName })
 & javac --release 21 -encoding UTF-8 -cp "lib/*" -d $build $sources
 if ($LASTEXITCODE -ne 0) { throw "Compilation failed" }
-Copy-Item src/Model/questions.tsv (Join-Path $build 'Model/questions.tsv')
-Copy-Item src/View/start-artwork.jpg (Join-Path $build 'View/start-artwork.jpg')
+$requiredResources = @('Model/questions.tsv', 'View/start-artwork.jpg')
+foreach ($resource in $requiredResources) {
+    $source = Join-Path 'src' $resource
+    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+        throw "Required resource not found: $source"
+    }
+    Copy-Item -LiteralPath $source -Destination (Join-Path $build $resource) -ErrorAction Stop
+}
 $manifest = Join-Path $build 'manifest.mf'
 @'
 Manifest-Version: 1.0
@@ -277,10 +283,16 @@ Main-Class: Controller.Main
 Class-Path: lib/sqlite-jdbc-3.46.1.0.jar lib/slf4j-api-1.7.36.jar
   lib/slf4j-nop-1.7.36.jar
 
-'@ | Set-Content -Path $manifest -Encoding ascii
+'@ | Set-Content -Path $manifest -Encoding ascii -ErrorAction Stop
 & jar --create --file TIGGER.jar --manifest $manifest -C $build Model -C $build Controller -C $build View
 if ($LASTEXITCODE -ne 0) { throw "JAR creation failed" }
-& jar --list --file TIGGER.jar | Select-String '^(Model/questions\.tsv|View/start-artwork\.jpg)$'
+$jarEntries = @(& jar --list --file TIGGER.jar)
+if ($LASTEXITCODE -ne 0) { throw "JAR listing failed" }
+foreach ($resource in $requiredResources) {
+    if ($jarEntries -cnotcontains $resource) {
+        throw "Required resource missing from TIGGER.jar: $resource"
+    }
+}
 & java -jar TIGGER.jar
 ```
 
@@ -290,7 +302,9 @@ layout used by the manifest. Do not distribute only the application JAR without
 its required libraries.
 
 Alternatively, Eclipse can export a runnable JAR using the launch configuration
-for `Controller.Main`. Verify that the packaged resource and JDBC dependencies
+for `Controller.Main`. The start-screen artwork is a JPEG file at
+`src/View/start-artwork.jpg` and must be packaged as `View/start-artwork.jpg`.
+Verify that both required resources listed above and the JDBC dependencies
 are available and that test classes are not included in the release.
 
 ## 8. Final delivery and team workflow
