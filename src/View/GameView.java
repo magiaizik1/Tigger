@@ -40,8 +40,11 @@ import java.awt.event.HierarchyEvent;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.function.IntConsumer;
 import java.util.function.LongSupplier;
+import java.util.stream.Collectors;
 
 /**
  * Responsibilities:
@@ -74,6 +77,8 @@ public class GameView extends JPanel implements GameStateListener {
     private LongSupplier timeSource;
     private long timeGeneration;
     private String actionInstruction;
+    private Set<Integer> eligibleTokenIds = Set.of();
+    private String tokenSelectionInstruction;
 
     /** Exposes the distinct board listener for registration by the composition root. */
     public BoardView getBoardView() {
@@ -94,8 +99,9 @@ public class GameView extends JPanel implements GameStateListener {
                 || displayedPlayer != game.getCurrentPlayer()
                 || observedRoll != game.getCurrentRoll()
                 || observedSpecialTurn != specialTurn) {
-            cancelDiceAnimation();
             actionInstruction = null;
+            clearTokenSelectionGuide();
+            cancelDiceAnimation();
         }
         observedGame = game;
         if (displayedBoard != game.getBoard()) showRules(false);
@@ -307,11 +313,7 @@ public class GameView extends JPanel implements GameStateListener {
         JPanel buttonPanel = transparentPanel(
                 new FlowLayout(FlowLayout.CENTER, 6, 4));
         buttonPanel.add(rollButton);
-        gameBack.setOpaque(true);
-        gameBack.setBackground(GameGuidePanel.SURFACE);
-        gameBack.setForeground(TEXT);
-        gameBack.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(BORDER), BorderFactory.createEmptyBorder(8, 10, 8, 10)));
+        NavigationButtonStyle.apply(gameBack);
         buttonPanel.add(gameBack);
         gameBack.addActionListener(e -> {
             if (returnToMenuAction != null) returnToMenuAction.run();
@@ -398,6 +400,7 @@ public class GameView extends JPanel implements GameStateListener {
         resultPanel.add(new JScrollPane(resultText), BorderLayout.CENTER);
         JPanel resultFooter = transparentPanel(new BorderLayout(8, 8));
         resultFooter.add(saveStatus, BorderLayout.CENTER);
+        NavigationButtonStyle.apply(resultBack);
         resultFooter.add(resultBack, BorderLayout.EAST);
         resultPanel.add(resultFooter, BorderLayout.SOUTH);
         resultBack.addActionListener(e -> {
@@ -550,6 +553,7 @@ public class GameView extends JPanel implements GameStateListener {
         }
 
         if (displayedBoard != board) {
+            clearTokenSelectionGuide();
             cancelDiceAnimation();
             stopDisplayTimer();
             observedGame = null;
@@ -601,8 +605,9 @@ public class GameView extends JPanel implements GameStateListener {
         }
 
         if (displayedPlayer != player) {
-            cancelDiceAnimation();
             actionInstruction = null;
+            clearTokenSelectionGuide();
+            cancelDiceAnimation();
         }
         displayedPlayer = player;
         updatePlayerLabels(player);
@@ -860,9 +865,41 @@ public class GameView extends JPanel implements GameStateListener {
 
         selectionAllowed = enabled;
         if (!enabled) {
+            clearTokenSelectionGuide();
             boardView.setSelectedToken(null);
         }
         applyControlAvailability();
+    }
+
+    /** Displays the choices supplied by the movement service for the settled roll. */
+    public void setEligibleTokens(List<Token> tokens) {
+        List<Token> choices = List.copyOf(tokens);
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> setEligibleTokens(choices));
+            return;
+        }
+        eligibleTokenIds = choices.stream().map(Token::getId).collect(Collectors.toUnmodifiableSet());
+        tokenSelectionInstruction = describeTokenChoices(choices);
+        applyControlAvailability();
+    }
+
+    private static String describeTokenChoices(List<Token> choices) {
+        if (choices.isEmpty()) {
+            return null;
+        }
+        if (choices.stream().allMatch(Token::isInCastle)) {
+            return "Choose a highlighted castle token to enter.";
+        }
+        if (choices.stream().anyMatch(Token::isInCastle)) {
+            return "Choose a highlighted castle or board token.";
+        }
+        String color = choices.getFirst().getOwner().getColor().name().toLowerCase(Locale.ROOT);
+        return "Choose a highlighted " + color + " board token.";
+    }
+
+    private void clearTokenSelectionGuide() {
+        eligibleTokenIds = Set.of();
+        tokenSelectionInstruction = null;
     }
 
     /** Controller-supplied text for questions, opponent choices or special rolls. */
@@ -882,7 +919,12 @@ public class GameView extends JPanel implements GameStateListener {
         boolean available = tokenBar.isVisible() && boardView.isEnabled() && selectionAllowed
                 && tokenAction != null && displayedPlayer != null;
         for (int i = 0; i < tokenButtons.length; i++) {
-            tokenButtons[i].setEnabled(available && !displayedPlayer.getTokens().get(i).isFinished());
+            Token token = available ? displayedPlayer.getTokens().get(i) : null;
+            JButton button = tokenButtons[i];
+            button.setEnabled(token != null && !token.isFinished());
+            boolean highlighted = token != null && eligibleTokenIds.contains(token.getId());
+            button.setBackground(highlighted ? GOLD : CARD);
+            button.setForeground(highlighted ? BACKGROUND : GOLD);
         }
     }
 
@@ -896,7 +938,9 @@ public class GameView extends JPanel implements GameStateListener {
                 && rollAction != null;
 
         rollButton.setEnabled(canRoll);
-        boardView.setEnabled(!finished && selectionAllowed && !diceAnimating);
+        boolean canSelect = !finished && selectionAllowed && !diceAnimating;
+        boardView.setEnabled(canSelect);
+        boardView.setHighlightedTokenIds(canSelect ? eligibleTokenIds : Set.of());
         updateTokenButtons();
 
         rollButton.setText(diceAnimating ? "ROLLING..." : "ROLL DICE");
@@ -908,11 +952,12 @@ public class GameView extends JPanel implements GameStateListener {
             instructionLabel.setText("Rolling the dice...");
         } else if (actionInstruction != null) {
             instructionLabel.setText(actionInstruction);
-        } else if (selectionAllowed) {
-            instructionLabel.setText(
-                    "Choose one of your tokens to move.");
+        } else if (canSelect) {
+            instructionLabel.setText(tokenSelectionInstruction == null
+                    ? "Choose one of your tokens." : tokenSelectionInstruction);
         } else if (canRoll) {
-            instructionLabel.setText("Roll the dice.");
+            instructionLabel.setText(observedSpecialTurn
+                    ? "Roll the dice for your UltraBoost turn." : "Roll the dice.");
         } else if (displayedPhase == TurnPhase.WAITING_FOR_EVENT) {
             instructionLabel.setText("Follow the question or surprise below.");
         } else if (displayedPhase == TurnPhase.RESOLVING) {
@@ -1295,4 +1340,3 @@ private void animateDiceRoll() {
         }
     }
 }
-

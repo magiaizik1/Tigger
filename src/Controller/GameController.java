@@ -955,11 +955,17 @@ public final class GameController {
         bindSelectionAction();
         // Apply the controller's additional UI gate after observer refresh.
         gameView.setRollEnabled(!eventChainActive && manager.canRoll());
-        gameView.setTokenSelectionEnabled(
+        boolean canSelect =
                 manager.getPhase() == TurnPhase.WAITING_FOR_SELECTION
                 && (!eventChainActive || (manager.isSpecialTurnActive()
                     && isCurrentEvent(activePendingEvent, PendingEventType.SPECIAL_TURN)
-                    && isPendingInputAcknowledged())));
+                    && isPendingInputAcknowledged()));
+        gameView.setTokenSelectionEnabled(canSelect);
+        if (canSelect && movementService != null) {
+            List<Token> eligibleTokens = movementService.getLegalMoves(game, game.getCurrentRoll())
+                    .stream().map(Move::getToken).toList();
+            gameView.setEligibleTokens(eligibleTokens);
+        }
     }
 
     private void publishStateChange() {

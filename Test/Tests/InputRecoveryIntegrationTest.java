@@ -73,8 +73,9 @@ class InputRecoveryIntegrationTest {
                 assertEquals("דנה", players.get(0).getName());
                 assertEquals("דנה", players.get(1).getName());
                 assertTrue(players.get(0).getColor() != players.get(1).getColor());
-                assertNull(find(form, JLabel.class,
-                        l -> "Player name cannot be empty.".equals(l.getText())));
+                JLabel setupFeedback = find(form, JLabel.class,
+                        l -> "Game settings error".equals(l.getAccessibleContext().getAccessibleName()));
+                assertTrue(setupFeedback.getText().isBlank());
             });
         } finally {
             edt(game::abandonGame);
