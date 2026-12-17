@@ -1,0 +1,7 @@
+gameID,difficulty,timestamp(DD/MM/YYYY; HH:MM:SS),1st_place_name,2nd_place_name,3rd_place_name,4rd_place_name,game_duration(HH:MM:SS)
+a857da98-a2b2-4852-8346-2f2fa22819d8,EASY,10/12/2026;12:32:15,Noa,Amit,N/A,N/A,00:07:05
+6335726f-f10f-43f0-af7c-9b8bc1b7b759,MEDIUM,11/12/2026;12:56:25,Maya,Lior,Dan,N/A,00:14:28
+835695c3-a437-4fe4-aa9a-9fbdafd0c7ca,HARD,12/12/2026;13:20:35,Dana,Omer,Tal,Roi,00:25:21
+7f1484ad-e552-4ddb-ac44-649b0072621a,EASY,13/12/2026;13:44:45,Shir,Yuval,Ido,N/A,00:10:53
+df41042e-1d5e-400b-b083-51826e68171d,HARD,14/12/2026;14:08:55,Alex,Eden,Noy,Gal,00:22:42
+12d60608-64b5-4fb7-9c0f-1fac731e522e,MEDIUM,15/12/2026;14:33:05,Yael,Ori,N/A,N/A,00:16:13

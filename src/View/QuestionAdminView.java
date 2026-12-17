@@ -4,6 +4,8 @@ import Model.Difficulty;
 import Model.Question;
 import javax.swing.*;
 import javax.swing.table.DefaultTableModel;
+import javax.swing.table.DefaultTableCellRenderer;
+import static View.GameGuidePanel.*;
 import java.awt.*;
 import java.util.List;
 import java.util.ArrayList;
@@ -41,50 +43,75 @@ public class QuestionAdminView extends JPanel {
 
     public QuestionAdminView() {
         super(new BorderLayout(10, 10));
-        setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
+        setBackground(BACKGROUND);
+        setBorder(BorderFactory.createEmptyBorder(14, 16, 12, 16));
+        JPanel header = panel(new BorderLayout(12, 0));
         JLabel title = new JLabel("Question Management");
-        title.setFont(title.getFont().deriveFont(Font.BOLD, 22f));
-        add(title, BorderLayout.NORTH);
+        title.setFont(title.getFont().deriveFont(Font.BOLD, 24f));
+        title.setForeground(GOLD);
+        header.add(title, BorderLayout.CENTER);
+        NavigationButtonStyle.apply(logoutButton);
+        header.add(logoutButton, BorderLayout.EAST);
+        add(header, BorderLayout.NORTH);
+
+        questionsTable.setRowHeight(34);
+        questionsTable.setShowGrid(false);
+        questionsTable.setIntercellSpacing(new Dimension(0, 1));
+        questionsTable.setBackground(CARD);
+        questionsTable.setForeground(TEXT);
+        questionsTable.setSelectionBackground(new Color(63, 91, 136));
+        questionsTable.setSelectionForeground(Color.WHITE);
+        questionsTable.getAccessibleContext().setAccessibleName("Question bank");
+        var tableHeader = questionsTable.getTableHeader();
+        tableHeader.setBackground(SURFACE);
+        tableHeader.setForeground(TEXT);
+        tableHeader.setFont(tableHeader.getFont().deriveFont(Font.BOLD));
+        tableHeader.setPreferredSize(new Dimension(0, 32));
         questionsTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         installLiteralCellRenderer();
         questionsTable.setAutoCreateRowSorter(true);
         questionsTable.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
-        int[] widths = {65, 280, 100, 170, 170, 170, 170, 170};
+        int[] widths = {58, 400, 120, 220, 220, 220, 220, 230};
         for (int i = 0; i < widths.length; i++)
             questionsTable.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
         questionsTable.getSelectionModel().addListSelectionListener(e -> {
             if (!e.getValueIsAdjusting()) loadSelection();
         });
 
-        JPanel form = new JPanel(new GridBagLayout());
-        GridBagConstraints c = new GridBagConstraints();
-        c.insets = new Insets(3, 5, 3, 5);
-        c.fill = GridBagConstraints.HORIZONTAL;
-        questionText.setLineWrap(true);
-        questionText.setWrapStyleWord(true);
-        addField(form, c, 0, "Question", new JScrollPane(questionText));
-        addField(form, c, 1, "Difficulty", difficultyBox);
-        for (int i = 0; i < 4; i++) {
-            answerFields[i] = new JTextField(25);
-            correctButtons[i] = new JRadioButton("Correct");
-            correctButtons[i].setActionCommand(Integer.toString(i));
-            correctAnswerGroup.add(correctButtons[i]);
-            JPanel answer = new JPanel(new BorderLayout(5, 0));
-            answer.add(answerFields[i], BorderLayout.CENTER);
-            answer.add(correctButtons[i], BorderLayout.EAST);
-            addField(form, c, i + 2, "Answer " + (i + 1), answer);
-        }
-
-        JPanel buttons = new JPanel(new FlowLayout(FlowLayout.LEFT));
-        for (JButton b : new JButton[]{clearButton, addButton, updateButton, deleteButton, logoutButton})
-            buttons.add(b);
-        JPanel footer = new JPanel(new BorderLayout());
-        footer.add(buttons, BorderLayout.NORTH);
-        footer.add(statusLabel, BorderLayout.SOUTH);
-        JSplitPane split = new JSplitPane(JSplitPane.VERTICAL_SPLIT,
-                new JScrollPane(questionsTable), new JScrollPane(form));
-        split.setResizeWeight(0.55);
+        JScrollPane bank = new JScrollPane(questionsTable);
+        bank.getViewport().setBackground(CARD);
+        bank.setBorder(BorderFactory.createLineBorder(BORDER));
+        bank.setMinimumSize(new Dimension(0, 105));
+        JScrollPane editor = new JScrollPane(createEditor());
+        editor.setBorder(BorderFactory.createLineBorder(BORDER));
+        editor.getViewport().setBackground(CARD);
+        editor.getVerticalScrollBar().setUnitIncrement(24);
+        editor.setMinimumSize(new Dimension(0, 170));
+        JSplitPane split = new JSplitPane(JSplitPane.VERTICAL_SPLIT, bank, editor);
+        split.setBorder(null);
+        split.setBackground(BACKGROUND);
+        split.setDividerSize(8);
+        split.setResizeWeight(0.45);
+        bank.setPreferredSize(new Dimension(560, 195));
+        editor.setPreferredSize(new Dimension(560, 330));
         add(split, BorderLayout.CENTER);
+
+        JPanel footer = panel(new BorderLayout(0, 7));
+        JPanel actions = panel(new GridLayout(1, 3, 8, 0));
+        styleButton(addButton, GOLD, BACKGROUND);
+        styleButton(updateButton, GOLD, BACKGROUND);
+        styleButton(deleteButton, new Color(109, 42, 57), Color.WHITE);
+        actions.add(addButton);
+        actions.add(updateButton);
+        actions.add(deleteButton);
+        styleButton(clearButton, SURFACE, TEXT);
+        JPanel commandRow = panel(new BorderLayout(20, 0));
+        commandRow.add(clearButton, BorderLayout.WEST);
+        commandRow.add(actions, BorderLayout.CENTER);
+        footer.add(commandRow, BorderLayout.NORTH);
+        statusLabel.setForeground(MUTED);
+        statusLabel.putClientProperty("html.disable", Boolean.TRUE);
+        footer.add(statusLabel, BorderLayout.SOUTH);
         add(footer, BorderLayout.SOUTH);
 
         clearButton.addActionListener(e -> clearForm());
@@ -98,19 +125,105 @@ public class QuestionAdminView extends JPanel {
         clearForm();
     }
 
+    private static JPanel panel(LayoutManager layout) {
+        JPanel panel = new JPanel(layout);
+        panel.setOpaque(false);
+        return panel;
+    }
+
+    private static void styleButton(JButton button, Color background, Color foreground) {
+        button.setOpaque(true);
+        button.setFocusPainted(true);
+        button.setBackground(background);
+        button.setForeground(foreground);
+        button.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(BORDER), BorderFactory.createEmptyBorder(9, 15, 9, 15)));
+    }
+
+    private JPanel createEditor() {
+        JPanel form = new JPanel(new GridBagLayout());
+        form.setBackground(CARD);
+        form.setBorder(BorderFactory.createEmptyBorder(6, 10, 6, 10));
+        questionText.setLineWrap(true);
+        questionText.setWrapStyleWord(true);
+        questionText.setMargin(new Insets(5, 7, 5, 7));
+        JScrollPane prompt = new JScrollPane(questionText);
+        prompt.setMinimumSize(new Dimension(120, 62));
+        addField(form, 0, "Question", prompt, questionText);
+        JPanel level = panel(new BorderLayout(12, 0));
+        level.add(difficultyBox, BorderLayout.WEST);
+        JLabel hint = new JLabel("Select one correct answer.");
+        hint.setForeground(MUTED);
+        level.add(hint, BorderLayout.CENTER);
+        addField(form, 1, "Difficulty", level, difficultyBox);
+        for (int i = 0; i < answerFields.length; i++) {
+            String name = "Answer " + (i + 1);
+            JTextField field = new JTextField(24);
+            answerFields[i] = field;
+            field.getAccessibleContext().setAccessibleName(name);
+            field.getAccessibleContext().setAccessibleDescription(
+                    "Enter the answer, then select Correct if this is the right option.");
+            field.setMargin(new Insets(5, 7, 5, 7));
+            JRadioButton choice = new JRadioButton("Correct");
+            correctButtons[i] = choice;
+            choice.setOpaque(false);
+            choice.setActionCommand(Integer.toString(i));
+            choice.getAccessibleContext().setAccessibleName("Mark " + name + " as correct");
+            correctAnswerGroup.add(choice);
+            JPanel row = new JPanel(new BorderLayout(8, 0));
+            row.add(field, BorderLayout.CENTER);
+            row.add(choice, BorderLayout.EAST);
+            choice.addItemListener(event -> styleAnswer(row, choice));
+            styleAnswer(row, choice);
+            addField(form, i + 2, name, row, field);
+        }
+        return form;
+    }
+
+    private static void styleAnswer(JPanel row, JRadioButton choice) {
+        boolean selected = choice.isSelected();
+        row.setBackground(selected ? new Color(26, 79, 66) : SURFACE);
+        row.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(selected ? new Color(108, 220, 176) : BORDER),
+                BorderFactory.createEmptyBorder(3, 4, 3, 4)));
+        choice.setForeground(selected ? Color.WHITE : MUTED);
+        choice.setFont(choice.getFont().deriveFont(selected ? Font.BOLD : Font.PLAIN));
+    }
+
     private void installLiteralCellRenderer() {
-        // Disable Swing HTML before the shared renderer receives any question text.
-        var renderer = new javax.swing.table.DefaultTableCellRenderer();
+        DefaultTableCellRenderer renderer = new DefaultTableCellRenderer() {
+            @Override public Component getTableCellRendererComponent(JTable table, Object value,
+                    boolean selected, boolean focused, int row, int column) {
+                super.getTableCellRendererComponent(table, value, selected, focused, row, column);
+                boolean correct = table.convertColumnIndexToModel(column) == 7;
+                if (!selected) {
+                    setBackground(row % 2 == 0 ? CARD : SURFACE);
+                    setForeground(correct ? GOLD : TEXT);
+                }
+                setFont(table.getFont().deriveFont(correct ? Font.BOLD : Font.PLAIN));
+                if (!focused) setBorder(BorderFactory.createEmptyBorder(0, 8, 0, 8));
+                return this;
+            }
+        };
         renderer.putClientProperty("html.disable", Boolean.TRUE);
         questionsTable.setDefaultRenderer(String.class, renderer);
     }
 
-    private static void addField(JPanel panel, GridBagConstraints c, int row,
-                                 String label, Component component) {
-        c.gridy = row; c.gridx = 0; c.weightx = 0;
-        panel.add(new JLabel(label), c);
-        c.gridx = 1; c.weightx = 1;
-        panel.add(component, c);
+    private static void addField(JPanel form, int row, String text, JComponent content,
+                                 JComponent input) {
+        GridBagConstraints c = new GridBagConstraints();
+        c.gridy = row;
+        c.insets = new Insets(3, 5, 3, 5);
+        c.anchor = GridBagConstraints.LINE_START;
+        JLabel label = new JLabel(text);
+        label.setForeground(TEXT);
+        label.setLabelFor(input);
+        form.add(label, c);
+        c.gridx = 1;
+        c.weightx = 1;
+        c.weighty = row == 0 ? 1 : 0;
+        c.fill = GridBagConstraints.BOTH;
+        form.add(content, c);
     }
 
     protected boolean confirmDeletion(int id) {
@@ -137,8 +250,12 @@ public class QuestionAdminView extends JPanel {
         Question q = questions.get(questionsTable.convertRowIndexToModel(row));
         selectedQuestionId = q.getId();
         questionText.setText(q.getText());
+        questionText.setCaretPosition(0);
         difficultyBox.setSelectedItem(q.getDifficulty());
-        for (int i = 0; i < 4; i++) answerFields[i].setText(q.getOptions().get(i));
+        for (int i = 0; i < answerFields.length; i++) {
+            answerFields[i].setText(q.getOptions().get(i));
+            answerFields[i].setCaretPosition(0);
+        }
         correctButtons[q.getCorrectOptionIndex()].setSelected(true);
         updateButtons();
     }
@@ -155,12 +272,13 @@ public class QuestionAdminView extends JPanel {
         questionBankAvailable = true;
         updateButtons();
         statusLabel.setToolTipText(null);
+        statusLabel.setForeground(MUTED);
         statusLabel.setText(this.questions.isEmpty() ? "No questions." : this.questions.size() + " questions.");
     }
 
-    public void showError(String message) { statusLabel.setText("Error: " + message); statusLabel.setToolTipText(message); }
-    public void showSuccess(String message) { statusLabel.setText(message); statusLabel.setToolTipText(message); }
-    public void showLoading() { statusLabel.setText("Loading questions..."); statusLabel.setToolTipText(null); }
+    public void showError(String message) { statusLabel.setForeground(new Color(255, 171, 177)); statusLabel.setText("Error: " + message); statusLabel.setToolTipText(message); }
+    public void showSuccess(String message) { statusLabel.setForeground(TEXT); statusLabel.setText(message); statusLabel.setToolTipText(message); }
+    public void showLoading() { statusLabel.setForeground(MUTED); statusLabel.setText("Loading questions..."); statusLabel.setToolTipText(null); }
     public void setBusy(boolean busy) {
         this.busy = busy;
         questionsTable.setEnabled(!busy);
