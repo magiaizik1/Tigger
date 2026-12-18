@@ -38,7 +38,6 @@ import java.awt.event.ActionListener;
 import java.awt.event.HierarchyEvent;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -1154,13 +1153,14 @@ private void animateDiceRoll() {
         List<String> labels = new ArrayList<>(names.size());
         for (int i = 0; i < names.size(); i++) {
             String name = names.get(i);
-            if (!colors.isEmpty() && Collections.frequency(names, name) > 1) {
+            if (!colors.isEmpty() && names.stream().map(Model.TextValidation::comparisonKey)
+                    .filter(Model.TextValidation.comparisonKey(name)::equals).count() > 1) {
                 name += " (" + colors.get(i).name() + ")";
             }
             labels.add(name);
         }
         // A literal name can match another player's name after adding the suffix.
-        if (!colors.isEmpty() && labels.stream().distinct().count() < labels.size()) {
+        if (!colors.isEmpty() && labels.stream().map(Model.TextValidation::comparisonKey).distinct().count() < labels.size()) {
             for (int i = 0; i < names.size(); i++) {
                 labels.set(i, colors.get(i).name() + ": " + names.get(i));
             }
