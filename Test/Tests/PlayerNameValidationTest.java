@@ -19,7 +19,8 @@ class PlayerNameValidationTest {
             " \u00A0\u2003 ",
             "\t \u00A0\u2003",
             "\u2003\t\u00A0 ",
-            " \t\u2003\u00A0\t "
+            " \t\u2003\u00A0\t ", "\u200B", "\u200E", "\uFEFF", "\uFE0F",
+            "\u034F", "\u2800", "\u200D\u200F", "\u0301", " \u200B\u00A0 "
     })
     void allEntryPointsRejectBlankNames(String blank) {
         assertThrows(IllegalArgumentException.class, () -> new PlayerConfig(blank, PlayerColor.RED));
@@ -33,7 +34,7 @@ class PlayerNameValidationTest {
 
     @Test
     void literalNamesAndIdenticalNamesInDifferentColorsRemainValid() {
-        for (String name : List.of("דנה", "<html>דנה", "שם עם רווח")) {
+        for (String name : List.of("דנה", "<html>דנה", "שם עם רווח", "\u200Eדנה", "דָנָה", "😀")) {
             PlayerConfig red = new PlayerConfig(name, PlayerColor.RED);
             PlayerConfig blue = new PlayerConfig(name, PlayerColor.BLUE);
             new GameSettings(List.of(red, blue), Difficulty.EASY).validate();
