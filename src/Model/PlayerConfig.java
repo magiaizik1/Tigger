@@ -25,8 +25,7 @@ public class PlayerConfig {
 
     // Shared by setup validation and the domain player constructor.
     static boolean hasVisibleName(String name) {
-        return name != null && name.trim().codePoints().anyMatch(
-                ch -> !Character.isWhitespace(ch) && !Character.isSpaceChar(ch));
+        return TextValidation.hasVisibleContent(name);
     }
 
     public String getName() {
@@ -37,3 +36,4 @@ public class PlayerConfig {
         return color;
     }
 }
+
