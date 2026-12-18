@@ -128,7 +128,7 @@ class LandingEventsAdditionalSystemTest {
             edt(() -> {
                 f.controller.startGame(new GameSettings(List.of(
                         new PlayerConfig("Dana", PlayerColor.RED),
-                        new PlayerConfig("Dana Levi", PlayerColor.BLUE)), level));
+                        new PlayerConfig("Dana", PlayerColor.BLUE)), level));
                 return null;
             });
             f.common(f.redToken(), 48);
@@ -138,11 +138,11 @@ class LandingEventsAdditionalSystemTest {
             f.roll(1, 2);
             f.select(f.redToken());
             f.acknowledge();
-            f.click("BLUE (Dana Levi)");
+            f.click("BLUE (Dana)");
             f.acknowledge();
             f.click("Roll");
             f.acknowledge();
-            f.click("Token 3 (Dana Levi)");
+            f.click("Token 3 (Dana)");
             f.acknowledge();
 
             assertTrue(f.hasQuestion());
@@ -153,7 +153,7 @@ class LandingEventsAdditionalSystemTest {
             assertSame(affected, question.getSourceToken());
             String context = f.eventText();
             assertTrue(context.contains("Dana (RED) answers"), context);
-            assertTrue(context.contains("effect applies to Dana Levi (BLUE), Token 3"), context);
+            assertTrue(context.contains("effect applies to Dana (BLUE), Token 3"), context);
 
             f.click("B");
             f.acknowledge();

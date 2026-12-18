@@ -16,11 +16,11 @@ import static org.junit.jupiter.api.Assertions.*;
 class LongOpponentNameSystemTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void fullNamesRemainReadableAndChoiceMovesOnlyTheSelectedOpponent(boolean sharedLongPrefix) {
+    void fullNamesRemainReadableAndChoiceMovesOnlyTheSelectedOpponent(boolean identical) {
         try (Fixture f = new Fixture(Difficulty.MEDIUM, eventBoard(Difficulty.MEDIUM, Difficulty.EASY))) {
             String prefix = "שם ארוך מאוד ".repeat(14) + "א".repeat(80) + " <html>&";
             String blueName = prefix + " א";
-            String greenName = sharedLongPrefix ? blueName + " ב" : prefix + " ב";
+            String greenName = identical ? blueName : prefix + " ב";
             edt(() -> {
                 f.controller.startGame(new GameSettings(List.of(
                         new PlayerConfig("Dana", PlayerColor.RED),
