@@ -97,4 +97,19 @@ class GameResultViewTest {
             assertFalse(view.isResultDisplayed());
         });
     }
+
+    @Test void visuallyEquivalentNamesUseRankedColorsWithoutChangingStoredNames() throws Exception {
+        edt(() -> {
+            GameView view = new GameView();
+            List<String> names = List.of("Dana", "Dana\u200B", "דנה");
+            GameResult result = new GameResult(UUID.randomUUID(), Difficulty.EASY, Instant.EPOCH,
+                    names, Duration.ZERO);
+            view.showGameResult(result, List.of(PlayerColor.BLUE, PlayerColor.RED, PlayerColor.GREEN));
+            String summary = find(view, JTextArea.class, a -> a.getText().startsWith("Winner:")).getText();
+            assertTrue(summary.contains("Winner: Dana (BLUE)"), summary);
+            assertTrue(summary.contains("2. Dana\u200B (RED)"), summary);
+            assertEquals(names, result.getRankedPlayerNames());
+        });
+    }
+
 }
