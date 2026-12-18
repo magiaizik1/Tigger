@@ -3,6 +3,10 @@ package Model;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.util.function.Supplier;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -25,6 +29,7 @@ public final class SqliteQuestionRepository
         implements QuestionRepository {
 
     private final Path databasePath;
+    private static final Object INITIALIZATION_MONITOR = new Object();
 
     private static final String CREATE_TABLE = """
             CREATE TABLE questions (
@@ -71,16 +76,37 @@ public final class SqliteQuestionRepository
      * Creates and populates the database on the first run.
      * An existing database is validated rather than overwritten.
      */
-    public synchronized void initializeIfFirstRun(
-            List<Question> seed) {
+    public void initializeIfFirstRun(List<Question> seed) {
+        initializeIfFirstRun(() -> seed);
+    }
 
+    /** Seed is read only after an exclusive initialization lock confirms it is needed. */
+    void initializeIfFirstRun(Supplier<List<Question>> seed) {
+        synchronized (INITIALIZATION_MONITOR) {
+            try {
+                Path directory = Files.createDirectories(databasePath.getParent());
+                Path lockFile = directory.resolve(databasePath.getFileName() + ".init.lock");
+                try (FileChannel channel = FileChannel.open(lockFile,
+                        StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                     FileLock lock = channel.lock()) {
+                    initializeLocked(seed);
+                }
+            } catch (IOException | SecurityException failure) {
+                throw new StorageException("Cannot initialize the question database.", failure);
+            }
+        }
+    }
+
+    // The lock also covers validation of a file reserved by another process.
+    private synchronized void initializeLocked(Supplier<List<Question>> seed) {
         if (Files.exists(databasePath)) {
             loadAll();
             return;
         }
 
-        validateQuestions(seed);
-        List<Question> snapshot = List.copyOf(seed);
+        List<Question> supplied = seed.get();
+        validateQuestions(supplied);
+        List<Question> snapshot = List.copyOf(supplied);
 
         boolean created = false;
 

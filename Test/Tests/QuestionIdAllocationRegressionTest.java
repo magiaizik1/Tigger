@@ -85,13 +85,20 @@ class QuestionIdAllocationRegressionTest {
     }
 
     @Test
-    void emptyRepositoryStartsAtOneAndInvalidDraftDoesNotConsumeId() {
+    void invalidDraftLeavesEmptyRepositoryAndValidDraftsReceiveUniquePositiveIds() {
         var repository = new SqliteQuestionRepository(directory.resolve("empty.db"));
         repository.initializeIfFirstRun(List.of());
         assertThrows(IllegalArgumentException.class,
                 () -> repository.insertDraft(" ", OPTIONS, 1, Difficulty.HARD));
+        assertTrue(repository.loadAll().isEmpty());
         repository.insertDraft("Valid", OPTIONS, 1, Difficulty.HARD);
-        assertEquals(1, repository.loadAll().get(0).getId());
+        repository.insertDraft("Another", OPTIONS, 2, Difficulty.MEDIUM);
+        var loaded = repository.loadAll();
+        assertEquals(2, loaded.size());
+        assertEquals(2, loaded.stream().map(Question::getId).distinct().count());
+        assertTrue(loaded.stream().allMatch(q -> q.getId() > 0));
+        assertEquals(java.util.Set.of("Valid", "Another"),
+                loaded.stream().map(Question::getText).collect(java.util.stream.Collectors.toSet()));
     }
     private static List<Object> fields(Question q) {
         return List.of(q.getId(), q.getText(), q.getDifficulty(), q.getOptions(), q.getCorrectOptionIndex());

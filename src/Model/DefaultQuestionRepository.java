@@ -2,6 +2,7 @@ package Model;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Path;
 import java.util.List;
 
@@ -63,23 +64,15 @@ public final class DefaultQuestionRepository
                         "The initialized question database is missing.");
             }
 
-            if (Files.exists(databasePath)) {
+            // The repository lock prevents reading a newly reserved, incomplete database.
+            repository.initializeIfFirstRun(() -> new FileQuestionRepository().loadAll());
 
-                // Validate the existing database without replacing it.
-                repository.loadAll();
-
-            } else {
-
-                // Read the packaged question bank only on the first run.
-                List<Question> seed =
-                        new FileQuestionRepository().loadAll();
-
-                repository.initializeIfFirstRun(seed);
-            }
-
-            if (!Files.exists(initializationMarker)) {
-
+            try {
                 Files.createFile(initializationMarker);
+            } catch (FileAlreadyExistsException alreadyInitialized) {
+                if (!Files.isRegularFile(initializationMarker)) {
+                    throw alreadyInitialized;
+                }
             }
 
             initialized = true;

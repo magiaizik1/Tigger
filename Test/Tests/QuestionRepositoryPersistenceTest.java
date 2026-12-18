@@ -388,4 +388,52 @@ class QuestionRepositoryPersistenceTest {
 
         assertQuestionsMatch(original, reopened.loadAll());
     }
+
+    @Test
+    void simultaneousFirstRunFromIndependentRepositoriesProducesOneCompleteBank() throws Exception {
+        Path database = java.nio.file.Files.createTempDirectory("tigger-question-init").resolve("questions.db");
+        try {
+            List<Question> first = List.of(new Question(1, "First bank", List.of("A", "B", "C", "D"), 0, Difficulty.EASY));
+            List<Question> second = List.of(new Question(2, "Second bank", List.of("A", "B", "C", "D"), 1, Difficulty.HARD));
+            var executor = java.util.concurrent.Executors.newFixedThreadPool(2);
+            var ready = new java.util.concurrent.CountDownLatch(2);
+            var start = new java.util.concurrent.CountDownLatch(1);
+            try {
+                var a = executor.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    new SqliteQuestionRepository(database).initializeIfFirstRun(first);
+                    return null;
+                });
+                var b = executor.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    new SqliteQuestionRepository(database).initializeIfFirstRun(second);
+                    return null;
+                });
+                assertTrue(ready.await(5, java.util.concurrent.TimeUnit.SECONDS));
+                start.countDown();
+                a.get(10, java.util.concurrent.TimeUnit.SECONDS);
+                b.get(10, java.util.concurrent.TimeUnit.SECONDS);
+                List<Question> loaded = new SqliteQuestionRepository(database).loadAll();
+                assertEquals(1, loaded.size());
+                Question preserved = loaded.getFirst();
+                Question expected = preserved.getId() == 1 ? first.getFirst() : second.getFirst();
+                assertEquals(expected.getId(), preserved.getId());
+                assertEquals(expected.getText(), preserved.getText());
+                assertEquals(expected.getOptions(), preserved.getOptions());
+                assertEquals(expected.getDifficulty(), preserved.getDifficulty());
+                assertEquals(expected.getCorrectOptionIndex(), preserved.getCorrectOptionIndex());
+            } finally {
+                executor.shutdownNow();
+            }
+        } finally {
+            try (var files = java.nio.file.Files.walk(database.getParent())) {
+                for (Path file : files.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                    java.nio.file.Files.deleteIfExists(file);
+                }
+            }
+        }
+    }
+
 }

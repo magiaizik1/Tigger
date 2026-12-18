@@ -56,7 +56,7 @@ class SurpriseServiceTest {
     }
 
     @Test
-    void drawsAllSixSurprisesWithExactlyTheSpecifiedPercentages() {
+    void drawsAllSixSurprisesWithinSpecifiedProbabilityTolerance() {
         SurpriseService service = new SurpriseService(new Random(20261119), movement());
         Map<SurpriseType, Integer> counts = new EnumMap<>(SurpriseType.class);
         int trials = 100_000;
