@@ -20,7 +20,8 @@ class QuestionWhitespaceRegressionTest {
 
     @Test
     void rejectsVisuallyBlankQuestionsAndOptions() {
-        for (String blank : List.of("", " ", "\u00A0", "\u2003", "\u202F", "\t\u00A0")) {
+        for (String blank : List.of("", " ", "\u00A0", "\u2003", "\u202F", "\t\u00A0",
+                "\u200B", "\u200E", "\uFEFF", "\u0007", "\uFE0F", "\u034F", "\u2800", "\u0301")) {
             assertThrows(IllegalArgumentException.class,
                     () -> new Question(1, blank, List.of("A", "B", "C", "D"), 0, Difficulty.HARD));
             assertThrows(IllegalArgumentException.class,
@@ -30,7 +31,8 @@ class QuestionWhitespaceRegressionTest {
 
     @Test
     void rejectsOptionsDifferingOnlyInOuterWhitespaceAndCase() {
-        for (String duplicate : List.of("First\u00A0", "\u2003First", "\u202FFIRST\u00A0")) {
+        for (String duplicate : List.of("First\u00A0", "\u2003First", "\u202FFIRST\u00A0",
+                "First\u200B", "\u200EFirst", "F\uFEFFirst", "First\uFE0F")) {
             assertThrows(IllegalArgumentException.class,
                     () -> new Question(1, "Valid?", List.of("First", duplicate, "C", "D"), 0, Difficulty.HARD));
         }
@@ -83,4 +85,45 @@ class QuestionWhitespaceRegressionTest {
         }
         return result;
     }
+
+    @Test
+    void canonicalEquivalentAndVisuallyIdenticalWhitespaceOptionsAreRejected() {
+        for (List<String> options : List.of(
+                List.of("é", "e\u0301", "C", "D"),
+                List.of("First answer", "First\u00A0  answer", "C", "D"))) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> new Question(1, "Valid?", options, 0, Difficulty.HARD));
+        }
+    }
+
+    @Test
+    void invalidDraftIsRejectedBeforeAnyDatabaseChange() {
+        Path database = directory.resolve("draft.db");
+        Question original = new Question(1, "שאלה", List.of("A", "B", "C", "D"), 1, Difficulty.HARD);
+        SqliteQuestionRepository repository = new SqliteQuestionRepository(database);
+        repository.initializeIfFirstRun(List.of(original));
+        assertThrows(IllegalArgumentException.class, () ->
+                repository.insertDraft("\u200B", List.of("A", "B", "C", "D"), 0, Difficulty.HARD));
+        assertThrows(IllegalArgumentException.class, () ->
+                repository.insertDraft("Valid?", List.of("A", "A\u200B", "C", "D"), 0, Difficulty.HARD));
+        List<Question> loaded = repository.loadAll();
+        assertEquals(1, loaded.size());
+        assertEquals(original.getText(), loaded.getFirst().getText());
+        assertEquals(original.getOptions(), loaded.getFirst().getOptions());
+        assertEquals(original.getCorrectOptionIndex(), loaded.getFirst().getCorrectOptionIndex());
+    }
+
+    @Test
+    void visibleHebrewTextWithDirectionMarkersIsStoredUnchanged() {
+        Path database = directory.resolve("hebrew.db");
+        Question original = new Question(1, "\u200Eמה התשובה?",
+                List.of("תשובה", "\u200Fכן", "לא", "אחר"), 1, Difficulty.HARD);
+        SqliteQuestionRepository repository = new SqliteQuestionRepository(database);
+        repository.initializeIfFirstRun(List.of(original));
+        Question loaded = repository.loadAll().getFirst();
+        assertEquals(original.getText(), loaded.getText());
+        assertEquals(original.getOptions(), loaded.getOptions());
+        assertEquals(1, loaded.getCorrectOptionIndex());
+    }
+
 }
