@@ -313,4 +313,17 @@ class GameResultTest {
 
      assertNotEquals(first, second);
  }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\u200B", "\u200E", "\uFEFF", "\uFE0F", "\u034F", "\u2800"})
+    void invisibleRankedNameCannotCreateResult(String name) {
+        assertThrows(IllegalArgumentException.class, () -> make(List.of("A", name), duration));
+    }
+
+    @Test
+    void validHebrewDirectionMarkersRemainLiteralInRanking() {
+        String name = "\u200Eדָנָה";
+        assertEquals(List.of(name, "A"), make(List.of(name, "A"), duration).getRankedPlayerNames());
+    }
+
 }
