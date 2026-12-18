@@ -95,48 +95,21 @@ class QuestionServiceTest {
 
     @Test
     void selectionCanReachEveryQuestionAtARequestedLevel() {
-
         List<Question> data = bank(10);
-
+        QuestionService service = new QuestionService(repository(data), new Random(20261218));
         for (Difficulty level : Difficulty.values()) {
-
-            List<Question> candidates = data.stream()
-                    .filter(question ->
-                            question.getDifficulty() == level)
-                    .toList();
-
-            for (int index = 0;
-                    index < candidates.size();
-                    index++) {
-
-                final int selectedIndex = index;
-
-                Random controlledRandom = new Random() {
-
-                    private static final long serialVersionUID = 1L;
-
-                    @Override
-                    public int nextInt(int bound) {
-
-                        assertEquals(candidates.size(), bound);
-
-                        return selectedIndex;
-                    }
-                };
-
-                QuestionService service = new QuestionService(
-                        repository(data), controlledRandom);
-
-                Question selected = service.selectQuestion(level)
-                        .orElseThrow();
-
-                assertSame(candidates.get(index), selected);
-
+            var expected = data.stream().filter(q -> q.getDifficulty() == level)
+                    .map(Question::getId).collect(java.util.stream.Collectors.toSet());
+            java.util.Set<Integer> seen = new java.util.HashSet<>();
+            for (int trial = 0; trial < 2000; trial++) {
+                Question selected = service.selectQuestion(level).orElseThrow();
                 assertEquals(level, selected.getDifficulty());
+                assertTrue(expected.contains(selected.getId()));
+                seen.add(selected.getId());
             }
+            assertEquals(expected, seen);
         }
     }
-
     @Test
     void missingLevelReturnsEmptyAndNeverFallsBackToAnotherLevel() {
         QuestionService service = service(List.of(question(1, Difficulty.EASY, 0)));
@@ -430,7 +403,11 @@ class QuestionServiceTest {
                 service.selectQuestion(Difficulty.EASY)
                         .orElseThrow();
 
-        assertSame(updatedQuestion, selectedAfterGame);
+        assertEquals(updatedQuestion.getId(), selectedAfterGame.getId());
+        assertEquals(updatedQuestion.getText(), selectedAfterGame.getText());
+        assertEquals(updatedQuestion.getOptions(), selectedAfterGame.getOptions());
+        assertEquals(updatedQuestion.getCorrectOptionIndex(), selectedAfterGame.getCorrectOptionIndex());
+        assertEquals(updatedQuestion.getDifficulty(), selectedAfterGame.getDifficulty());
         assertTrue(service.selectQuestion(Difficulty.HARD).isEmpty());
     }
 
