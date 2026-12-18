@@ -65,13 +65,15 @@ class FinalNavigationSystemTest {
             assertEquals(0, bank.writes);
         });
     }
-    @Test void finishShowsResultEvenWhenSaveFails() throws Exception {
+    @Test void resultViewDisplaysSaveErrorWithoutHidingRanking() throws Exception {
         edt(() -> {
             GameView view = new GameView();
             view.showGameResult(result());
             view.showSaveError("Test storage failure");
             assertTrue(view.isResultDisplayed());
             assertFalse(view.isSavePending());
+            assertNotNull(find(view, JLabel.class, l -> l.getText().contains("Test storage failure")));
+            assertNotNull(find(view, JTextArea.class, area -> area.getText().contains("Winner: Alice")));
         });
     }
     @Test void newGameClearsOldEventsAndTimers() throws Exception {
@@ -100,7 +102,7 @@ class FinalNavigationSystemTest {
             game.setGameView(null);
         });
     }
-    @Test void allScreensUsable() throws Exception {
+    @Test void allRequiredScreenComponentsExist() throws Exception {
         edt(() -> {
             assertNotNull(button(new StartView(), "New Game"));
             assertNotNull(button(new GameSetupView(), "START GAME"));
