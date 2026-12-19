@@ -167,6 +167,98 @@ class DiceLegalMovePerformanceTest {
         }
     }
 
+
+    @Test
+    void PR01_atLeast95Of100ConsecutiveRollsInOneRealGame() throws Exception {
+        assumeFalse(GraphicsEnvironment.isHeadless(), "Requires a visible desktop.");
+        Dice dice = new Dice(new Random(20261218));
+        RouteResolver routes = new RouteResolver();
+        BlockService blocks = new BlockService();
+        MovementService movement = new MovementService(routes, blocks, new CaptureService());
+        // EASY has no questions; production validation must not require a bank.
+        QuestionRepository repository = new QuestionRepository() {
+            public List<Question> loadAll() { return List.of(); }
+            public void saveAll(List<Question> data) { fail("Gameplay cannot write questions"); }
+        };
+        QuestionService questions = new QuestionService(repository, new Random(4));
+        LandingResolver landings = new LandingResolver(movement, questions,
+                new SurpriseService(new Random(5), movement), routes, blocks);
+        GameController controller = new GameController(dice, new BoardGenerator(new Random(9)), movement);
+        AtomicReference<DiceRollResult> displayed = new AtomicReference<>();
+        AtomicReference<RuntimeException> eventError = new AtomicReference<>();
+        JPanel host = edt(() -> { return new JPanel(); });
+        GameView view = edt(() -> new GameView(host) {
+            @Override public void showDiceResult(DiceRollResult result) {
+                super.showDiceResult(result);
+                if (result != null) displayed.set(result);
+            }
+        });
+        GameStatePublisher publisher = new GameStatePublisher();
+        JFrame frame = edt(() -> {
+            controller.configureIteration2(movement, landings, questions);
+            controller.setQuestionController(new QuestionController(landings, host, () -> 3,
+                    controller::handleResolutionProduced, controller::handleLandingResolution,
+                    controller::handleSpecialSelection, eventError::set, controller::abandonGame));
+            controller.setGameView(view);
+            publisher.addListener(view.getBoardView());
+            publisher.addListener(view);
+            controller.setStateChangedAction(() -> {
+                if (controller.getGame() != null) publisher.publish(controller.getGame());
+            });
+            JFrame f = new JFrame("PR-01 consecutive rolls");
+            f.setContentPane(view);
+            f.setSize(1000, 760);
+            f.setVisible(true);
+            controller.startGame(new GameSettings(List.of(
+                    new PlayerConfig("Alice", PlayerColor.RED),
+                    new PlayerConfig("Bob", PlayerColor.BLUE),
+                    new PlayerConfig("Carol", PlayerColor.GREEN),
+                    new PlayerConfig("Dana", PlayerColor.YELLOW)), Difficulty.EASY));
+            return f;
+        });
+        try {
+            Game original = edt(controller::getGame);
+            int passed = 0;
+            for (int i = 0; i < SAMPLE_COUNT; i++) {
+                displayed.set(null);
+                await(() -> controller.getGame() == original && original.getTurnManager().canRoll()
+                        && button(view, "ROLL DICE").isEnabled());
+                long requested = edt(() -> {
+                    long start = System.nanoTime();
+                    button(view, "ROLL DICE").doClick(0);
+                    return start;
+                });
+                AtomicLong painted = new AtomicLong();
+                await(() -> {
+                    DiceRollResult result = displayed.get();
+                    if (result == null || !visibleLabel(view, "Regular die: " + result.getRegularValue())
+                            || !visibleLabel(view, "Common: " + result.getRegularValue()
+                                    + "    Home: " + result.getRegularValue())) return false;
+                    view.paintImmediately(view.getVisibleRect());
+                    painted.set(System.nanoTime());
+                    return true;
+                });
+                if (painted.get() - requested <= LIMIT_NANOS) passed++;
+                edt(() -> {
+                    if (original.getTurnManager().getPhase() == TurnPhase.WAITING_FOR_SELECTION) {
+                        List<Move> legal = movement.getLegalMoves(original, original.getCurrentRoll());
+                        assertFalse(legal.isEmpty());
+                        controller.handleTokenSelection(legal.getFirst().getToken().getId());
+                    }
+                    assertNull(eventError.get());
+                    assertSame(original, controller.getGame());
+                });
+            }
+            assertTrue(passed >= 95, "Only " + passed + "/100 same-game rolls met PR-01");
+        } finally {
+            edt(() -> {
+                controller.abandonGame();
+                controller.setGameView(null);
+                frame.dispose();
+            });
+        }
+    }
+
     private static boolean visibleLabel(GameView view, String text) {
         return find(view, JLabel.class, label -> label.isShowing()
                 && text.equals(label.getText())) != null;
