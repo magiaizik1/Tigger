@@ -13,6 +13,10 @@ public final class AdminSetupWindow {
     private AdminSetupWindow() {}
 
     public static void main(String[] args) {
+        if (java.awt.GraphicsEnvironment.isHeadless()) {
+            System.err.println("Run Model.AdminPasswordSetup from a system terminal.");
+            return;
+        }
         SwingUtilities.invokeLater(AdminSetupWindow::prompt);
     }
 
