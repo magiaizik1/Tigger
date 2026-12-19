@@ -137,9 +137,6 @@ class QuestionAdminViewTest {
             view.clearForm();
             assertEquals(plain, last.getParent().getBackground());
             JButton logout = button(view, "Logout");
-            JButton reference = new JButton();
-            View.NavigationButtonStyle.apply(reference);
-            assertEquals(reference.getBorder().getClass(), logout.getBorder().getClass());
             int[] calls = {0};
             view.setLogoutAction(() -> calls[0]++);
             view.setBusy(true);

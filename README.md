@@ -136,8 +136,12 @@ java -cp "bin;lib/*" Model.AdminPasswordSetup
 Replace `bin` if the Eclipse Java Build Path uses a different output directory.
 On macOS/Linux use `"bin:lib/*"` as the classpath instead.
 
-Use a system terminal, not the Eclipse Run console, because the utility requires
-`System.console()`. Enter a non-empty password and confirm it when prompted.
+Use a system terminal, not the Eclipse Run console, because the terminal
+utility requires `System.console()`. If you prefer a desktop setup, run
+`java -cp TIGGER.jar Controller.AdminSetupWindow` from the extracted release
+or run `Controller.AdminSetupWindow` as a Java Application in Eclipse.
+The legacy `Controller.AdminSetupLauncher` delegates to the same window.
+Enter a non-empty password and confirm it when prompted.
 Password characters are not displayed while typing. On success the utility
 prints `Administrator configuration created successfully.`
 
@@ -165,12 +169,16 @@ The administrator and game share the same question repository. Changes are
 persisted to SQLite; each started game uses its own validated question snapshot.
 MEDIUM and HARD require at least 30 valid questions and every required difficulty level.
 EASY does not require the question bank. The runtime minimum is distinct from the
-submission requirement of at least 40 original questions.
+submission requirement of at least 40 original questions. The bundled release
+seed currently includes 42 questions. Existing installations keep their saved
+questions; evaluate the release seed using an isolated fresh user-home directory.
 The proposed administrator policy warns before a change introduces or worsens a
 readiness deficit and requires explicit confirmation. If bank readiness changes
 before a mutation commits, the mutation is rejected and must be reviewed again.
 Repair operations remain available. Team approval of the warning policy is pending.
-Simultaneous first-run initialization by separate application processes is not verified.
+SQLite initialization is serialized between repository instances and by a filesystem
+lock. Concurrent initialization within one JVM has automated regression coverage;
+separate application-process acceptance remains to be exercised.
 A missing or invalid question bank prevents starting a game that requires
 unavailable questions. Existing database contents are not overwritten by the
 bundled seed on subsequent launches.

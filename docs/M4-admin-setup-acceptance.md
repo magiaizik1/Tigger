@@ -31,10 +31,10 @@ For the packaged terminal setup, from a real system terminal:
 & java "-Duser.home=$homeDir" "-Dtigger.dataDir=$configDir" -cp $jar Model.AdminPasswordSetup
 ```
 
-For the desktop setup, when the integrated release includes Controller.AdminSetupLauncher:
+For the desktop setup, using the integrated release:
 
 ```powershell
-& java "-Duser.home=$homeDir" "-Dtigger.dataDir=$configDir" -cp $jar Controller.AdminSetupLauncher
+& java "-Duser.home=$homeDir" "-Dtigger.dataDir=$configDir" -cp $jar Controller.AdminSetupWindow
 ```
 
 In Eclipse the desktop launcher may also be run as a Java Application, using the
