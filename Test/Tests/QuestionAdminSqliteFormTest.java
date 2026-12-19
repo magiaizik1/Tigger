@@ -218,12 +218,15 @@ class QuestionAdminSqliteFormTest {
             List<List<String>> invalidAnswers = List.of(
                     List.of("A", "B", "C", "D"),
                     List.of("A", "\u00A0", "C", "D"),
-                    List.of("First", "\u202FFIRST\u00A0", "C", "D"));
+                    List.of("First", "\u202FFIRST\u00A0", "C", "D"),
+                    List.of("A", "\u200E", "C", "D"),
+                    List.of("A", "A\u200B", "C", "D"),
+                    List.of("A", "B", "C", "D"));
             for (int i = 0; i < invalidAnswers.size(); i++) {
                 int index = i;
                 edt(() -> {
                     view.status = "";
-                    fillDraft(view, index == 0 ? "\u2003\u00A0" : "Valid question?",
+                    fillDraft(view, index == 0 ? "\u2003\u00A0" : index == 5 ? "\u200B" : "Valid question?",
                             invalidAnswers.get(index), Difficulty.EASY);
                     button(view, "Add").doClick();
                 });
