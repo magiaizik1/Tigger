@@ -80,9 +80,9 @@ The start screen provides **New Game**, **Game History** and **Question Manageme
   apply forward and backward movement effects according to question difficulty
   (one, two or three steps), subject to the movement rules.
 
-The proposed HARD finish presentation uses four owner-colored triangles in a
+The HARD finish presentation uses four owner-colored triangles in a
 3×3 area. This is a visual change only: all six logical home positions and exact
-finish rules remain unchanged. Final team approval and graphical acceptance are pending.
+finish rules remain unchanged.
 
 ### Surprise events
 
@@ -178,13 +178,12 @@ EASY does not require the question bank. The runtime minimum is distinct from th
 submission requirement of at least 40 original questions. The bundled release
 seed currently includes 42 questions. Existing installations keep their saved
 questions; evaluate the release seed using an isolated fresh user-home directory.
-The proposed administrator policy warns before a change introduces or worsens a
+The administrator policy warns before a change introduces or worsens a
 readiness deficit and requires explicit confirmation. If bank readiness changes
 before a mutation commits, the mutation is rejected and must be reviewed again.
-Repair operations remain available. Team approval of the warning policy is pending.
+Repair operations remain available.
 SQLite initialization is serialized between repository instances and by a filesystem
-lock. Concurrent initialization within one JVM has automated regression coverage;
-separate application-process acceptance remains to be exercised.
+lock. Concurrent initialization within one JVM has automated regression coverage.
 A missing or invalid question bank prevents starting a game that requires
 unavailable questions. Existing database contents are not overwritten by the
 bundled seed on subsequent launches.
