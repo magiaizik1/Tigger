@@ -75,21 +75,6 @@ public final class Main {
         return AdminAuthConfig.load().orElse(null);
     }
 
-    private static String adminSetupMessage() {
-        try {
-            Path path = AdminAuthConfig.getDefaultPath().toAbsolutePath();
-            if (java.nio.file.Files.notExists(path)) {
-                return "No administrator configuration was found at:\n" + path
-                        + "\nAn authorized administrator must run Controller.AdminSetupWindow"
-                        + "\nusing the same data directory, then restart TIGGER.";
-            }
-            return "Administrator access is unavailable. Restart TIGGER if setup just finished."
-                    + "\nOtherwise ask the administrator to check the file and permissions:\n" + path;
-        } catch (IllegalArgumentException | SecurityException ex) {
-            return "Check the tigger.dataDir setting and folder permissions, then restart TIGGER.";
-        }
-    }
-
     private static void createAndShowApplication() {
         openApplication(DefaultQuestionRepository.getInstance(),
                 new CsvGameHistoryRepository(Path.of("Game.csv"), ZoneOffset.UTC),
@@ -141,13 +126,20 @@ public final class Main {
         screens.add(historyView, HISTORY);
 
         GameHistoryController historyController = new GameHistoryController(history, historyView);
-        QuestionAdminController adminController = auth == null ? null
-                : new QuestionAdminController(new QuestionAdminService(repository, auth),
-                    auth, loginView, adminView);
-        if (adminController != null) {
-            adminController.setNavigationActions(() -> cards.show(screens, ADMIN),
-                    () -> cards.show(screens, START));
+        // Keep one controller for this window; first-run setup can initialize it later.
+        class AdminAccess {
+            QuestionAdminController controller;
+
+            void configure(AdminAuthService configured) {
+                controller = new QuestionAdminController(
+                        new QuestionAdminService(repository, configured),
+                        configured, loginView, adminView);
+                controller.setNavigationActions(() -> cards.show(screens, ADMIN),
+                        () -> cards.show(screens, START));
+            }
         }
+        AdminAccess adminAccess = new AdminAccess();
+        if (auth != null) adminAccess.configure(auth);
         historyView.setBackAction(() -> {
             historyController.closeHistory();
             cards.show(screens, START);
@@ -157,11 +149,9 @@ public final class Main {
             historyController.showHistory();
         });
         startView.setAdminAction(() -> {
-            if (adminController == null) {
-                JOptionPane.showMessageDialog(screens,
-                        adminSetupMessage(),
-                        "Question Management", JOptionPane.ERROR_MESSAGE);
-                return;
+            if (adminAccess.controller == null) {
+                AdminSetupWindow.prompt(screens).ifPresent(adminAccess::configure);
+                if (adminAccess.controller == null) return;
             }
             loginView.clearPassword();
             cards.show(screens, ADMIN_LOGIN);
@@ -222,7 +212,7 @@ public final class Main {
         frame.addWindowListener(new WindowAdapter() {
             @Override
             public void windowClosing(WindowEvent event) {
-                if (adminController != null && adminController.isStorageBusy()) {
+                if (adminAccess.controller != null && adminAccess.controller.isStorageBusy()) {
                     JOptionPane.showMessageDialog(frame, "Please wait for the storage operation to finish.");
                     return;
                 }
@@ -233,7 +223,7 @@ public final class Main {
                             JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return;
 
                 // Recheck after modal confirmation; storage may have started.
-                if (adminController != null && adminController.isStorageBusy()) {
+                if (adminAccess.controller != null && adminAccess.controller.isStorageBusy()) {
                     JOptionPane.showMessageDialog(frame, "Please wait for the storage operation to finish.");
                     return;
                 }
@@ -241,7 +231,7 @@ public final class Main {
                 boolean left = tryLeaveGame(controller, () -> {
                     setupController.cancelPreparation();
                     historyController.closeHistory();
-                    if (adminController != null) adminController.handleLogout();
+                    if (adminAccess.controller != null) adminAccess.controller.handleLogout();
                     eventController.reset();
                     gameView.endGameDisplay();
                     publication.detach();

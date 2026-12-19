@@ -115,9 +115,15 @@ The administrator configuration is local to each installation:
   16-byte salt, a 256-bit hash and 600,000 iterations. No plaintext administrator
   password is embedded in the source code.
 
-Before using **Question Management** for the first time on a computer, create
-the local administrator configuration using the supplied Java setup utility.
-No Python installation is required.
+On a clean installation, open TIGGER and select **Question Management**.
+If the administrator configuration is missing, the application opens its setup
+dialog. The installation administrator enters and confirms a new password.
+After the configuration is saved, the normal login screen opens immediately.
+Canceling setup returns to the menu without granting access. Existing invalid
+or inaccessible configurations are not overwritten. No command-line setup,
+restart, or Python installation is required for the in-app flow.
+
+The following standalone setup utilities remain available if preferred.
 
 **From the packaged release:** open a system terminal in the directory containing
 `TIGGER.jar` (use the actual JAR filename if different), then run:
@@ -145,11 +151,11 @@ Enter a non-empty password and confirm it when prompted.
 Password characters are not displayed while typing. On success the utility
 prints `Administrator configuration created successfully.`
 
-The utility refuses to overwrite an existing configuration. Restart TIGGER,
+The standalone utility refuses to overwrite an existing configuration. Restart TIGGER,
 select **Question Management** and enter the password you chose. If you use the
 optional `tigger.dataDir` override, pass the same property to both the setup
-utility and the game. If the configuration is missing or invalid, administrator
-access remains disabled while ordinary games remain available.
+utility and the game. Administrator access requires successful login; an invalid configuration
+remains blocked while ordinary games remain available.
 
 Never commit administrator credentials or a personal `admin.properties` file.
 For assessment, arrange the administrator configuration and access instructions

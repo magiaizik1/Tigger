@@ -18,6 +18,7 @@ import Model.MockMoveAvailability;
 import Model.Player;
 import Model.PlayerColor;
 import Model.PlayerConfig;
+import Model.Question;
 import Model.StorageException;
 import Model.Token;
 import Model.TurnPhase;
@@ -25,8 +26,10 @@ import View.AdminLoginView;
 import View.GameHistoryView;
 import View.GameView;
 import View.GameSetupView;
+import View.QuestionAdminView;
 import View.StartView;
 import java.nio.file.Path;
+import java.nio.file.Files;
 import java.time.ZoneOffset;
 import java.awt.Component;
 import java.awt.Container;
@@ -39,6 +42,7 @@ import javax.swing.JButton;
 import javax.swing.JDialog;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
+import javax.swing.JOptionPane;
 import javax.swing.JPasswordField;
 import javax.swing.JTextField;
 import org.junit.jupiter.api.io.TempDir;
@@ -239,6 +243,157 @@ class MainExitGuardTest {
                 return null;
             });
         }
+    }
+
+    @Test
+    @Tag("desktop")
+    void firstRunCreatesConfigurationAndShowsLoginWithoutRestart(@TempDir Path temp) throws Exception {
+        assumeFalse(GraphicsEnvironment.isHeadless(), "Requires a graphical desktop.");
+        String previous = System.getProperty("tigger.dataDir");
+        System.setProperty("tigger.dataDir", temp.toString());
+        Path config = temp.resolve("admin.properties");
+        JFrame frame = null;
+        try {
+            var bank = new SqliteQuestionRepository(temp.resolve("bank.db"));
+            bank.initializeIfFirstRun(List.of(new Question(1, "Test question?",
+                    List.of("A", "B", "C", "D"), 0, Difficulty.EASY)));
+            var history = new CsvGameHistoryRepository(temp.resolve("games.csv"), ZoneOffset.UTC);
+            JFrame appFrame = edt(() -> Main.openApplication(bank, history, Main.loadAdminAuth(),
+                    new Dice()).frame());
+            frame = appFrame;
+            edt(() -> {
+                assertScreen(appFrame, StartView.class);
+                respondToSetup(appFrame, null);
+                assertScreen(appFrame, StartView.class);
+                assertFalse(Files.exists(config));
+
+                respondToSetup(appFrame, "test-only-password");
+                assertScreen(appFrame, AdminLoginView.class);
+                assertTrue(Files.isRegularFile(config));
+                assertFalse(Files.readString(config).contains("test-only-password"));
+                AdminLoginView login = component(appFrame, AdminLoginView.class);
+                component(login, JPasswordField.class).setText("wrong-password");
+                button(login, "LOGIN").doClick(0);
+                return null;
+            });
+            awaitEdt(() -> components(component(appFrame, AdminLoginView.class), JLabel.class)
+                    .stream().anyMatch(label -> label.getText() != null
+                            && label.getText().startsWith("Login failed")));
+            edt(() -> {
+                assertScreen(appFrame, AdminLoginView.class);
+                AdminLoginView login = component(appFrame, AdminLoginView.class);
+                component(login, JPasswordField.class).setText("test-only-password");
+                button(login, "LOGIN").doClick(0);
+                return null;
+            });
+            awaitEdt(() -> component(appFrame, QuestionAdminView.class).isShowing()
+                    && component(component(appFrame, QuestionAdminView.class),
+                            javax.swing.JTable.class).getRowCount() == 1);
+            edt(() -> {
+                button(component(appFrame, QuestionAdminView.class), "Logout").doClick(0);
+                assertScreen(appFrame, StartView.class);
+                Timer unexpected = new Timer(25, event -> {
+                    for (Window window : Window.getWindows()) {
+                        if (window instanceof JDialog dialog && dialog.getOwner() == appFrame
+                                && dialog.isShowing()) dialog.dispose();
+                    }
+                });
+                unexpected.start();
+                try {
+                    button(component(appFrame, StartView.class), "Question Management").doClick(0);
+                } finally {
+                    unexpected.stop();
+                }
+                assertScreen(appFrame, AdminLoginView.class);
+                return null;
+            });
+            assertTrue(AdminAuthConfig.load(config).isPresent());
+        } finally {
+            JFrame opened = frame;
+            if (opened != null) edt(() -> { opened.dispose(); return null; });
+            if (previous == null) System.clearProperty("tigger.dataDir");
+            else System.setProperty("tigger.dataDir", previous);
+        }
+    }
+
+    @Test
+    @Tag("desktop")
+    void invalidExistingAdminConfigurationCannotBeOverwritten(@TempDir Path temp) throws Exception {
+        assumeFalse(GraphicsEnvironment.isHeadless(), "Requires a graphical desktop.");
+        String previous = System.getProperty("tigger.dataDir");
+        System.setProperty("tigger.dataDir", temp.toString());
+        Path config = temp.resolve("admin.properties");
+        byte[] original = "invalid configuration".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        Files.write(config, original);
+        JFrame frame = null;
+        try {
+            var bank = new SqliteQuestionRepository(temp.resolve("bank.db"));
+            var history = new CsvGameHistoryRepository(temp.resolve("games.csv"), ZoneOffset.UTC);
+            JFrame appFrame = edt(() -> Main.openApplication(bank, history, Main.loadAdminAuth(),
+                    new Dice()).frame());
+            frame = appFrame;
+            edt(() -> {
+                AtomicBoolean errorSeen = new AtomicBoolean();
+                Timer dismiss = new Timer(25, event -> {
+                    for (Window window : Window.getWindows()) {
+                        if (window instanceof JDialog dialog && dialog.getOwner() == appFrame
+                                && dialog.isShowing()) {
+                            var fields = components(dialog, JPasswordField.class);
+                            if (fields.isEmpty()) errorSeen.set(true);
+                            dialog.dispose();
+                        }
+                    }
+                });
+                dismiss.start();
+                try {
+                    button(component(appFrame, StartView.class), "Question Management").doClick(0);
+                } finally {
+                    dismiss.stop();
+                }
+                assertTrue(errorSeen.get(), "An existing invalid configuration must show an error, not setup");
+                assertScreen(appFrame, StartView.class);
+                return null;
+            });
+            assertArrayEquals(original, Files.readAllBytes(config));
+        } finally {
+            JFrame opened = frame;
+            if (opened != null) edt(() -> { opened.dispose(); return null; });
+            if (previous == null) System.clearProperty("tigger.dataDir");
+            else System.setProperty("tigger.dataDir", previous);
+        }
+    }
+
+    /** Respond to the real modal setup form from the EDT's nested event loop. */
+    private static void respondToSetup(JFrame frame, String password) {
+        AtomicBoolean answered = new AtomicBoolean();
+        Timer responder = new Timer(25, event -> {
+            for (Window window : Window.getWindows()) {
+                if (!(window instanceof JDialog dialog) || dialog.getOwner() != frame
+                        || !dialog.isShowing()) continue;
+                var fields = components(dialog, JPasswordField.class);
+                if (fields.size() == 2 && answered.compareAndSet(false, true)) {
+                    if (password != null) fields.forEach(field -> field.setText(password));
+                    component(dialog, JOptionPane.class).setValue(password == null
+                            ? JOptionPane.CANCEL_OPTION : JOptionPane.OK_OPTION);
+                }
+            }
+        });
+        Timer timeout = new Timer(10_000, event -> {
+            for (Window window : Window.getWindows()) {
+                if (window instanceof JDialog dialog && dialog.getOwner() == frame
+                        && dialog.isShowing()) dialog.dispose();
+            }
+        });
+        timeout.setRepeats(false);
+        responder.start();
+        timeout.start();
+        try {
+            button(component(frame, StartView.class), "Question Management").doClick(0);
+        } finally {
+            responder.stop();
+            timeout.stop();
+        }
+        assertTrue(answered.get(), "The real two-field setup dialog must be displayed");
     }
 
     private static void assertScreen(JFrame frame, Class<?> expected) {
