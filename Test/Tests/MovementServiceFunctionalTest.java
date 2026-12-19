@@ -2217,4 +2217,79 @@ class MovementServiceFunctionalTest {
                         new BlockService(),
                         null));
     }
+
+    @Test
+    void mixedCastleCommonHomeFinishedChoicesMatchIndependentRuleTableAcrossModes() {
+        for (Difficulty level : Difficulty.values()) {
+            for (int regular : new int[] {1, 6}) {
+                Integer[] multipliers = switch (level) {
+                    case EASY -> new Integer[] {null};
+                    case MEDIUM -> new Integer[] {1, 3};
+                    case HARD -> new Integer[] {1, 6};
+                };
+                for (Integer multiplier : multipliers) {
+                    Fixture f = new Fixture(level);
+                    Token castle = f.red.getTokens().get(0);
+                    Token common = f.red.getTokens().get(1);
+                    Token home = f.red.getTokens().get(2);
+                    Token finished = f.red.getTokens().get(3);
+                    int origin = level == Difficulty.EASY ? 41 : 1;
+                    common.enterCommonPath(f.position(origin));
+                    home.enterHomePath(f.home(3));
+                    finished.finish();
+                    f.opponent.enterCommonPath(f.position(35));
+                    DiceRollResult roll = new DiceRollResult(level, regular, multiplier);
+
+                    java.util.Map<Integer, BoardPosition> expected = new java.util.HashMap<>();
+                    if (regular == 6) {
+                        // Start positions fixed by the layout specification, not route calculation.
+                        expected.put(castle.getId(), f.position(level == Difficulty.EASY ? 40 : 0));
+                    }
+                    int commonSteps = multiplier == null ? regular : regular * (multiplier - 1);
+                    if (commonSteps > 0) expected.put(common.getId(), f.position(origin + commonSteps));
+                    if (regular == 1) expected.put(home.getId(), f.home(4));
+
+                    java.util.Map<Integer, BoardPosition> actual = new java.util.HashMap<>();
+                    for (Move move : f.service.getLegalMoves(f.game, roll)) {
+                        assertFalse(actual.containsKey(move.getToken().getId()), "Duplicate choice");
+                        actual.put(move.getToken().getId(), move.getPath().getDestinationPosition());
+                    }
+                    assertEquals(expected, actual, level + " / " + regular + " / " + multiplier);
+                    assertEquals(!expected.isEmpty(), f.service.hasLegalMove(f.game, roll));
+                    assertEquals(f.position(origin), common.getPosition());
+                    assertEquals(f.home(3), home.getPosition());
+                    assertTrue(castle.isInCastle());
+                    assertTrue(finished.isFinished());
+                }
+            }
+        }
+    }
+
+    @Test
+    void opponentBlockAllowsPartialOnlyWhenNoOtherFullChoiceAcrossModes() {
+        for (Difficulty level : Difficulty.values()) {
+            for (boolean hasFullAlternative : new boolean[] {false, true}) {
+                Fixture f = new Fixture(level);
+                int origin = level == Difficulty.EASY ? 41 : 1;
+                f.token.enterCommonPath(f.position(origin));
+                Token home = f.red.getTokens().get(1);
+                home.enterHomePath(f.home(hasFullAlternative ? 0 : 4));
+                f.opponent.enterCommonPath(f.position(origin + 2));
+                f.blue.getTokens().get(1).enterCommonPath(f.position(origin + 2));
+                f.register(f.roll(3));
+
+                Token expected = hasFullAlternative ? home : f.token;
+                BoardPosition target = hasFullAlternative ? f.home(3) : f.position(origin + 1);
+                List<Move> choices = f.service.getLegalMoves(f.game, f.game.getCurrentRoll());
+                assertEquals(1, choices.size());
+                assertEquals(expected.getId(), choices.getFirst().getToken().getId());
+                assertEquals(target, choices.getFirst().getPath().getDestinationPosition());
+                MoveResult result = f.service.executeMove(f.game, choices.getFirst());
+                assertEquals(target, expected.getPosition());
+                assertTrue(result.getCapturedTokens().isEmpty());
+                assertEquals(f.position(origin + 2), f.opponent.getPosition());
+                assertEquals(f.position(origin + 2), f.blue.getTokens().get(1).getPosition());
+            }
+        }
+    }
 }
