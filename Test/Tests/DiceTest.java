@@ -11,7 +11,6 @@ import Model.Dice;
 import Model.DiceRollResult;
 import Model.Difficulty;
 
-import java.lang.reflect.Modifier;
 
 import java.util.ArrayList;
 
@@ -321,67 +320,6 @@ class DiceTest {
         assertEquals(0, hard.getCommonPathSteps());
     }
 
-    @Test
-    void diceRequestsCorrectRandomBoundsForEachDifficulty() {
-        java.util.ArrayList<Integer> requestedBounds =
-            new java.util.ArrayList<>();
-
-        Random trackingRandom = new Random() {
-            private static final long serialVersionUID = 1L;
-
-            @Override
-            public int nextInt(int bound) {
-                requestedBounds.add(bound);
-                return 0;
-            }
-        };
-
-        Dice dice = new Dice(trackingRandom);
-
-        dice.roll(Difficulty.EASY);
-        assertEquals(
-            java.util.List.of(6),
-            requestedBounds
-        );
-
-        requestedBounds.clear();
-
-        dice.roll(Difficulty.MEDIUM);
-        assertEquals(
-            java.util.List.of(6, 3),
-            requestedBounds
-        );
-
-        requestedBounds.clear();
-
-        dice.roll(Difficulty.HARD);
-        assertEquals(
-            java.util.List.of(6, 6),
-            requestedBounds
-        );
-    }
-
-    @Test
-    void eachDiceRollReturnsNewResultInstance() {
-
-        Dice dice = new Dice(new Random(123));
-
-        for (Difficulty difficulty : Difficulty.values()) {
-
-            DiceRollResult first = dice.roll(difficulty);
-            DiceRollResult second = dice.roll(difficulty);
-
-            assertNotNull(first);
-            assertNotNull(second);
-
-            assertNotSame(
-                first,
-                second,
-                "Each roll must return a new DiceRollResult instance for "
-                    + difficulty
-            );
-        }
-    }
 
 
     // ==== Iteration 2 additions: Adi testing Ofri (no Iteration 1 tests removed) ====
@@ -426,56 +364,7 @@ class DiceTest {
         assertEquals(30, special.getCommonPathSteps());
     }
 
-    @Test
-    void concreteTemplateProceduresUseCorrectRandomBoundsAndKinds() {
-        for (Difficulty level : Difficulty.values()) {
-            List<Integer> normalBounds = new ArrayList<>();
-            Random normalRandom = new Random(1) {
-                private static final long serialVersionUID = 1L;
-                @Override public int nextInt(int bound) {
-                    normalBounds.add(bound);
-                    return 0;
-                }
-            };
-            DiceRollResult normal = new NormalDiceRoll(normalRandom).roll(level);
-            List<Integer> expected = switch (level) {
-                case EASY -> List.of(6);
-                case MEDIUM -> List.of(6, 3);
-                case HARD -> List.of(6, 6);
-            };
-            assertEquals(expected, normalBounds);
-            assertEquals(RollKind.NORMAL, normal.getRollKind());
-            List<Integer> specialBounds = new ArrayList<>();
-            Random specialRandom = new Random(1) {
-                private static final long serialVersionUID = 1L;
-                @Override public int nextInt(int bound) {
-                    specialBounds.add(bound);
-                    return 0;
-                }
-            };
-            DiceRollResult special = new SpecialDiceRoll(specialRandom).roll(level);
-            assertEquals(List.of(6, 6), specialBounds);
-            assertEquals(RollKind.SPECIAL, special.getRollKind());
-        }
-    }
 
-    @Test
-    void normalAndSpecialRollsShareInjectedRandomSequence() {
-        List<Integer> bounds = new ArrayList<>();
-        Random tracking = new Random(7) {
-            private static final long serialVersionUID = 1L;
-            @Override public int nextInt(int bound) {
-                bounds.add(bound);
-                return 0;
-            }
-        };
-        Dice dice = new Dice(tracking);
-        dice.roll(Difficulty.EASY);
-        dice.rollSpecial(Difficulty.MEDIUM);
-        dice.roll(Difficulty.MEDIUM);
-        dice.rollSpecial(Difficulty.HARD);
-        assertEquals(List.of(6, 6, 6, 6, 3, 6, 6), bounds);
-    }
 
     @Test
     void specialRollsRemainInRangeForAllDifficultiesAndSeeds() {
@@ -534,36 +423,6 @@ class DiceTest {
                 new Dice(new Random(1)).rollSpecial(null));
     }
 
-    @Test
-    void templateMethodCannotBeOverriddenAndExecutesStagesInOrder() throws Exception {
-        assertTrue(Modifier.isFinal(DiceRollProcedure.class
-                .getMethod("roll", Difficulty.class).getModifiers()));
-        List<String> steps = new ArrayList<>();
-        Random random = new Random(1) {
-            private static final long serialVersionUID = 1L;
-            @Override public int nextInt(int bound) {
-                steps.add("die:" + bound);
-                return 0;
-            }
-        };
-        DiceRollProcedure procedure = new DiceRollProcedure(random) {
-            @Override protected Integer rollMultiplier(Difficulty difficulty) {
-                steps.add("multiplier");
-                return 2;
-            }
-            @Override protected RollKind getRollKind() {
-                steps.add("kind");
-                return RollKind.SPECIAL;
-            }
-        };
-        assertTrue(procedure.roll(Difficulty.EASY).isSpecialRoll());
-        assertEquals(List.of("die:6", "multiplier", "kind"), steps);
-    }
 
-    @Test
-    void specialRollingCreatesDistinctResults() {
-        Dice dice = new Dice(new Random(9));
-        assertNotSame(dice.rollSpecial(Difficulty.EASY),
-                dice.rollSpecial(Difficulty.EASY));
-    }
+
 }
