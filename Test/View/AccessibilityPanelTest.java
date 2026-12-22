@@ -1,0 +1,234 @@
+package View;
+
+import Model.Bonus.AccessProfile;
+import Model.Bonus.AccessProfile.ColorMode;
+import Model.Bonus.AccessProfile.TimingMode;
+import View.Bonus.AccessibilityPanel;
+import org.junit.jupiter.api.Test;
+
+import javax.swing.*;
+import java.awt.*;
+import java.awt.event.ActionEvent;
+import java.awt.event.KeyEvent;
+import java.awt.image.BufferedImage;
+import java.util.List;
+import java.util.ArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class AccessibilityPanelTest {
+    private static final AccessProfile CUSTOM = new AccessProfile(175, 200,
+            ColorMode.DEUTAN, true, true, true, true, true, TimingMode.FLEXIBLE);
+
+    @Test
+    void allSupportedSelectionsAndFlagsRoundTrip() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            AccessibilityPanel panel = new AccessibilityPanel(AccessProfile.defaults());
+            for (int text : new int[]{100, 125, 150, 175, 200}) {
+                for (int board : new int[]{100, 125, 150, 200}) {
+                    for (ColorMode mode : ColorMode.values()) {
+                        AccessProfile expected = new AccessProfile(text, board, mode,
+                                true, false, true, false, true, TimingMode.FLEXIBLE);
+                        panel.setProfile(expected);
+                        assertEquals(expected, panel.getProfile());
+                    }
+                }
+            }
+            assertEquals(5, find(panel, "textPercent", JComboBox.class).getItemCount());
+            assertEquals(4, find(panel, "boardPercent", JComboBox.class).getItemCount());
+            assertEquals(5, find(panel, "colorMode", JComboBox.class).getItemCount());
+        });
+    }
+
+    @Test
+    void editsStayInDraftUntilApplyAndCancelRestoresLastAppliedValues() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            AccessibilityPanel panel = new AccessibilityPanel(AccessProfile.defaults());
+            List<AccessProfile> applied = new ArrayList<>();
+            AtomicInteger cancelled = new AtomicInteger();
+            panel.setApplyAction(applied::add);
+            panel.setCancelAction(cancelled::incrementAndGet);
+
+            chooseCustom(panel);
+            assertEquals(CUSTOM, panel.getProfile());
+            assertTrue(applied.isEmpty());
+            find(panel, "cancel", JButton.class).doClick(0);
+            assertEquals(AccessProfile.defaults(), panel.getProfile());
+            assertEquals(1, cancelled.get());
+            assertTrue(applied.isEmpty());
+
+            chooseCustom(panel);
+            find(panel, "apply", JButton.class).doClick(0);
+            assertEquals(List.of(CUSTOM), applied);
+            find(panel, "narration", JCheckBox.class).doClick(0);
+            find(panel, "textPercent", JComboBox.class).setSelectedItem(100);
+            assertNotEquals(CUSTOM, panel.getProfile());
+            find(panel, "cancel", JButton.class).doClick(0);
+            assertEquals(CUSTOM, panel.getProfile());
+            assertEquals(2, cancelled.get());
+            assertEquals(List.of(CUSTOM), applied);
+        });
+    }
+
+    @Test
+    void replacingCallbacksAndProfileDoesNotInvokeActions() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            AccessibilityPanel panel = new AccessibilityPanel(AccessProfile.defaults());
+            AtomicInteger oldActions = new AtomicInteger();
+            AtomicInteger newActions = new AtomicInteger();
+            panel.setApplyAction(profile -> oldActions.incrementAndGet());
+            panel.setCancelAction(oldActions::incrementAndGet);
+            panel.setApplyAction(profile -> newActions.incrementAndGet());
+            panel.setCancelAction(newActions::incrementAndGet);
+            panel.setProfile(CUSTOM);
+            assertEquals(0, newActions.get());
+            find(panel, "apply", JButton.class).doClick(0);
+            find(panel, "cancel", JButton.class).doClick(0);
+            assertEquals(0, oldActions.get());
+            assertEquals(2, newActions.get());
+            panel.setApplyAction(null);
+            panel.setCancelAction(null);
+            assertFalse(find(panel, "apply", JButton.class).isEnabled());
+            assertFalse(find(panel, "cancel", JButton.class).isEnabled());
+        });
+    }
+
+    @Test
+    void previewRespondsToControlsWithoutCallingApply() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            AccessibilityPanel panel = new AccessibilityPanel(AccessProfile.defaults());
+            AtomicInteger actions = new AtomicInteger();
+            panel.setApplyAction(profile -> actions.incrementAndGet());
+            JTextArea sample = find(panel, "previewText", JTextArea.class);
+            JTextArea status = find(panel, "previewStatus", JTextArea.class);
+            JPanel board = find(panel, "previewBoard", JPanel.class);
+            float originalFont = sample.getFont().getSize2D();
+            Dimension originalBoard = board.getPreferredSize();
+
+            find(panel, "textPercent", JComboBox.class).setSelectedItem(200);
+            find(panel, "boardPercent", JComboBox.class).setSelectedItem(200);
+            find(panel, "colorMode", JComboBox.class).setSelectedItem(ColorMode.MONOCHROME);
+            find(panel, "highContrast", JCheckBox.class).doClick(0);
+            find(panel, "keyboardHints", JCheckBox.class).doClick(0);
+            find(panel, "reducedMotion", JCheckBox.class).doClick(0);
+            find(panel, "flexibleTiming", JCheckBox.class).doClick(0);
+            assertEquals(originalFont * 2, sample.getFont().getSize2D(), 0.01f);
+            assertEquals(originalBoard.width * 2, board.getPreferredSize().width);
+            assertEquals(Color.BLACK, sample.getBackground());
+            assertEquals(Color.WHITE, sample.getForeground());
+            assertTrue(board.getAccessibleContext().getAccessibleDescription().contains("MONOCHROME"));
+            assertTrue(status.getText().contains("Keyboard hints: On"));
+            assertTrue(status.getText().contains("Reduced motion: On"));
+            assertTrue(status.getText().contains("Timing: Flexible"));
+            assertEquals(0, actions.get());
+
+            find(panel, "textPercent", JComboBox.class).setSelectedItem(100);
+            assertEquals(originalFont, sample.getFont().getSize2D(), 0.01f);
+        });
+    }
+
+    @Test
+    void controlsHaveAccessibleLabelsAndKeyboardActions() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            AccessibilityPanel panel = new AccessibilityPanel(AccessProfile.defaults());
+            for (String name : new String[]{"textPercent", "boardPercent", "colorMode"}) {
+                JComboBox<?> combo = find(panel, name, JComboBox.class);
+                assertTrue(combo.isFocusable());
+                assertFalse(combo.getAccessibleContext().getAccessibleName().isBlank());
+                assertTrue(labels(panel).stream().anyMatch(label ->
+                        label.getLabelFor() == combo && label.getDisplayedMnemonic() != 0));
+            }
+            for (String name : new String[]{"highContrast", "narration", "sound",
+                    "reducedMotion", "keyboardHints", "flexibleTiming"}) {
+                JCheckBox box = find(panel, name, JCheckBox.class);
+                assertTrue(box.isFocusable());
+                assertNotEquals(0, box.getMnemonic());
+                assertFalse(box.getAccessibleContext().getAccessibleName().isBlank());
+            }
+            AtomicInteger cancels = new AtomicInteger();
+            panel.setCancelAction(cancels::incrementAndGet);
+            find(panel, "highContrast", JCheckBox.class).doClick(0);
+            Object key = panel.getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT)
+                    .get(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0));
+            panel.getActionMap().get(key).actionPerformed(new ActionEvent(panel, 0, "cancel"));
+            assertEquals(1, cancels.get());
+            assertEquals(AccessProfile.defaults(), panel.getProfile());
+        });
+    }
+
+    @Test
+    void rendersAtSmallAndLargeSizesWithScrollableContentAndVisibleActions() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            AccessibilityPanel panel = new AccessibilityPanel(CUSTOM.withTextPercent(200));
+            panel.setApplyAction(profile -> {});
+            panel.setCancelAction(() -> {});
+            for (Dimension size : List.of(new Dimension(340, 420), new Dimension(1000, 760))) {
+                panel.setSize(size);
+                layoutTree(panel);
+                BufferedImage image = new BufferedImage(size.width, size.height, BufferedImage.TYPE_INT_ARGB);
+                Graphics2D g = image.createGraphics();
+                try { panel.paint(g); } finally { g.dispose(); }
+                JScrollPane scroll = find(panel, "accessibilityScroll", JScrollPane.class);
+                assertTrue(scroll.getViewport().getExtentSize().height > 0);
+                if (size.width == 340) {
+                    assertTrue(scroll.getVerticalScrollBar().getMaximum() >
+                            scroll.getVerticalScrollBar().getVisibleAmount());
+                }
+                JTextArea preview = find(panel, "previewText", JTextArea.class);
+                assertTrue(preview.getWidth() >= scroll.getViewport().getExtentSize().width - 32);
+                assertTrue(preview.getHeight() >= preview.getFontMetrics(preview.getFont()).getHeight() * 3);
+                assertFalse(scroll.getHorizontalScrollBar().isVisible());
+                for (String name : new String[]{"apply", "cancel"}) {
+                    JButton button = find(panel, name, JButton.class);
+                    Rectangle bounds = SwingUtilities.convertRectangle(button.getParent(), button.getBounds(), panel);
+                    assertTrue(bounds.width > 0 && bounds.height > 0);
+                    assertTrue(new Rectangle(0, 0, size.width, size.height).contains(bounds));
+                }
+            }
+        });
+    }
+
+    private static void chooseCustom(AccessibilityPanel panel) {
+        find(panel, "textPercent", JComboBox.class).setSelectedItem(175);
+        find(panel, "boardPercent", JComboBox.class).setSelectedItem(200);
+        find(panel, "colorMode", JComboBox.class).setSelectedItem(ColorMode.DEUTAN);
+        for (String name : new String[]{"highContrast", "narration", "sound",
+                "reducedMotion", "keyboardHints", "flexibleTiming"}) {
+            find(panel, name, JCheckBox.class).doClick(0);
+        }
+    }
+
+    private static void layoutTree(Container container) {
+        container.doLayout();
+        for (Component component : container.getComponents()) {
+            if (component instanceof Container child) layoutTree(child);
+        }
+    }
+
+    private static List<JLabel> labels(Container root) {
+        List<JLabel> result = new ArrayList<>();
+        for (Component component : root.getComponents()) {
+            if (component instanceof JLabel label) result.add(label);
+            if (component instanceof Container child) result.addAll(labels(child));
+        }
+        return result;
+    }
+
+    private static <T extends Component> T find(Container root, String name, Class<T> type) {
+        T result = findOrNull(root, name, type);
+        assertNotNull(result, "Missing control " + name);
+        return result;
+    }
+
+    private static <T extends Component> T findOrNull(Container root, String name, Class<T> type) {
+        for (Component component : root.getComponents()) {
+            if (name.equals(component.getName()) && type.isInstance(component)) return type.cast(component);
+            if (component instanceof Container child) {
+                T result = findOrNull(child, name, type);
+                if (result != null) return result;
+            }
+        }
+        return null;
+    }
+}
