@@ -1,0 +1,334 @@
+// Run from the repository: node --test Test/Web/api.test.mjs (Node 22+).
+// Real loopback HTTP server, no production server or external network required.
+import {test, beforeEach, afterEach} from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import {once} from 'node:events';
+import {ApiError, request, pollRoom, isNewerRoomSnapshot, isNewerGameSnapshot}
+    from '../../src/Web/static/api.js';
+
+const CODE = 'ABC123';
+const TOKEN = 'test-seat-token-000000000000000000000000000';
+const PROFILE_TOKEN = 'test-profile-token-0000000000000000000000';
+let server, handler, requests, origin;
+
+beforeEach(async () => {
+    requests = [];
+    handler = (_req, res) => json(res, 200, {});
+    server = http.createServer(async (req, res) => {
+        try {
+            let body = '';
+            for await (const chunk of req) body += chunk.toString('utf8');
+            const entry = {
+                method: req.method, url: req.url, headers: req.headers,
+                body: body ? JSON.parse(body) : null
+            };
+            requests.push(entry);
+            await handler(entry, res);
+        } catch {
+            if (!res.headersSent) json(res, 500, {errorCode: 'INTERNAL_ERROR'});
+            else res.destroy();
+        }
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    origin = 'http://127.0.0.1:' + server.address().port;
+    Object.defineProperty(globalThis, 'location', {configurable: true, value: {origin}});
+});
+afterEach(async () => {
+    server.closeAllConnections();
+    server.close();
+    await once(server, 'close');
+    delete globalThis.location;
+});
+function json(res, status, body, headers = {}) {
+    res.writeHead(status, {'Content-Type': 'application/json; charset=UTF-8', ...headers});
+    res.end(JSON.stringify(body));
+}
+function room(rv, gv = null, overrides = {}) {
+    return {
+        code: CODE, roomVersion: rv, started: gv !== null,
+        game: gv === null ? null : {gameId: 'game-id', version: gv},
+        recentEvents: [], ...overrides
+    };
+}
+function latch() {
+    let complete;
+    const promise = new Promise(resolve => { complete = resolve; });
+    return {promise, complete};
+}
+function withDeadline(promise, ms = 5_000) {
+    let timer;
+    return Promise.race([promise, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Test deadline exceeded.')), ms);
+    })]).finally(() => clearTimeout(timer));
+}
+
+test('JSON requests send the correct bearer, content type, and unmodified UTF-8 body', async () => {
+    const body = {name: 'מגי 😀', avatarId: 'cat', tokenStyle: 'circle'};
+    handler = (req, res) => json(res, 200, {received: req.body});
+    assert.deepEqual(await request('/api/profile', 'PUT', body, PROFILE_TOKEN), {received: body});
+    assert.equal(requests[0].method, 'PUT');
+    assert.equal(requests[0].url, '/api/profile');
+    assert.equal(requests[0].headers.authorization, 'Bearer ' + PROFILE_TOKEN);
+    assert.match(requests[0].headers['content-type'], /^application\/json; charset=UTF-8$/i);
+    assert.equal(requests[0].headers.accept, 'application/json');
+    assert.equal(requests[0].headers.cookie, undefined);
+    await request('/api/profile/register', 'POST', body);
+    assert.equal(requests[1].headers.authorization, undefined);
+    await request('/api/rooms/' + CODE, 'GET', null, TOKEN);
+    assert.equal(requests[2].headers.authorization, 'Bearer ' + TOKEN);
+    assert.equal(requests[2].body, null);
+});
+
+test('204 leave accepts an empty response body', async () => {
+    handler = (_req, res) => { res.writeHead(204); res.end(); };
+    assert.equal(await request('/api/rooms/' + CODE + '/leave', 'POST', {}, TOKEN), null);
+    assert.equal(requests.length, 1);
+});
+
+test('cross-origin, traversal, URL credentials and invalid tokens are rejected before networking', async () => {
+    for (const path of [
+        origin + '/api/profile', '//other.example/api/profile', 'https://other.example/api/profile',
+        '/api/../other', '/api/%2e%2e/other', '/api/%252e%252e', '/api/profile%2fprivate',
+        '/api//profile', '/api/\\other', '/api/profile#private', '/api/rooms?token=abc',
+        '/api/rooms?x=' + TOKEN, '/api/rooms/' + TOKEN
+    ]) await assert.rejects(request(path, 'GET', null, TOKEN), TypeError, path);
+    await assert.rejects(request('/api/profile', 'GET', null, 'hello\r\nInjected: header'), TypeError);
+    await assert.rejects(request('/api/profile', 'GET', {}, TOKEN), TypeError);
+    assert.equal(requests.length, 0);
+});
+
+test('redirects cannot forward bearer tokens or replay a mutation', async () => {
+    handler = (_req, res) => { res.writeHead(307, {Location: '/api/redirect-target'}); res.end(); };
+    await assert.rejects(request('/api/rooms', 'POST', {}, PROFILE_TOKEN),
+        error => error instanceof ApiError && error.errorCode === 'NETWORK_ERROR');
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].url, '/api/rooms');
+});
+
+test('409 retains authoritative snapshot and errorCode without resubmitting the command', async () => {
+    const command = {commandId: 'command-1', expectedVersion: 4, actor: 'RED',
+        type: 'ROLL', value: null, targetColor: null};
+    const snapshot = {gameId: 'game-id', version: 5};
+    handler = (_req, res) => json(res, 409, {accepted: false, errorCode: 'STALE_VERSION',
+        message: 'Version changed', snapshot, events: []});
+    await assert.rejects(request('/api/rooms/' + CODE + '/commands', 'POST', command, TOKEN),
+        error => {
+            assert.ok(error instanceof ApiError);
+            assert.equal(error.status, 409);
+            assert.equal(error.errorCode, 'STALE_VERSION');
+            assert.deepEqual(error.snapshot, snapshot);
+            return true;
+        });
+    assert.equal(requests.length, 1);
+    assert.deepEqual(requests[0].body, command);
+    assert.equal(command.expectedVersion, 4);
+});
+
+test('unauthorized snapshots and raw server errors are not exposed', async () => {
+    handler = (_req, res) => json(res, 403, {errorCode: 'UNAUTHORIZED',
+        message: 'Private stack trace', snapshot: {private: true}});
+    await assert.rejects(request('/api/profile', 'GET', null, TOKEN), error =>
+        error.status === 403 && error.snapshot === null
+        && error.errorCode === 'UNAUTHORIZED' && !error.message.includes('stack'));
+    handler = (_req, res) => {
+        res.writeHead(500, {'Content-Type': 'text/html'});
+        res.end('<html>DB diagnostics</html>');
+    };
+    await assert.rejects(request('/api/profile', 'GET', null, TOKEN), error =>
+        error.status === 500 && error.errorCode === 'HTTP_500' && !error.message.includes('DB'));
+});
+
+test('malformed successful responses fail explicitly; JSON null and arrays remain valid', async () => {
+    handler = (_req, res) => {
+        res.writeHead(200, {'Content-Type': 'application/json'});
+        res.end('{not json');
+    };
+    await assert.rejects(request('/api/profile'), error =>
+        error instanceof ApiError && error.errorCode === 'INVALID_RESPONSE');
+    handler = (_req, res) => { res.writeHead(200, {'Content-Type': 'text/html'}); res.end('Not JSON'); };
+    await assert.rejects(request('/api/profile'), error => error.errorCode === 'INVALID_RESPONSE');
+    handler = (_req, res) => json(res, 200, null);
+    assert.equal(await request('/api/profile'), null);
+    handler = (_req, res) => json(res, 200, [1, 2, 3]);
+    assert.deepEqual(await request('/api/profile'), [1, 2, 3]);
+});
+
+test('timeout of an uncertain mutation never retries', async () => {
+    handler = (_req, res) => {
+        // Send a partial body and keep the response open, so timeout covers body reads.
+        res.writeHead(200, {'Content-Type': 'application/json'});
+        res.write('{"accepted":');
+    };
+    await assert.rejects(request('/api/rooms/' + CODE + '/commands', 'POST',
+        {commandId: 'command-1'}, TOKEN, {timeoutMs: 150}),
+        error => error instanceof ApiError && error.errorCode === 'TIMEOUT');
+    assert.equal(requests.length, 1);
+});
+
+test('version gates accept only advances in the same room/game state', () => {
+    assert.equal(isNewerRoomSnapshot(room(2), 1, 0), true);
+    assert.equal(isNewerRoomSnapshot(room(3, 0), 2, 0), true);
+    assert.equal(isNewerRoomSnapshot(room(3, 2), 3, 1), true);
+    assert.equal(isNewerRoomSnapshot(room(5, 1), 4, 2), false);
+    assert.equal(isNewerRoomSnapshot(room(2, 5), 3, 4), false);
+    assert.equal(isNewerRoomSnapshot(room(3, 4), 3, 4), false);
+    assert.equal(isNewerRoomSnapshot(room(7, -1), 3, 4), false);
+    assert.equal(isNewerGameSnapshot({gameId: 'a', version: 2}, {gameId: 'a', version: 1}), true);
+    assert.equal(isNewerGameSnapshot({gameId: 'a', version: 1}, {gameId: 'a', version: 2}), false);
+    assert.equal(isNewerGameSnapshot({gameId: 'b', version: 9}, {gameId: 'a', version: 2}), false);
+});
+
+test('polling advances both versions, ignores duplicates/stale state, and stops on abort', async () => {
+    const controller = new AbortController();
+    const replies = [room(1), room(2), room(2), room(3, 1), room(4, 0), room(3, 2)];
+    const delivered = [];
+    handler = (_req, res) => {
+        const next = replies.shift();
+        assert.ok(next);
+        json(res, 200, next);
+    };
+    try {
+        await withDeadline(pollRoom(CODE, TOKEN, 1, 0, snapshot => {
+            delivered.push([snapshot.roomVersion, snapshot.game?.version ?? 0]);
+            if (delivered.length === 3) controller.abort();
+        }, controller.signal));
+    } finally { controller.abort(); }
+    assert.deepEqual(delivered, [[2, 0], [3, 1], [3, 2]]);
+    assert.deepEqual(requests.map(entry => entry.url.split('?')[1]),
+        ['rv=1&gv=0', 'rv=1&gv=0', 'rv=2&gv=0', 'rv=2&gv=0', 'rv=3&gv=1', 'rv=3&gv=1']);
+    assert.ok(requests.every(entry => entry.method === 'GET'
+        && entry.headers.authorization === 'Bearer ' + TOKEN && !entry.url.includes(TOKEN)));
+});
+
+test('polling retries transient read failures with backoff and respects Retry-After', async () => {
+    const controller = new AbortController();
+    const times = [];
+    handler = (_req, res) => {
+        times.push(performance.now());
+        if (times.length === 1) json(res, 503, {errorCode: 'INTERNAL_ERROR'});
+        else if (times.length === 2) json(res, 429, {errorCode: 'RATE_LIMITED'}, {'Retry-After': '1'});
+        else json(res, 200, room(2));
+    };
+    try {
+        await withDeadline(pollRoom(CODE, TOKEN, 1, 0, next => {
+            assert.equal(next.roomVersion, 2);
+            controller.abort();
+        }, controller.signal));
+    } finally { controller.abort(); }
+    assert.equal(requests.length, 3);
+    assert.ok(times[1] - times[0] >= 200, 'first retry must back off');
+    assert.ok(times[2] - times[1] >= 950, 'rate-limit delay must be respected');
+});
+
+test('polling rejects permanent auth errors and foreign room snapshots without callback', async () => {
+    const controller = new AbortController();
+    handler = (_req, res) => json(res, 401, {errorCode: 'UNAUTHORIZED', snapshot: null});
+    await assert.rejects(pollRoom(CODE, TOKEN, 1, 0, () => assert.fail('Unexpected callback'),
+        controller.signal), error => error.status === 401);
+    assert.equal(requests.length, 1);
+    handler = (_req, res) => json(res, 200, room(2, null, {code: 'XYZ999'}));
+    await assert.rejects(pollRoom(CODE, TOKEN, 1, 0, () => assert.fail('Foreign room'),
+        controller.signal), error => error.errorCode === 'INVALID_RESPONSE');
+    assert.equal(requests.length, 2);
+});
+
+test('aborting an in-flight poll releases the HTTP request and prevents rendering', async () => {
+    const started = latch();
+    const disconnected = latch();
+    const controller = new AbortController();
+    handler = (_req, res) => {
+        res.on('close', disconnected.complete);
+        started.complete();
+        // No reply: the browser is waiting on a long poll.
+    };
+    const polling = pollRoom(CODE, TOKEN, 1, 0, () => assert.fail('Unexpected callback'), controller.signal);
+    try {
+        await withDeadline(started.promise);
+        controller.abort();
+        await withDeadline(polling);
+        await withDeadline(disconnected.promise);
+    } finally { controller.abort(); }
+    assert.equal(requests.length, 1);
+});
+
+test('abort during rate-limit delay cancels the retry; already-aborted requests do not start', async () => {
+    const received = latch();
+    const controller = new AbortController();
+    handler = (_req, res) => {
+        json(res, 429, {errorCode: 'RATE_LIMITED'}, {'Retry-After': '120'});
+        received.complete();
+    };
+    const polling = pollRoom(CODE, TOKEN, 1, 0, () => assert.fail('Unexpected callback'), controller.signal);
+    try {
+        await withDeadline(received.promise);
+        // Allow the actual HTTP response to be consumed and the backoff to begin.
+        await new Promise(resolve => setTimeout(resolve, 50));
+        controller.abort();
+        await withDeadline(polling);
+    } finally { controller.abort(); }
+    await assert.rejects(request('/api/profile', 'GET', null, TOKEN, {signal: controller.signal}),
+        error => error.name === 'AbortError');
+    await pollRoom(CODE, TOKEN, 1, 0, () => assert.fail('Unexpected callback'), controller.signal);
+    assert.equal(requests.length, 1);
+});
+
+test('a consumer failure is not mistaken for a transient network failure', async () => {
+    handler = (_req, res) => json(res, 200, room(2));
+    const controller = new AbortController();
+    const failure = new Error('Render failed');
+    await assert.rejects(pollRoom(CODE, TOKEN, 1, 0, () => { throw failure; }, controller.signal),
+        error => error === failure);
+    assert.equal(requests.length, 1);
+});
+
+test('a dropped read connection recovers without repeating any mutation', async () => {
+    const controller = new AbortController();
+    handler = (_req, res) => {
+        if (requests.length === 1) res.destroy();
+        else json(res, 200, room(2));
+    };
+    try {
+        await withDeadline(pollRoom(CODE, TOKEN, 1, 0, snapshot => {
+            assert.equal(snapshot.roomVersion, 2);
+            controller.abort();
+        }, controller.signal));
+    } finally { controller.abort(); }
+    assert.equal(requests.length, 2);
+    assert.ok(requests.every(entry => entry.method === 'GET'));
+});
+
+test('two rooms poll concurrently with independent bearer tokens and cursors', async () => {
+    const secondCode = 'XYZ789';
+    const secondToken = 'test-other-seat-token-000000000000000000';
+    const a = new AbortController();
+    const b = new AbortController();
+    const seen = [];
+    const bothArrived = latch();
+    handler = async (entry, res) => {
+        if (requests.length === 2) bothArrived.complete();
+        await bothArrived.promise;
+        if (entry.url.includes(CODE)) {
+            assert.equal(entry.url, '/api/rooms/' + CODE + '/events?rv=3&gv=0');
+            assert.equal(entry.headers.authorization, 'Bearer ' + TOKEN);
+            json(res, 200, room(4));
+        } else {
+            assert.equal(entry.url, '/api/rooms/' + secondCode + '/events?rv=7&gv=2');
+            assert.equal(entry.headers.authorization, 'Bearer ' + secondToken);
+            json(res, 200, room(8, 3, {code: secondCode}));
+        }
+    };
+    try {
+        await withDeadline(Promise.all([
+            pollRoom(CODE, TOKEN, 3, 0, snapshot => {
+                seen.push([snapshot.code, snapshot.roomVersion]); a.abort();
+            }, a.signal),
+            pollRoom(secondCode, secondToken, 7, 2, snapshot => {
+                seen.push([snapshot.code, snapshot.roomVersion]); b.abort();
+            }, b.signal)
+        ]));
+    } finally { a.abort(); b.abort(); bothArrived.complete(); }
+    assert.deepEqual(seen.sort(), [[CODE, 4], [secondCode, 8]]);
+    assert.equal(requests.length, 2);
+});
