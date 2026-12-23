@@ -1,6 +1,6 @@
 package Tests;
 
-import static Model.Bonus.TopicId.*;
+import static Model.TopicId.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.ArrayList;
@@ -11,9 +11,9 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
-import Model.Bonus.LearningContracts.SourceRef;
-import Model.Bonus.TopicCatalog;
-import Model.Bonus.TopicId;
+import Model.TopicCatalog;
+import Model.TopicId;
+import Model.LearningContracts.SourceRef;
 
 class TopicCatalogTest {
     private final List<SourceRef> refs = List.of(new SourceRef("fixture.pdf", 2, "Topic"));

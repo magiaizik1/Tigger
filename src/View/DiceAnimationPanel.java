@@ -1,7 +1,7 @@
-package View.Bonus;
+package View;
 
-import Model.Bonus.BonusContracts.RollDto;
 import Model.RollKind;
+import Model.BonusContracts.RollDto;
 import Model.Difficulty;
 
 import javax.swing.BorderFactory;

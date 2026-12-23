@@ -1,8 +1,8 @@
-package Model.Bonus;
+package Model;
 
-import Model.Question;
-import Model.Bonus.LearningContracts.*;
 import java.util.*;
+
+import Model.LearningContracts.*;
 
 /** Retrieves reviewed explanations and examples locally, without a network or model key. */
 public final class OfflineTutorProvider {

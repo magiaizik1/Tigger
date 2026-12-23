@@ -1,4 +1,4 @@
-package Model.Bonus;
+package Model;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -65,11 +65,6 @@ public final class ActiveGameClock {
             finished = true;
             paused = false;
         }
-    }
-
-    /** Reports the explicit pause state without sampling or updating elapsed time. */
-    public synchronized boolean isPaused() {
-        return paused;
     }
 
     /** Returns the number of complete milliseconds spent playing. */

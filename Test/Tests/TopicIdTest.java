@@ -7,7 +7,7 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
-import Model.Bonus.TopicId;
+import Model.TopicId;
 
 class TopicIdTest {
     @Test

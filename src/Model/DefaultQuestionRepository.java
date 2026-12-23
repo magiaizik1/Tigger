@@ -6,8 +6,7 @@ import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Path;
 import java.util.List;
 
-import Model.Bonus.LearningContracts.SourceRef;
-import Model.Bonus.TopicId;
+import Model.LearningContracts.SourceRef;
 
 /**
  * Provides a shared SQLite question repository.

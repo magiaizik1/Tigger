@@ -1,5 +1,6 @@
 package Tests;
 
+import Model.ActiveGameClock;
 import Model.Board;
 import Model.BoardGenerator;
 import Model.CsvGameHistoryRepository;
@@ -11,7 +12,6 @@ import Model.MockMoveAvailability;
 import Model.Player;
 import Model.PlayerColor;
 import Model.Token;
-import Model.Bonus.ActiveGameClock;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;

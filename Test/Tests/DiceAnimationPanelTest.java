@@ -3,9 +3,11 @@ package Tests;
 import Model.DiceRollResult;
 import Model.Difficulty;
 import Model.RollKind;
-import Model.Bonus.BonusContracts.RollDto;
+import Model.BonusContracts.RollDto;
+import View.DiceAnimationPanel;
+
 import javax.swing.JScrollPane;
-import View.Bonus.DiceAnimationPanel;
+
 import org.junit.jupiter.api.Test;
 
 import javax.swing.JComponent;

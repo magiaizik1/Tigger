@@ -15,8 +15,8 @@ import Model.DefaultQuestionRepository;
 import Model.Difficulty;
 import Model.Question;
 import Model.SqliteQuestionRepository;
-import Model.Bonus.LearningContracts.SourceRef;
-import Model.Bonus.TopicId;
+import Model.TopicId;
+import Model.LearningContracts.SourceRef;
 
 class DefaultQuestionMetadataTest {
     @TempDir Path home;
@@ -114,7 +114,7 @@ class DefaultQuestionMetadataTest {
         runWithSeed(current, "load");
         var bank = database().loadAll();
         assertEquals(List.of(22, 28, 42), bank.stream().map(Question::getId).toList());
-        var corpus = Model.Bonus.CourseCorpus.loadBundled();
+        var corpus = Model.CourseCorpus.loadBundled();
         for (var q : bank) {
             assertNotEquals(TopicId.UNCLASSIFIED, q.getTopic());
             assertFalse(q.getSources().isEmpty());
