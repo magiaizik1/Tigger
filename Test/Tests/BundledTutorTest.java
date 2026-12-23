@@ -4,8 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.util.*;
 import org.junit.jupiter.api.Test;
 import Model.*;
-import Model.Bonus.*;
-import Model.Bonus.LearningContracts.TutorRequest;
+import Model.LearningContracts.TutorRequest;
 
 class BundledTutorTest {
     @Test void everySeedQuestionHasAContentMatchedAnswerAndExample() {

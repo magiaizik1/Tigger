@@ -12,8 +12,8 @@ import org.junit.jupiter.api.io.TempDir;
 
 import Model.FileQuestionRepository;
 import Model.StorageException;
-import Model.Bonus.LearningContracts.SourceRef;
-import Model.Bonus.TopicId;
+import Model.TopicId;
+import Model.LearningContracts.SourceRef;
 
 class FileQuestionMetadataTest {
     @TempDir Path directory;

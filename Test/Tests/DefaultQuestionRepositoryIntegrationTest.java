@@ -20,15 +20,15 @@ import Model.AdminAuthService;
 import Model.AdminSession;
 import Model.Board;
 import Model.BoardGenerator;
+import Model.CourseCorpus;
 import Model.DefaultQuestionRepository;
 import Model.Difficulty;
 import Model.FileQuestionRepository;
 import Model.Question;
 import Model.QuestionAdminService;
-import Model.Bonus.CourseCorpus;
-import Model.Bonus.TopicId;
 import Model.QuestionService;
 import Model.StorageException;
+import Model.TopicId;
 
 class DefaultQuestionRepositoryIntegrationTest {
 
