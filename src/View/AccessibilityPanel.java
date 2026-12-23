@@ -1,8 +1,8 @@
-package View.Bonus;
+package View;
 
-import Model.Bonus.AccessProfile;
-import Model.Bonus.AccessProfile.ColorMode;
-import Model.Bonus.AccessProfile.TimingMode;
+import Model.AccessProfile;
+import Model.AccessProfile.ColorMode;
+import Model.AccessProfile.TimingMode;
 import View.NavigationButtonStyle;
 
 import javax.swing.*;
