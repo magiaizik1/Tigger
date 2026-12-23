@@ -96,21 +96,52 @@ class QuestionAdminMetadataTest {
 
     @Test
     @SuppressWarnings("deprecation")
-    void legacyFormAndImmediateEditRetainExistingReferences() {
+    void legacyEditsCannotSilentlyInheritThePreviousEvidence() {
         var legacy = new QuestionAdminService(repository, auth);
         var original = new Question(1, "Original", options, 1, Difficulty.EASY, TopicId.REVIEWS, refs);
         repository.data = List.of(original);
         var impact = QuestionBankImpact.from(repository.data);
         var preview = new QuestionBankImpact.Preview(impact, impact);
-        var edit = new Question(1, "Edited", options, 2, Difficulty.EASY);
-        legacy.updateQuestion(session, original, edit, preview);
-        var after = repository.data.getFirst();
-        assertEquals(refs, after.getSources());
-        assertEquals("Edited", after.getText());
-        assertThrows(IllegalArgumentException.class, () -> legacy.updateQuestion(session, original, edit, preview));
-        legacy.updateQuestion(session, new Question(1, "Edited again", options, 3, Difficulty.EASY));
-        assertEquals("Edited again", repository.data.getFirst().getText());
-        assertEquals(TopicId.REVIEWS, repository.data.getFirst().getTopic());
+        for (var edit : List.of(new Question(1, "Edited", options, 1, Difficulty.EASY),
+                new Question(1, "Original", options.reversed(), 1, Difficulty.EASY),
+                new Question(1, "Original", options, 2, Difficulty.EASY),
+                new Question(1, "Original", options, 1, Difficulty.HARD))) {
+            assertThrows(IllegalArgumentException.class, () -> legacy.updateQuestion(session, original, edit, preview));
+            assertThrows(IllegalArgumentException.class, () -> legacy.updateQuestion(session, edit));
+            assertThrows(IllegalArgumentException.class, () -> legacy.updateQuestion(session, original, edit));
+        }
+        assertEquals(0, repository.writes);
+        legacy.updateQuestion(session, original, new Question(1, "Original", options, 1, Difficulty.EASY), preview);
         assertEquals(refs, repository.data.getFirst().getSources());
+    }
+
+    @Test
+    void changingSubjectRequiresAReviewedSourceForTheSelectedTopic() {
+        var corpus = Model.Bonus.CourseCorpus.loadBundled();
+        var catalog = corpus.catalog();
+        service = new QuestionAdminService(repository, auth, catalog);
+        var oldTopic = TopicId.DESIGN_PATTERNS;
+        var newTopic = TopicId.WHITE_BLACK_TESTING;
+        var oldRefs = List.of(catalog.sources(oldTopic).getFirst());
+        var newRefs = List.of(catalog.sources(newTopic).getFirst());
+        var original = new Question(1, "Which pattern?", options, 1, Difficulty.EASY, oldTopic, oldRefs);
+        repository.data = List.of(original);
+        var impact = QuestionBankImpact.from(repository.data);
+        var preview = new QuestionBankImpact.Preview(impact, impact);
+        var edit = new Question(1, "Which test?", options, 2, Difficulty.EASY, oldTopic, oldRefs);
+        assertThrows(IllegalArgumentException.class, () -> service.updateQuestion(session, original, edit, preview));
+        assertThrows(IllegalArgumentException.class, () ->
+                service.updateWithSources(session, original, edit, preview, newTopic, oldRefs));
+        assertEquals(0, repository.writes);
+        service.updateWithSources(session, original, edit, preview, newTopic, newRefs);
+        var saved = repository.data.getFirst();
+        assertEquals(newTopic, saved.getTopic());
+        assertEquals(newRefs, saved.getSources());
+        assertTrue(corpus.explanationFor(saved).isEmpty());
+        assertThrows(IllegalArgumentException.class, () ->
+                service.updateWithSources(session, original, edit, preview, newTopic, newRefs));
+        var revised = new Question(1, "Which test technique?", options, 2, Difficulty.EASY);
+        service.updateWithSources(session, saved, revised, preview, newTopic, newRefs);
+        assertEquals(revised.getText(), repository.data.getFirst().getText());
     }
 }

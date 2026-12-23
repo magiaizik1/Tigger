@@ -45,11 +45,7 @@ public final class QuestionAdminService {
         requireAuthorized(session);
         validate(question);
         Question expected = currentQuestion(question.getId());
-        if (isLegacyForm(expected, question)) {
-            repository.replaceQuestion(expected, retainMetadata(expected, question));
-        } else {
-            updateQuestion(session, expected, question);
-        }
+        updateQuestion(session, expected, question);
     }
 
     /** Compatibility API for immediate, non-UI operations; cannot validate an earlier display. */
@@ -65,8 +61,7 @@ public final class QuestionAdminService {
         requireAuthorized(session);
         validate(expected);
         validate(replacement);
-        validateWrite(expected, replacement);
-        repository.replaceQuestion(expected, replacement);
+        repository.replaceQuestion(expected, checkedEdit(expected, replacement));
     }
 
     /** Delete using the immutable question originally displayed to the administrator. */
@@ -82,12 +77,22 @@ public final class QuestionAdminService {
         requireAuthorized(session);
         validate(expected);
         validate(replacement);
-        if (isLegacyForm(expected, replacement)) {
-            replacement = retainMetadata(expected, replacement);
-        } else {
-            validateWrite(expected, replacement);
-        }
+        repository.replaceQuestion(expected, checkedEdit(expected, replacement), Objects.requireNonNull(preview));
+    }
+
+    /** A fresh selection can explicitly reconfirm the same source after a wording change. */
+    public synchronized void updateWithSources(AdminSession session, Question expected, Question edit,
+            QuestionBankImpact.Preview preview, TopicId topic, List<SourceRef> sources) {
+        requireAuthorized(session);
+        validate(expected);
+        validate(edit);
+        var replacement = new Question(edit.getId(), edit.getText(), edit.getOptions(),
+                edit.getCorrectOptionIndex(), edit.getDifficulty(), topic, verifiedSources(topic, sources));
         repository.replaceQuestion(expected, replacement, Objects.requireNonNull(preview));
+    }
+
+    public java.util.Optional<TopicCatalog> topicCatalog() {
+        return java.util.Optional.ofNullable(catalog);
     }
 
     public synchronized void deleteQuestion(AdminSession session, Question expected, QuestionBankImpact.Preview preview) {
@@ -118,18 +123,21 @@ public final class QuestionAdminService {
         repository.insertDraft(text, options, correctIndex, difficulty, topic, verified);
     }
 
-    // The original form and deprecated single-question API cannot submit metadata.
-    // Keep the stored references. CourseCorpus independently checks the full content
-    // before displaying a previously verified explanation for an edited question.
-    private boolean isLegacyForm(Question original, Question edit) {
-        return catalog == null && original.getTopic() != TopicId.UNCLASSIFIED
-                && edit.getTopic() == TopicId.UNCLASSIFIED;
-    }
-
-    private static Question retainMetadata(Question original, Question edit) {
-        return new Question(edit.getId(), edit.getText(), edit.getOptions(),
-                edit.getCorrectOptionIndex(), edit.getDifficulty(),
-                original.getTopic(), original.getSources());
+    private Question checkedEdit(Question original, Question edit) {
+        boolean unchanged = original.getId() == edit.getId()
+                && original.getText().equals(edit.getText())
+                && original.getOptions().equals(edit.getOptions())
+                && original.getCorrectOptionIndex() == edit.getCorrectOptionIndex()
+                && original.getDifficulty() == edit.getDifficulty();
+        if (original.getTopic() != TopicId.UNCLASSIFIED) {
+            if (unchanged && catalog == null && edit.getTopic() == TopicId.UNCLASSIFIED) return original;
+            if (!unchanged && original.getTopic() == edit.getTopic()
+                    && original.getSources().equals(edit.getSources())) {
+                throw new IllegalArgumentException("Review the topic and sources for the edited question.");
+            }
+        }
+        validateWrite(original, edit);
+        return edit;
     }
 
     private void validateWrite(Question expected, Question replacement) {
