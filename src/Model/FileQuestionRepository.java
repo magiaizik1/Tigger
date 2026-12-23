@@ -16,8 +16,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-import Model.Bonus.LearningContracts.SourceRef;
-import Model.Bonus.TopicId;
+import Model.LearningContracts.SourceRef;
 
 /**
  * Reads a UTF-8 question bank from a packaged resource or a supplied file.

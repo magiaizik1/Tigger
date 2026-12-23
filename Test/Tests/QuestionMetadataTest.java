@@ -7,10 +7,10 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
-import Model.Bonus.LearningContracts.SourceRef;
-import Model.Bonus.TopicId;
 import Model.Difficulty;
 import Model.Question;
+import Model.TopicId;
+import Model.LearningContracts.SourceRef;
 
 class QuestionMetadataTest {
     private final List<String> choices = List.of("A", "B", "C", "D");

@@ -1,11 +1,11 @@
-package Model.Bonus;
+package Model;
 
-import Model.Question;
-import Model.Bonus.LearningContracts.*;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+
+import Model.LearningContracts.*;
 
 /** Short-lived conversation history scoped to one profile and confirmed answer event. */
 public final class TutorService {

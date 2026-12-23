@@ -8,6 +8,8 @@ import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.util.function.Supplier;
 
+import Model.LearningContracts.SourceRef;
+
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -19,9 +21,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
-
-import Model.Bonus.LearningContracts.SourceRef;
-import Model.Bonus.TopicId;
 
 /**
  * Stores questions in a local SQLite database.

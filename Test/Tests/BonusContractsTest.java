@@ -1,8 +1,8 @@
 package Tests;
 
 import Model.*;
-import Model.Bonus.BonusContracts.*;
-import Model.Bonus.TopicId;
+import Model.BonusContracts.*;
+
 import org.junit.jupiter.api.Test;
 import java.time.Instant;
 import java.util.*;

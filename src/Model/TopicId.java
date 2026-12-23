@@ -1,4 +1,4 @@
-package Model.Bonus;
+package Model;
 
 /** Stable course topic names shared by SQLite, TSV files and the network protocol. */
 public enum TopicId {

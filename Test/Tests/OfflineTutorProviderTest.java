@@ -7,9 +7,10 @@ import java.nio.file.Path;
 import java.util.*;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
+
+import Model.OfflineTutorProvider;
 import Model.Question;
-import Model.Bonus.*;
-import Model.Bonus.LearningContracts.*;
+import Model.LearningContracts.*;
 
 class OfflineTutorProviderTest {
     @TempDir Path dir;

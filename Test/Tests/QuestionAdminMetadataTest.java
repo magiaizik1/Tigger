@@ -16,9 +16,9 @@ import Model.Difficulty;
 import Model.Question;
 import Model.QuestionAdminService;
 import Model.QuestionBankImpact;
-import Model.Bonus.LearningContracts.SourceRef;
-import Model.Bonus.TopicCatalog;
-import Model.Bonus.TopicId;
+import Model.TopicCatalog;
+import Model.TopicId;
+import Model.LearningContracts.SourceRef;
 
 class QuestionAdminMetadataTest {
     private final MemoryRepository repository = new MemoryRepository();
@@ -117,7 +117,7 @@ class QuestionAdminMetadataTest {
 
     @Test
     void changingSubjectRequiresAReviewedSourceForTheSelectedTopic() {
-        var corpus = Model.Bonus.CourseCorpus.loadBundled();
+        var corpus = Model.CourseCorpus.loadBundled();
         var catalog = corpus.catalog();
         service = new QuestionAdminService(repository, auth, catalog);
         var oldTopic = TopicId.DESIGN_PATTERNS;
