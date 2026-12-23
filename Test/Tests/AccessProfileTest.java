@@ -1,8 +1,8 @@
 package Tests;
 
-import Model.Bonus.AccessProfile;
-import Model.Bonus.AccessProfile.ColorMode;
-import Model.Bonus.AccessProfile.TimingMode;
+import Model.AccessProfile;
+import Model.AccessProfile.ColorMode;
+import Model.AccessProfile.TimingMode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
