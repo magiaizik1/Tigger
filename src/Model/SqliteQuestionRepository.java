@@ -284,6 +284,13 @@ public final class SqliteQuestionRepository
             AND correct_index = ? AND topic_id = ? AND source_refs = ?
             """;
 
+    private static final String REPLACE_QUESTION = """
+                UPDATE questions SET difficulty = ?, text = ?,
+                    option0 = ?, option1 = ?, option2 = ?, option3 = ?, correct_index = ?,
+                    topic_id = ?, source_refs = ?
+                WHERE
+                """ + EXPECTED_QUESTION;
+
     @Override
     public synchronized void insertDraft(String text, List<String> options, int correctIndex, Difficulty difficulty) {
         insertValidatedDraft(new Question(1, text, options, correctIndex, difficulty));
@@ -341,12 +348,7 @@ public final class SqliteQuestionRepository
         if (expected.getId() != replacement.getId()) {
             throw new IllegalArgumentException("Question ID cannot change.");
         }
-        executeQuestionChange("""
-                UPDATE questions SET difficulty = ?, text = ?,
-                    option0 = ?, option1 = ?, option2 = ?, option3 = ?, correct_index = ?,
-                    topic_id = ?, source_refs = ?
-                WHERE
-                """ + EXPECTED_QUESTION, statement -> {
+        executeQuestionChange(REPLACE_QUESTION, statement -> {
                     bindQuestion(statement, 1, replacement, false);
                     bindQuestion(statement, 10, expected, true);
                 }, "Question changed or was deleted. Reopen management to reload.", preview);
@@ -478,6 +480,35 @@ public final class SqliteQuestionRepository
         connection.setAutoCommit(true);
     }
 
+    // Frozen eight-column seed from before the course-material revision.
+    // The SQL predicate also requires UNCLASSIFIED and empty references.
+    private static Question previousSeed(int id) {
+        return switch (id) {
+            case 22 -> new Question(22,
+                    "Discount rules must be selectable per order without subclassing Order. New rules should not require editing its calculation method. Which design fits?",
+                    List.of("Store one global discount in a Singleton",
+                            "Delegate to a Strategy supplied for each order",
+                            "Wrap all rules in a Facade with a fixed switch",
+                            "Clone the order using Prototype before pricing"),
+                    1, Difficulty.HARD);
+            case 28 -> new Question(28,
+                    "A changed requirement affects several modules. The team must identify linked tests and spot requirements with no tests. Which record supports both tasks?",
+                    List.of("A list of commits ordered by date",
+                            "A summary of total branch coverage",
+                            "A dependency graph of modules alone",
+                            "A matrix linking requirement IDs to modules and test cases"),
+                    3, Difficulty.HARD);
+            case 42 -> new Question(42,
+                    "A question bank update fails after some rows have been written. Which design best preserves the previously saved valid bank?",
+                    List.of("Ignore the failure and display a success message",
+                            "Commit each row separately and retry only the failed row",
+                            "Perform the entire update in one transaction and roll it back on failure",
+                            "Delete the existing bank and rebuild it from default questions"),
+                    2, Difficulty.HARD);
+            default -> null;
+        };
+    }
+
     /**
      * Backfill only unchanged legacy rows. Compare the full original content under
      * the write lock, never just an ID that may have been reused by an administrator.
@@ -488,7 +519,8 @@ public final class SqliteQuestionRepository
         String sql = "UPDATE questions SET topic_id = ?, source_refs = ? WHERE " + EXPECTED_QUESTION;
         try (Connection connection = openExisting()) {
             connection.setAutoCommit(false);
-            try (var update = connection.prepareStatement(sql)) {
+            try (var update = connection.prepareStatement(sql);
+                 var replace = connection.prepareStatement(REPLACE_QUESTION)) {
                 for (Question q : seed) {
                     if (q.getTopic() == TopicId.UNCLASSIFIED) continue;
                     update.setString(1, q.getTopic().name());
@@ -497,8 +529,16 @@ public final class SqliteQuestionRepository
                             q.getCorrectOptionIndex(), q.getDifficulty());
                     bindQuestion(update, 3, legacy, true);
                     update.addBatch();
+
+                    Question previous = previousSeed(q.getId());
+                    if (previous != null) {
+                        bindQuestion(replace, 1, q, false);
+                        bindQuestion(replace, 10, previous, true);
+                        replace.addBatch();
+                    }
                 }
                 update.executeBatch();
+                replace.executeBatch();
                 connection.commit();
             } catch (SQLException | RuntimeException failure) {
                 rollback(connection, failure);

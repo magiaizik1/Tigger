@@ -93,4 +93,51 @@ class DefaultQuestionMetadataTest {
         runWithSeed("broken row", "load");
         assertEquals("Existing", database().loadAll().getFirst().getText());
     }
+
+    private static final String PREVIOUS = """
+            22\tHARD\t1\tDiscount rules must be selectable per order without subclassing Order. New rules should not require editing its calculation method. Which design fits?\tStore one global discount in a Singleton\tDelegate to a Strategy supplied for each order\tWrap all rules in a Facade with a fixed switch\tClone the order using Prototype before pricing
+            28\tHARD\t3\tA changed requirement affects several modules. The team must identify linked tests and spot requirements with no tests. Which record supports both tasks?\tA list of commits ordered by date\tA summary of total branch coverage\tA dependency graph of modules alone\tA matrix linking requirement IDs to modules and test cases
+            42\tHARD\t2\tA question bank update fails after some rows have been written. Which design best preserves the previously saved valid bank?\tIgnore the failure and display a success message\tCommit each row separately and retry only the failed row\tPerform the entire update in one transaction and roll it back on failure\tDelete the existing bank and rebuild it from default questions
+            """;
+
+    private String bundledSeed() throws Exception {
+        try (var stream = Model.Question.class.getResourceAsStream("questions.tsv")) {
+            return new String(stream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+    }
+
+    @Test
+    void upgradesAllThreeOriginalsWithVerifiedExplanationsAcrossRestarts() throws Exception {
+        String current = bundledSeed();
+        runWithSeed(PREVIOUS, "load");
+        runWithSeed(current, "load");
+        runWithSeed(current, "load");
+        var bank = database().loadAll();
+        assertEquals(List.of(22, 28, 42), bank.stream().map(Question::getId).toList());
+        var corpus = Model.Bonus.CourseCorpus.loadBundled();
+        for (var q : bank) {
+            assertNotEquals(TopicId.UNCLASSIFIED, q.getTopic());
+            assertFalse(q.getSources().isEmpty());
+            assertTrue(corpus.explanationFor(q).isPresent());
+        }
+    }
+
+    @Test
+    void replacementsRespectEditedOptionsAnswersAndMetadata() throws Exception {
+        runWithSeed(PREVIOUS, "load");
+        var db = database();
+        var old = db.loadAll();
+        var a = old.get(0);
+        var b = old.get(1);
+        var c = old.get(2);
+        db.replaceQuestion(a, new Question(22, a.getText(), a.getOptions().reversed(), 1, Difficulty.HARD));
+        db.replaceQuestion(b, new Question(28, b.getText(), b.getOptions(), 0, Difficulty.HARD));
+        db.replaceQuestion(c, new Question(42, c.getText(), c.getOptions(), 2, Difficulty.HARD, TopicId.REVIEWS, REFS));
+        runWithSeed(bundledSeed(), "load");
+        var bank = db.loadAll();
+        assertEquals(a.getOptions().reversed(), bank.get(0).getOptions());
+        assertEquals(0, bank.get(1).getCorrectOptionIndex());
+        assertEquals(c.getText(), bank.get(2).getText());
+        assertEquals(REFS, bank.get(2).getSources());
+    }
 }
