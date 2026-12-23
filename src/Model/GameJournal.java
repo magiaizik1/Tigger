@@ -58,6 +58,8 @@ public final class GameJournal {
     // All access to the mutable append-only portion is synchronized.
     private final List<Entry> entries = new ArrayList<>();
     private final Set<UUID> commandIds = new HashSet<>();
+    // A completed or abandoned session is replay-only. The marker belongs to the last entry.
+    private boolean finished;
 
     /**
      * A command already accepted by the engine, active milliseconds after it,
@@ -160,6 +162,31 @@ public final class GameJournal {
      * advances the version once, starting at expectedVersion == 0.
      */
     public synchronized void append(Entry entry) {
+        append(entry, false);
+    }
+
+    /**
+     * Engine entry point: bind the terminal marker to the same accepted
+     * snapshot as the digest. A normal win and abandonment are both terminal.
+     */
+    public synchronized void append(Command command, GameSnapshot snapshot) {
+        Objects.requireNonNull(command, "Command is required");
+        Objects.requireNonNull(snapshot, "Snapshot is required");
+        if (!gameId.equals(snapshot.gameId())
+                || !startedAt.equals(snapshot.startedAt())
+                || spec.difficulty() != snapshot.difficulty()
+                || snapshot.abandoned() != (command.type() == BonusContracts.CommandType.ABANDON)) {
+            throw new IllegalArgumentException("Snapshot does not belong to this committed session command");
+        }
+        append(Entry.fromSnapshot(command, snapshot), terminal(snapshot));
+    }
+
+    /**
+     * Restores an entry and its explicit terminal marker from durable storage.
+     * Use the snapshot overload for live accepted commands. The digest itself
+     * is not reversible; only the engine can establish whether a move won.
+     */
+    public synchronized void append(Entry entry, boolean terminal) {
         Objects.requireNonNull(entry, "Journal entry is required");
         Command command = entry.command();
         if (commandIds.contains(command.commandId())) {
@@ -171,9 +198,8 @@ public final class GameJournal {
         if (!entries.isEmpty() && entry.activeMillis() < entries.getLast().activeMillis()) {
             throw new IllegalArgumentException("Active game time cannot decrease");
         }
-        if (!entries.isEmpty() && entries.getLast().command().type()
-                == BonusContracts.CommandType.ABANDON) {
-            throw new IllegalStateException("An abandoned session cannot accept more commands");
+        if (finished) {
+            throw new IllegalStateException("A finished or abandoned session cannot accept more commands");
         }
         if (command.actor() != null && !hasSeat(command.actor())) {
             throw new IllegalArgumentException("Command actor is not a session participant");
@@ -186,6 +212,14 @@ public final class GameJournal {
 
         entries.add(entry);
         commandIds.add(command.commandId());
+        finished = terminal || command.type() == BonusContracts.CommandType.ABANDON;
+    }
+
+    /** True when the journal is terminal and may be replayed but not resumed. */
+    public synchronized boolean isFinished() { return finished; }
+
+    private static boolean terminal(GameSnapshot snapshot) {
+        return snapshot.abandoned() || snapshot.phase() == TurnPhase.GAME_FINISHED;
     }
 
     private boolean hasSeat(PlayerColor color) {
@@ -209,7 +243,7 @@ public final class GameJournal {
         GameJournal copy = new GameJournal(rulesVersion, gameId, startedAt, seed,
                 spec, frozenBank, statsAtStart);
         for (int i = 0; i < count; i++) {
-            copy.append(entries.get(i));
+            copy.append(entries.get(i), finished && i == entries.size() - 1);
         }
         return copy;
     }
@@ -231,6 +265,7 @@ public final class GameJournal {
                 || spec.difficulty() != reconstructed.difficulty()
                 || reconstructed.version() != commandCount
                 || reconstructed.elapsedMillis() != expected.activeMillis()
+                || terminal(reconstructed) != (finished && commandCount == entries.size())
                 || !expected.stateDigest().equals(digest(reconstructed))) {
             throw new IllegalStateException("Reconstructed game state differs at command " + commandCount);
         }
