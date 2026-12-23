@@ -187,8 +187,7 @@ class StartViewBonusTest {
                     legend.getBounds(), view);
             assertTrue(menuBounds.x + menuBounds.width <= legendBounds.x, "Guide overlaps menu");
             assertTrue(menu.getViewport().getExtentSize().height > 0);
-            assertEquals(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER,
-                    menu.getHorizontalScrollBarPolicy());
+            assertFalse(menu.getHorizontalScrollBar().isVisible(), "Normal text must not need horizontal scrolling");
         });
     }
 
@@ -201,8 +200,7 @@ class StartViewBonusTest {
             Rectangle viewport = menu.getViewport().getViewRect();
             assertTrue(viewport.height > 0);
             assertTrue(menu.getViewport().getViewSize().height >= viewport.height);
-            assertEquals(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER,
-                    menu.getHorizontalScrollBarPolicy());
+            assertFalse(menu.getHorizontalScrollBar().isVisible(), "Normal text must not need horizontal scrolling");
 
             List<String> labels = new ArrayList<>(bonusActions(view).keySet());
             labels.addAll(List.of("New Game", "Game History", "Question Management"));
@@ -236,6 +234,40 @@ class StartViewBonusTest {
                     "Stacked guide overlaps menu");
             assertTrue(legendBounds.width > 0 && legendBounds.height > 0);
             assertTrue(legendBounds.y + legendBounds.height <= view.getHeight());
+        });
+    }
+
+    @Test
+    void doubleTextSizeReflowsButtonsWithoutClippingAndPreservesScrollAccess() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            StartView view = new StartView();
+            for (JLabel label : components(view, JLabel.class)) {
+                label.setFont(label.getFont().deriveFont(label.getFont().getSize2D() * 2));
+            }
+            for (JButton button : components(view, JButton.class)) {
+                button.setFont(button.getFont().deriveFont(button.getFont().getSize2D() * 2));
+            }
+            List<String> names = new ArrayList<>(bonusActions(view).keySet());
+            names.addAll(List.of("New Game", "Game History", "Question Management"));
+            for (Dimension size : List.of(new Dimension(1050, 730), new Dimension(660, 680),
+                    new Dimension(480, 600), new Dimension(1050, 730))) {
+                layout(view, size);
+                JScrollPane menu = menuScroll(view);
+                Component body = menu.getViewport().getView();
+                for (String name : names) {
+                    JButton button = button(view, name);
+                    int textWidth = button.getFontMetrics(button.getFont()).stringWidth(name)
+                            + button.getInsets().left + button.getInsets().right;
+                    int textHeight = button.getFontMetrics(button.getFont()).getHeight()
+                            + button.getInsets().top + button.getInsets().bottom;
+                    assertTrue(button.getWidth() >= textWidth, size + " truncated " + name);
+                    assertTrue(button.getHeight() >= textHeight, size + " clipped height " + name);
+                    Rectangle bounds = SwingUtilities.convertRectangle(button.getParent(), button.getBounds(), body);
+                    assertTrue(new Rectangle(0, 0, body.getWidth(), body.getHeight()).contains(bounds), name);
+                    button.scrollRectToVisible(new Rectangle(0, 0, button.getWidth(), button.getHeight()));
+                    assertTrue(menu.getViewport().getViewRect().intersects(bounds), name + " not reachable");
+                }
+            }
         });
     }
 
