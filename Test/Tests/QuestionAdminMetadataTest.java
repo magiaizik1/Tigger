@@ -93,4 +93,24 @@ class QuestionAdminMetadataTest {
                 Difficulty.EASY, TopicId.REVIEWS, refs));
         assertEquals(0, repository.writes);
     }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void legacyFormAndImmediateEditRetainExistingReferences() {
+        var legacy = new QuestionAdminService(repository, auth);
+        var original = new Question(1, "Original", options, 1, Difficulty.EASY, TopicId.REVIEWS, refs);
+        repository.data = List.of(original);
+        var impact = QuestionBankImpact.from(repository.data);
+        var preview = new QuestionBankImpact.Preview(impact, impact);
+        var edit = new Question(1, "Edited", options, 2, Difficulty.EASY);
+        legacy.updateQuestion(session, original, edit, preview);
+        var after = repository.data.getFirst();
+        assertEquals(refs, after.getSources());
+        assertEquals("Edited", after.getText());
+        assertThrows(IllegalArgumentException.class, () -> legacy.updateQuestion(session, original, edit, preview));
+        legacy.updateQuestion(session, new Question(1, "Edited again", options, 3, Difficulty.EASY));
+        assertEquals("Edited again", repository.data.getFirst().getText());
+        assertEquals(TopicId.REVIEWS, repository.data.getFirst().getTopic());
+        assertEquals(refs, repository.data.getFirst().getSources());
+    }
 }
