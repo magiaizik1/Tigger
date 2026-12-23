@@ -1,4 +1,4 @@
-package Model.Bonus;
+package Model;
 
 import java.util.Arrays;
 import java.util.EnumMap;
@@ -6,8 +6,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
-import Model.Bonus.LearningContracts.SourceRef;
-import Model.TextValidation;
+import Model.LearningContracts.SourceRef;
 
 /** A snapshot of labels and verified references supplied by the course corpus. */
 public final class TopicCatalog {

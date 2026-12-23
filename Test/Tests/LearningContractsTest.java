@@ -1,7 +1,7 @@
 package Tests;
 
+import static Model.TopicId.*;
 import static org.junit.jupiter.api.Assertions.*;
-import static Model.Bonus.TopicId.*;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -10,8 +10,8 @@ import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
 
-import Model.Bonus.LearningContracts.*;
 import Model.Difficulty;
+import Model.LearningContracts.*;
 
 class LearningContractsTest {
     private final UUID profile = UUID.randomUUID();

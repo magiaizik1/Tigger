@@ -2,9 +2,10 @@ package View;
 
 import Model.Difficulty;
 import Model.Question;
-import Model.Bonus.TopicCatalog;
-import Model.Bonus.TopicId;
-import Model.Bonus.LearningContracts.SourceRef;
+import Model.TopicCatalog;
+import Model.TopicId;
+import Model.LearningContracts.SourceRef;
+
 import java.util.Optional;
 import javax.swing.*;
 import javax.swing.table.DefaultTableModel;

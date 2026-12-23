@@ -1,4 +1,4 @@
-package Model.Bonus;
+package Model;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -13,10 +13,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
-import Model.Bonus.LearningContracts.AnswerAttempt;
-import Model.Bonus.LearningContracts.LearningReport;
-import Model.Bonus.LearningContracts.TopicStats;
-import Model.StorageException;
+import Model.LearningContracts.AnswerAttempt;
+import Model.LearningContracts.LearningReport;
+import Model.LearningContracts.TopicStats;
 
 /**
  * Persistent learning history, independent of game rankings. Callers submit only

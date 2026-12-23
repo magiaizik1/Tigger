@@ -2,8 +2,7 @@ package Model;
 
 import java.util.List;
 
-import Model.Bonus.LearningContracts.SourceRef;
-import Model.Bonus.TopicId;
+import Model.LearningContracts.SourceRef;
 
 /**
  * Defines the storage operations available to the question service.

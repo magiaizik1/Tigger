@@ -1,14 +1,5 @@
-package Model.Bonus;
+package Model;
 
-import Model.BoardPosition;
-import Model.Difficulty;
-import Model.PendingEventType;
-import Model.PlayerColor;
-import Model.RollKind;
-import Model.SquareType;
-import Model.TextValidation;
-import Model.TokenState;
-import Model.TurnPhase;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;

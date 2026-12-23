@@ -17,8 +17,8 @@ import Model.Question;
 import Model.QuestionBankImpact;
 import Model.SqliteQuestionRepository;
 import Model.StorageException;
-import Model.Bonus.LearningContracts.SourceRef;
-import Model.Bonus.TopicId;
+import Model.TopicId;
+import Model.LearningContracts.SourceRef;
 
 class SqliteQuestionMetadataTest {
     @TempDir Path directory;

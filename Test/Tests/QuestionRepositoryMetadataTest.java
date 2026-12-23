@@ -8,8 +8,8 @@ import org.junit.jupiter.api.Test;
 
 import Model.Difficulty;
 import Model.Question;
-import Model.Bonus.LearningContracts.SourceRef;
-import Model.Bonus.TopicId;
+import Model.TopicId;
+import Model.LearningContracts.SourceRef;
 import Tests.OfriTestSupport.MemoryRepository;
 
 class QuestionRepositoryMetadataTest {

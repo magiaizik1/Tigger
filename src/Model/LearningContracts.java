@@ -1,12 +1,9 @@
-package Model.Bonus;
+package Model;
 
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
-
-import Model.Difficulty;
-import Model.TextValidation;
 
 /** Immutable data exchanged by game, practice, tutoring and administration. */
 public final class LearningContracts {
