@@ -141,6 +141,14 @@ function validColors(values, humans) {
     return Array.isArray(values) && new Set(values).size === values.length
         && values.every(color => humans.includes(color));
 }
+function validRoomGame(room) {
+    if (!Object.hasOwn(room, 'game')) return false;
+    if (room.started === false) return room.game === null;
+    const game = room.game;
+    return room.started === true && game !== null && typeof game === 'object'
+        && !Array.isArray(game) && typeof game.gameId === 'string' && !!game.gameId.trim()
+        && validVersion(game.version);
+}
 function validateRoom(room, seat) {
     if (!room || room.code !== seat.code || !validVersion(room.roomVersion)
             || !room.lobby || ![2, 3, 4].includes(room.lobby.seatCount)
@@ -154,8 +162,7 @@ function validateRoom(room, seat) {
             || !validColors(room.connected, humanColors(room)) || !validColors(room.ready, humanColors(room))
             || !validColors(room.pauseVotes, humanColors(room))
             || !Array.isArray(room.recentEvents) || (room.notice != null && typeof room.notice !== 'string')
-            || typeof room.started !== 'boolean' || !Object.hasOwn(room, 'game') || room.started !== (room.game != null)
-            || (room.game && (typeof room.game.gameId !== 'string' || !room.game.gameId || !validVersion(room.game.version)))
+            || !validRoomGame(room)
             || !room.players.some(p => p.profileId === seat.profileId && p.color === seat.color && p.kind === 'HUMAN')) {
         throw new Error('The server returned an invalid room or seat.');
     }

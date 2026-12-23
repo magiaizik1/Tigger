@@ -125,6 +125,8 @@ class SpeechServiceTest {
                 });
                 assertTrue(entered.await(2, TimeUnit.SECONDS));
                 SwingUtilities.invokeAndWait(() -> speech.replaceWith("Current"));
+                assertNull(engine.started.poll(200, TimeUnit.MILLISECONDS),
+                        "A replacement must wait for a pending launcher");
             } finally {
                 release.countDown();
             }
@@ -344,6 +346,44 @@ class SpeechServiceTest {
             } finally { release.countDown(); }
             assertTrue(active.done.await(2, TimeUnit.SECONDS));
         }
+    }
+
+    @Test
+    void replacementWaitsForActualProcessExitWithoutBlockingEdt() throws Exception {
+        CountDownLatch terminationRequested = new CountDownLatch(1);
+        FakeProcess old = new FakeProcess() {
+            @Override public void destroy() {
+                // A real destroyForcibly() may return while the OS is still terminating.
+                destroyed = true;
+                terminationRequested.countDown();
+            }
+        };
+        FakeEngine engine = new FakeEngine();
+        AtomicInteger starts = new AtomicInteger();
+        try (SpeechService speech = new SpeechService(COMMAND,
+                args -> starts.getAndIncrement() == 0 ? old : engine.start(args))) {
+            speech.setEnabled(true);
+            speech.speak("Old screen");
+            assertEquals("Old screen", old.text());
+            CountDownLatch returned = new CountDownLatch(1);
+            SwingUtilities.invokeLater(() -> {
+                speech.replaceWith("New screen");
+                returned.countDown();
+            });
+            try {
+                assertTrue(returned.await(1, TimeUnit.SECONDS), "EDT must remain responsive");
+                assertTrue(terminationRequested.await(2, TimeUnit.SECONDS));
+                assertTrue(old.isAlive(), "Termination request alone does not mean exit");
+                assertNull(engine.started.poll(250, TimeUnit.MILLISECONDS),
+                        "Replacement must not start while the old process is alive");
+                assertEquals(1, starts.get());
+            } finally { old.finish(143); }
+            FakeProcess replacement = engine.next();
+            assertEquals("New screen", replacement.text());
+            assertFalse(old.isAlive());
+            assertEquals(2, starts.get());
+            replacement.finish(0);
+        } finally { old.finish(143); }
     }
 
     private static void awaitUnavailable(SpeechService speech) throws InterruptedException {

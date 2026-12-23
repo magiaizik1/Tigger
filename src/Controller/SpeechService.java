@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Queue;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
@@ -46,8 +47,8 @@ public final class SpeechService implements AutoCloseable {
         thread.setDaemon(true);
         return thread;
     });
-    // Each playback has a cancellable virtual worker; a blocked native pipe cannot
-    // monopolize the queue or the EDT. Cleanup is isolated from both.
+    // A cancellable worker isolates native I/O from the EDT. The serial drain
+    // may start another playback only after the previous process has stopped.
     private final long timeoutMillis;
     private final Queue<String> queue = new ArrayDeque<>();
     private final Command command;
@@ -164,7 +165,7 @@ public final class SpeechService implements AutoCloseable {
             activePlayback = playback;
         }
         try {
-            Thread.startVirtualThread(playback.task);
+            Thread.startVirtualThread(playback::run);
             if (!playback.task.get(timeoutMillis, TimeUnit.MILLISECONDS)) reportFailure(ticket);
         } catch (CancellationException ignored) {
             // Navigation, disable or close cancelled this operation.
@@ -175,6 +176,10 @@ public final class SpeechService implements AutoCloseable {
             playback.cancel();
             Thread.currentThread().interrupt();
         } finally {
+            // FutureTask cancellation is immediate; it does not confirm process exit.
+            // Wait only on the serial background drain, never on the EDT or under a monitor.
+            try { playback.stopped.await(); }
+            catch (InterruptedException failure) { Thread.currentThread().interrupt(); }
             synchronized (this) {
                 if (activePlayback == playback) activePlayback = null;
             }
@@ -183,6 +188,7 @@ public final class SpeechService implements AutoCloseable {
 
     private final class Playback {
         private final FutureTask<Boolean> task;
+        private final CountDownLatch stopped = new CountDownLatch(1);
         private Process process;
         private boolean cancelled;
         private boolean cleanupScheduled;
@@ -206,11 +212,24 @@ public final class SpeechService implements AutoCloseable {
                             && started.exitValue() == 0;
                     return success;
                 } finally {
-                    if (!success) {
+                    if (success) stopped.countDown();
+                    else {
                         synchronized (this) { scheduleCleanup(); }
                     }
                 }
             });
+        }
+
+        void run() {
+            try { task.run(); }
+            finally {
+                // Includes cancellation before launch, failed launch and an interrupted
+                // starter that never returned a process. A delayed starter must resolve
+                // before we can know whether it launched an obsolete process.
+                synchronized (this) {
+                    if (process == null) stopped.countDown();
+                }
+            }
         }
 
         synchronized void cancel() {
@@ -231,6 +250,17 @@ public final class SpeechService implements AutoCloseable {
                     doomed.destroyForcibly();
                 } catch (RuntimeException failure) {
                     LOG.fine("Unable to terminate narration process.");
+                }
+                // destroyForcibly may return before the process has really exited.
+                // Keep the gate closed even if termination failed and the process is alive.
+                try {
+                    for (;;) {
+                        try { doomed.waitFor(); break; }
+                        catch (InterruptedException ignored) { /* cleanup must confirm exit */ }
+                    }
+                    stopped.countDown();
+                } catch (RuntimeException failure) {
+                    LOG.warning("Unable to confirm narration process termination.");
                 } finally {
                     try { doomed.getOutputStream().close(); } catch (IOException | RuntimeException ignored) { }
                     try { doomed.getInputStream().close(); } catch (IOException | RuntimeException ignored) { }

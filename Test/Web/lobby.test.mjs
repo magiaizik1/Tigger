@@ -484,3 +484,33 @@ test('profile switch invalidates in-flight join receipt even if a transport igno
     assert.equal(joined.length, 0);
     assert.ok(action(root, 'join'));
 });
+
+test('malformed game snapshots cannot persist a seat, replace a valid room or hand off', () => {
+    setup();
+    const malformed = [
+        ...[false, 0, '', true, null, undefined, [], {}, {gameId: '', version: 1},
+            {gameId: '  ', version: 1}, {gameId: 'game'}, {gameId: 'game', version: -1},
+            {gameId: 'game', version: 1.5}, {gameId: 'game', version: '1'}]
+            .map(game => ({started: true, game})),
+        ...[false, 0, '', undefined, {gameId: 'game', version: 1}]
+            .map(game => ({started: false, game})),
+        {started: 'true', game: {gameId: 'game', version: 1}}
+    ];
+    for (const fields of malformed) {
+        assert.throws(() => controller.acceptReceipt(receipt(room(fields))), /invalid room/);
+        assert.equal(storage.has('tigger.roomSeat.v1'), false);
+        assert.equal(joined.length, 0);
+    }
+    controller.acceptReceipt(receipt(room({roomVersion: 1, ready: ['RED']})));
+    const before = storage.get('tigger.roomSeat.v1');
+    for (const fields of malformed) {
+        push(room({roomVersion: 10, ready: [], ...fields}));
+        assert.equal(storage.get('tigger.roomSeat.v1'), before);
+        assert.equal(action(root, 'ready').getAttribute('aria-pressed'), 'true');
+        assert.equal(joined.length, 0);
+    }
+    // Invalid high versions must not prevent a subsequent valid, lower version.
+    push(room({roomVersion: 2, started: true, game: {gameId: 'game', version: 0}}));
+    assert.equal(joined.length, 1);
+    assert.equal(joined[0].room.game.gameId, 'game');
+});
