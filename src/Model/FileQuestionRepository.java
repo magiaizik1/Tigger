@@ -4,6 +4,8 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.net.URLDecoder;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -12,6 +14,10 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
+
+import Model.Bonus.LearningContracts.SourceRef;
+import Model.Bonus.TopicId;
 
 /**
  * Reads a UTF-8 question bank from a packaged resource or a supplied file.
@@ -92,9 +98,9 @@ public final class FileQuestionRepository implements QuestionRepository {
         // Preserve trailing empty fields so Question can reject a missing final option.
         String[] fields = line.split("\t", -1);
 
-        if (fields.length != 8) {
+        if (fields.length != 8 && fields.length != 10) {
             throw new StorageException(
-                    "Expected eight columns on line " + lineNumber + ".");
+                    "Expected eight or ten columns on line " + lineNumber + ".");
         }
 
         try {
@@ -102,15 +108,46 @@ public final class FileQuestionRepository implements QuestionRepository {
             Difficulty difficulty = Difficulty.valueOf(fields[1]);
             int correctOptionIndex = Integer.parseInt(fields[2]);
 
-            return new Question(
-                    id,
-                    fields[3],
-                    List.of(fields[4], fields[5], fields[6], fields[7]),
-                    correctOptionIndex,
-                    difficulty);
+            var options = List.of(fields[4], fields[5], fields[6], fields[7]);
+            if (fields.length == 8) {
+                return new Question(id, fields[3], options, correctOptionIndex, difficulty);
+            }
+            TopicId topic = TopicId.valueOf(fields[8]);
+            if (topic == TopicId.UNCLASSIFIED) {
+                throw new IllegalArgumentException("An enriched seed row requires a course topic.");
+            }
+            return new Question(id, fields[3], options, correctOptionIndex, difficulty,
+                    topic, decodeSources(fields[9]));
         } catch (IllegalArgumentException failure) {
             throw new StorageException(
                     "Invalid question on line " + lineNumber + ".", failure);
         }
+    }
+
+    /**
+     * Shared TSV/SQLite format: file:page:heading separated by semicolons.
+     * Each text field uses UTF-8 form encoding so delimiters and tabs round-trip.
+     * An empty field is reserved for legacy database rows.
+     */
+    static String encodeSources(List<SourceRef> sources) {
+        return sources.stream().map(ref ->
+                URLEncoder.encode(ref.fileName(), StandardCharsets.UTF_8) + ":" + ref.page() + ":"
+                        + URLEncoder.encode(ref.heading(), StandardCharsets.UTF_8))
+                .collect(Collectors.joining(";"));
+    }
+
+    static List<SourceRef> decodeSources(String value) {
+        if (value.isEmpty()) return List.of();
+        List<SourceRef> sources = new ArrayList<>();
+        for (String item : value.split(";", -1)) {
+            String[] parts = item.split(":", -1);
+            if (parts.length != 3) throw new IllegalArgumentException("Invalid source reference.");
+            sources.add(new SourceRef(URLDecoder.decode(parts[0], StandardCharsets.UTF_8),
+                    Integer.parseInt(parts[1]), URLDecoder.decode(parts[2], StandardCharsets.UTF_8)));
+        }
+        if (!encodeSources(sources).equals(value)) {
+            throw new IllegalArgumentException("Invalid source reference encoding.");
+        }
+        return List.copyOf(sources);
     }
 }
