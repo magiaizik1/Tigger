@@ -278,6 +278,59 @@ class GameJournalTest {
                 GameJournal.digest(withPending(f.snapshot(2, null, null), chooseToken)));
     }
 
+    @Test
+    void committedWinningSnapshotMakesOnlyTheFullJournalReplayOnly() {
+        Fixture fixture = new Fixture();
+        GameJournal journal = journal();
+        GameSnapshot initialAction = fixture.snapshot(1, null, null);
+        journal.append(command(0, CommandType.ROLL, null, null, PlayerColor.RED), initialAction);
+        assertFalse(journal.isFinished());
+
+        Player winner = fixture.game.getCurrentPlayer();
+        winner.getTokens().forEach(Token::finish);
+        fixture.game.registerFinishedPlayer(winner);
+        fixture.turns.markGameFinished(fixture.game);
+        GameSnapshot won = fixture.snapshot(2, null, null);
+        journal.append(command(1, CommandType.SELECT_TOKEN, 10, null, PlayerColor.RED), won);
+
+        assertTrue(journal.isFinished());
+        assertDoesNotThrow(() -> journal.verifyState(2, won));
+        assertTrue(journal.copyThrough(2).isFinished());
+        assertFalse(journal.copyThrough(1).isFinished());
+        assertFalse(journal.copyThrough(0).isFinished());
+        assertThrows(IllegalStateException.class,
+                () -> journal.append(entry(2, 0, CommandType.PAUSE, null, null, null)));
+        assertEquals(2, journal.entries().size());
+    }
+
+    @Test
+    void replayOnlyMarkerMustAgreeWithTheReconstructedSnapshot() {
+        Fixture fixture = new Fixture();
+        GameSnapshot active = fixture.snapshot(1, null, null);
+        GameJournal journal = journal();
+        journal.append(Entry.fromSnapshot(command(0, CommandType.ROLL, null, null, PlayerColor.RED), active), true);
+        assertThrows(IllegalStateException.class, () -> journal.verifyState(1, active));
+    }
+
+    @Test
+    void abandonedJournalIsReplayOnlyEvenWithTheOriginalAppendOverload() {
+        GameJournal journal = journal();
+        journal.append(entry(0, 10, CommandType.ABANDON, null, null, null));
+        assertTrue(journal.isFinished());
+        assertTrue(journal.copyThrough(1).isFinished());
+        assertFalse(journal.copyThrough(0).isFinished());
+    }
+
+    @Test
+    void liveAppendRejectsAnAbandonCommandWithoutAnAbandonedSnapshot() {
+        GameJournal journal = journal();
+        GameSnapshot active = new Fixture().snapshot(1, null, null);
+        assertThrows(IllegalArgumentException.class,
+                () -> journal.append(command(0, CommandType.ABANDON, null, null, null), active));
+        assertFalse(journal.isFinished());
+        assertTrue(journal.entries().isEmpty());
+    }
+
     private static GameJournal journal() {
         return new GameJournal(1, GAME, START, SEED, SPEC, BANK, BASELINE);
     }
