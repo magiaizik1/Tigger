@@ -1,10 +1,10 @@
 package Tests;
 
 import Model.StorageException;
-import Model.Bonus.AccessProfile;
-import Model.Bonus.AccessProfile.ColorMode;
-import Model.Bonus.AccessProfile.TimingMode;
-import Model.Bonus.AccessibilityPreferences;
+import Model.AccessProfile;
+import Model.AccessProfile.ColorMode;
+import Model.AccessProfile.TimingMode;
+import Model.AccessibilityPreferences;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
