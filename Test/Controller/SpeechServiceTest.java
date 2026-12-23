@@ -1,4 +1,4 @@
-package Controller.Bonus;
+package Controller;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
