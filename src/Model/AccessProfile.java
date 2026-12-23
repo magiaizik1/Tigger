@@ -1,4 +1,4 @@
-package Model.Bonus;
+package Model;
 
 /** Immutable, per-user accessibility settings shared by desktop and web. */
 public record AccessProfile(int textPercent, int boardPercent, ColorMode colorMode,
