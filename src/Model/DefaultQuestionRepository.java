@@ -2,12 +2,16 @@ package Model;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Path;
 import java.util.List;
 
+import Model.Bonus.LearningContracts.SourceRef;
+import Model.Bonus.TopicId;
+
 /**
  * Provides a shared SQLite question repository.
- * The packaged question bank is used only during initial setup.
+ * Packaged metadata can enrich unchanged legacy questions without replacing user edits.
  */
 public final class DefaultQuestionRepository
         implements QuestionRepository {
@@ -63,23 +67,20 @@ public final class DefaultQuestionRepository
                         "The initialized question database is missing.");
             }
 
-            if (Files.exists(databasePath)) {
-
-                // Validate the existing database without replacing it.
-                repository.loadAll();
-
-            } else {
-
-                // Read the packaged question bank only on the first run.
-                List<Question> seed =
-                        new FileQuestionRepository().loadAll();
-
-                repository.initializeIfFirstRun(seed);
+            // The repository lock prevents reading a newly reserved, incomplete database.
+            boolean existing = Files.isRegularFile(databasePath);
+            FileQuestionRepository packaged = new FileQuestionRepository();
+            repository.initializeIfFirstRun(packaged::loadAll);
+            if (existing) {
+                enrichLegacyQuestions(packaged);
             }
 
-            if (!Files.exists(initializationMarker)) {
-
+            try {
                 Files.createFile(initializationMarker);
+            } catch (FileAlreadyExistsException alreadyInitialized) {
+                if (!Files.isRegularFile(initializationMarker)) {
+                    throw alreadyInitialized;
+                }
             }
 
             initialized = true;
@@ -90,6 +91,19 @@ public final class DefaultQuestionRepository
                     "Cannot initialize the question repository.",
                     failure);
         }
+    }
+
+    private void enrichLegacyQuestions(FileQuestionRepository packaged) {
+        List<Question> seed;
+        try {
+            seed = packaged.loadAll();
+        } catch (StorageException missingSeed) {
+            // A working local bank remains usable if optional enrichment is unavailable.
+            System.getLogger(DefaultQuestionRepository.class.getName()).log(
+                    System.Logger.Level.WARNING, "Packaged question metadata unavailable.", missingSeed);
+            return;
+        }
+        repository.applySeedMetadata(seed);
     }
 
     @Override
@@ -104,6 +118,13 @@ public final class DefaultQuestionRepository
     public void insertDraft(String text, List<String> options, int correctIndex, Difficulty difficulty) {
         ensureInitialized();
         repository.insertDraft(text, options, correctIndex, difficulty);
+    }
+
+    @Override
+    public void insertDraft(String text, List<String> options, int correctIndex, Difficulty difficulty,
+                            TopicId topic, List<SourceRef> sources) {
+        ensureInitialized();
+        repository.insertDraft(text, options, correctIndex, difficulty, topic, sources);
     }
 
     @Override

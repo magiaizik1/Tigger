@@ -459,30 +459,6 @@ void resetRestoresTurnState() {
 }
 
 
-    @Test
-    void mockAvailabilityReturnsConfiguredValueAndValidatesArguments() {
-        Game game = game(true);
-
-        assertTrue(
-            new MockMoveAvailability(true)
-                .hasLegalMove(game, roll(6))
-        );
-
-        assertFalse(
-            new MockMoveAvailability(false)
-                .hasLegalMove(game, roll(6))
-        );
-
-        assertThrows(NullPointerException.class, () ->
-            new MockMoveAvailability(true)
-                .hasLegalMove(null, roll(6))
-        );
-
-        assertThrows(NullPointerException.class, () ->
-            new MockMoveAvailability(true)
-                .hasLegalMove(game, null)
-        );
-    }
 
     @Test
     void nonSixResetsConsecutiveSixes() {

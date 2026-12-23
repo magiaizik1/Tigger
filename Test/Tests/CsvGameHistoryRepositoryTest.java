@@ -124,7 +124,7 @@ class CsvGameHistoryRepositoryTest {
     @Test
     void appendKeepsPriorRowsAndRoundTripsTwoThreeAndFourPlayers() {
         List<GameResult> expected = List.of(
-                result(List.of("A", "B"), Duration.ZERO),
+                result(List.of("Dana", "Dana"), Duration.ZERO),
                 result(List.of("C", "D", "E"), Duration.ofHours(1)),
                 result(List.of("F", "G", "H", "I"), Duration.ofSeconds(2)));
         expected.forEach(repository::append);
@@ -231,6 +231,25 @@ class CsvGameHistoryRepositoryTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "\u00A0", "\u2003", " \u00A0\u2003 ",
+            "\"\u00A0\"", "\"\u2003\"", "\" \u00A0\u2003 \""
+    })
+    void unicodeWhitespaceOnlyRankingFieldIsRejectedWithoutChangingHistory(String csvField) throws Exception {
+        var existing = result(List.of("A", "B"), Duration.ofSeconds(75));
+        repository.append(existing);
+        String invalidRow = UUID.randomUUID() + ",EASY,07/12/2026;12:00:00,A,"
+                + csvField + ",N/A,N/A,00:01:15\r\n";
+        Files.writeString(file, invalidRow, StandardOpenOption.APPEND);
+        byte[] original = Files.readAllBytes(file);
+
+        assertThrows(StorageException.class, repository::loadAll);
+        assertThrows(StorageException.class,
+                () -> repository.append(result(List.of("C", "D"), Duration.ZERO)));
+        assertArrayEquals(original, Files.readAllBytes(file));
+    }
+
     @Test
     void independentRepositoriesCanAppendToTheSameFileConcurrently() throws Exception {
         GameResult first = result(List.of("A", "B"), Duration.ZERO);
@@ -294,4 +313,27 @@ class CsvGameHistoryRepositoryTest {
     private static GameResult result(List<String> names, Duration duration) {
         return new GameResult(UUID.randomUUID(), Difficulty.EASY, START, names, duration);
     }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\u200B", "\u200E", "\uFEFF", "\uFE0F", "\u034F"})
+    void visuallyBlankRankInRawHistoryRejectsEntireFileAndPreservesBytes(String invisible) throws Exception {
+        String malformed = "2,EASY,07/12/2026;12:00:00,A," + invisible + ",N/A,N/A,00:00:10";
+        Files.writeString(file, HEADER + "\n" + STAFF_ROW + "\n" + malformed + "\n");
+        byte[] original = Files.readAllBytes(file);
+        assertThrows(StorageException.class, repository::loadAll);
+        assertThrows(StorageException.class, () -> repository.append(result(List.of("New", "Game"), Duration.ZERO)));
+        assertArrayEquals(original, Files.readAllBytes(file));
+    }
+
+    @Test
+    void hebrewNamesWithDirectionMarkersRoundTripUnchanged() {
+        List<String> names = List.of("\u200Eדנה", "דָנָה", "רוני");
+        GameResult completed = result(names, Duration.ofSeconds(65));
+        repository.append(completed);
+        GameResult loaded = new CsvGameHistoryRepository(file, ZoneOffset.UTC).loadAll().getFirst();
+        assertEquals(names, loaded.getRankedPlayerNames());
+        assertEquals(completed.getGameId(), loaded.getGameId());
+        assertEquals(completed.getDuration(), loaded.getDuration());
+    }
+
 }

@@ -36,6 +36,9 @@ import Model.GameStatePublisher;
 import Model.LandingResolver;
 import Model.MovementService;
 import Model.QuestionAdminService;
+import Model.Bonus.CourseCorpus;
+import Model.Bonus.TopicCatalog;
+import Model.StorageException;
 import Model.QuestionRepository;
 import Model.QuestionService;
 import Model.RouteResolver;
@@ -67,7 +70,18 @@ public final class Main {
     public static void main(String[] args) {
         // Configuration I/O is deliberately outside the EDT.
         configuredAuth = loadAdminAuth();
-        SwingUtilities.invokeLater(Main::createAndShowApplication);
+        var catalog = loadCourseCatalog();
+        SwingUtilities.invokeLater(() -> createAndShowApplication(catalog));
+    }
+
+    private static TopicCatalog loadCourseCatalog() {
+        try {
+            return CourseCorpus.loadBundled().catalog();
+        } catch (StorageException unavailable) {
+            System.getLogger(Main.class.getName()).log(System.Logger.Level.WARNING,
+                    "Course sources unavailable. Question edits are disabled.", unavailable);
+            return new TopicCatalog(java.util.Map.of(), java.util.Map.of());
+        }
     }
 
     // Package-private for integration tests; configuration is validated by Model.
@@ -75,31 +89,21 @@ public final class Main {
         return AdminAuthConfig.load().orElse(null);
     }
 
-    private static String adminSetupMessage() {
-        try {
-            Path path = AdminAuthConfig.getDefaultPath().toAbsolutePath();
-            if (java.nio.file.Files.notExists(path)) {
-                return "No administrator configuration was found at:\n" + path
-                        + "\nAn authorized administrator must run Controller.AdminSetupWindow"
-                        + "\nusing the same data directory, then restart TIGGER.";
-            }
-            return "Administrator access is unavailable. Restart TIGGER if setup just finished."
-                    + "\nOtherwise ask the administrator to check the file and permissions:\n" + path;
-        } catch (IllegalArgumentException | SecurityException ex) {
-            return "Check the tigger.dataDir setting and folder permissions, then restart TIGGER.";
-        }
-    }
-
-    private static void createAndShowApplication() {
+    private static void createAndShowApplication(TopicCatalog catalog) {
         openApplication(DefaultQuestionRepository.getInstance(),
                 new CsvGameHistoryRepository(Path.of("Game.csv"), ZoneOffset.UTC),
-                configuredAuth, new Dice());
+                configuredAuth, new Dice(), catalog);
     }
 
     /** Composition entry used by desktop startup and integration tests.
      * Dependencies are supplied without changing production event listeners. */
     static ApplicationWindow openApplication(QuestionRepository repository,
             GameHistoryRepository history, AdminAuthService auth, Dice dice) {
+        return openApplication(repository, history, auth, dice, null);
+    }
+
+    private static ApplicationWindow openApplication(QuestionRepository repository,
+            GameHistoryRepository history, AdminAuthService auth, Dice dice, TopicCatalog catalog) {
         if (!SwingUtilities.isEventDispatchThread()) {
             throw new IllegalStateException("Application creation must run on the EDT");
         }
@@ -141,13 +145,21 @@ public final class Main {
         screens.add(historyView, HISTORY);
 
         GameHistoryController historyController = new GameHistoryController(history, historyView);
-        QuestionAdminController adminController = auth == null ? null
-                : new QuestionAdminController(new QuestionAdminService(repository, auth),
-                    auth, loginView, adminView);
-        if (adminController != null) {
-            adminController.setNavigationActions(() -> cards.show(screens, ADMIN),
-                    () -> cards.show(screens, START));
+        // Keep one controller for this window; first-run setup can initialize it later.
+        class AdminAccess {
+            QuestionAdminController controller;
+
+            void configure(AdminAuthService configured) {
+                controller = new QuestionAdminController(
+                        catalog == null ? new QuestionAdminService(repository, configured)
+                                : new QuestionAdminService(repository, configured, catalog),
+                        configured, loginView, adminView);
+                controller.setNavigationActions(() -> cards.show(screens, ADMIN),
+                        () -> cards.show(screens, START));
+            }
         }
+        AdminAccess adminAccess = new AdminAccess();
+        if (auth != null) adminAccess.configure(auth);
         historyView.setBackAction(() -> {
             historyController.closeHistory();
             cards.show(screens, START);
@@ -157,11 +169,9 @@ public final class Main {
             historyController.showHistory();
         });
         startView.setAdminAction(() -> {
-            if (adminController == null) {
-                JOptionPane.showMessageDialog(screens,
-                        adminSetupMessage(),
-                        "Question Management", JOptionPane.ERROR_MESSAGE);
-                return;
+            if (adminAccess.controller == null) {
+                AdminSetupWindow.prompt(screens).ifPresent(adminAccess::configure);
+                if (adminAccess.controller == null) return;
             }
             loginView.clearPassword();
             cards.show(screens, ADMIN_LOGIN);
@@ -222,7 +232,7 @@ public final class Main {
         frame.addWindowListener(new WindowAdapter() {
             @Override
             public void windowClosing(WindowEvent event) {
-                if (adminController != null && adminController.isStorageBusy()) {
+                if (adminAccess.controller != null && adminAccess.controller.isStorageBusy()) {
                     JOptionPane.showMessageDialog(frame, "Please wait for the storage operation to finish.");
                     return;
                 }
@@ -233,7 +243,7 @@ public final class Main {
                             JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return;
 
                 // Recheck after modal confirmation; storage may have started.
-                if (adminController != null && adminController.isStorageBusy()) {
+                if (adminAccess.controller != null && adminAccess.controller.isStorageBusy()) {
                     JOptionPane.showMessageDialog(frame, "Please wait for the storage operation to finish.");
                     return;
                 }
@@ -241,7 +251,7 @@ public final class Main {
                 boolean left = tryLeaveGame(controller, () -> {
                     setupController.cancelPreparation();
                     historyController.closeHistory();
-                    if (adminController != null) adminController.handleLogout();
+                    if (adminAccess.controller != null) adminAccess.controller.handleLogout();
                     eventController.reset();
                     gameView.endGameDisplay();
                     publication.detach();

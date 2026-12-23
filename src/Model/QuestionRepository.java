@@ -2,6 +2,9 @@ package Model;
 
 import java.util.List;
 
+import Model.Bonus.LearningContracts.SourceRef;
+import Model.Bonus.TopicId;
+
 /**
  * Defines the storage operations available to the question service.
  */
@@ -40,6 +43,18 @@ public interface QuestionRepository {
     default void insertDraft(String text, List<String> options, int correctIndex, Difficulty difficulty) {
         synchronized (this) {
             insertQuestion(new Question(freeQuestionId(loadAll()), text, options, correctIndex, difficulty));
+        }
+    }
+
+    /** Insert a sourced draft without breaking legacy repository implementations. */
+    default void insertDraft(String text, List<String> options, int correctIndex, Difficulty difficulty,
+                             TopicId topic, List<SourceRef> sources) {
+        if (topic == null || topic == TopicId.UNCLASSIFIED) {
+            throw new IllegalArgumentException("A classified topic is required.");
+        }
+        synchronized (this) {
+            insertQuestion(new Question(freeQuestionId(loadAll()), text, options, correctIndex,
+                    difficulty, topic, sources));
         }
     }
 
@@ -110,6 +125,8 @@ public interface QuestionRepository {
                     && question.getText().equals(expected.getText())
                     && question.getDifficulty() == expected.getDifficulty()
                     && question.getOptions().equals(expected.getOptions())
+                    && question.getTopic() == expected.getTopic()
+                    && question.getSources().equals(expected.getSources())
                     && question.getCorrectOptionIndex() == expected.getCorrectOptionIndex()) {
                 return index;
             }

@@ -22,8 +22,13 @@ try {
 }
 ```
 
-The first launch must permit normal gameplay, but must not grant question management
-access without an administrator configuration. Close it before setup.
+The first launch must permit normal gameplay. Selecting Question Management
+opens the setup dialog when the administrator configuration is missing.
+Canceling must return to the menu; no question-management access is granted
+until the administrator logs in successfully. The setup and login sequence
+below can be completed without closing the game.
+
+The standalone alternatives below may be tested in separate clean directories.
 
 For the packaged terminal setup, from a real system terminal:
 
@@ -31,10 +36,10 @@ For the packaged terminal setup, from a real system terminal:
 & java "-Duser.home=$homeDir" "-Dtigger.dataDir=$configDir" -cp $jar Model.AdminPasswordSetup
 ```
 
-For the desktop setup, when the integrated release includes Controller.AdminSetupLauncher:
+For the desktop setup, using the integrated release:
 
 ```powershell
-& java "-Duser.home=$homeDir" "-Dtigger.dataDir=$configDir" -cp $jar Controller.AdminSetupLauncher
+& java "-Duser.home=$homeDir" "-Dtigger.dataDir=$configDir" -cp $jar Controller.AdminSetupWindow
 ```
 
 In Eclipse the desktop launcher may also be run as a Java Application, using the
@@ -43,23 +48,24 @@ arguments, source code, screenshots or the submission.
 
 ## Acceptance sequence
 
-1. Start the game without admin.properties. Verify normal EASY gameplay and
-   unavailable administrator access.
-2. Run a setup tool and enter mismatching password/confirmation values.
+1. Start the game without admin.properties. Verify normal EASY gameplay, open
+   Question Management, cancel setup and verify that no configuration was created.
+2. Open setup again and enter mismatching password/confirmation values.
    No configuration must be created. For the desktop prompt, cancel after the
    mismatch notification to check the file state.
 3. Repeat with a matching, newly chosen test password. Verify admin.properties
    exists in the temporary config directory; it must contain hash, salt and
    iteration parameters, not the entered password.
-4. Restart the game with the same isolated VM arguments and working directory.
+4. Verify the login screen opens immediately after in-app setup, without restarting.
    Verify incorrect password rejection and correct password acceptance.
    Open Question Management, then log out; verify access requires authentication again.
 5. Record a SHA-256 hash of the temporary admin.properties with Get-FileHash.
    Run setup again with a different test password. Verify it rejects overwriting
    the configuration. Compare the file hash and verify the original password
    still works after restarting.
-6. Repeat the setup acceptance sequence in a second fresh temporary directory
-   for the other supported setup tool.
+6. Restart with the same isolated VM arguments and verify normal login without
+   setup. In a separate directory with a malformed configuration, verify that
+   setup cannot overwrite it. Test the optional standalone tools in fresh directories.
 7. Close all test processes. Remove only the temporary directories created
    specifically for this test.
 
@@ -67,7 +73,8 @@ arguments, source code, screenshots or the submission.
 
 Record commit SHA, Java version, OS, tool tested, expected and actual outcomes.
 Capture dialogs or status messages only after password fields have been cleared.
-Run FirstRunAdminSetupTest and AdminAuthConfigTest in JUnit.
+Run FirstRunAdminSetupTest, AdminAuthConfigTest and the desktop first-run cases
+in MainExitGuardTest in JUnit.
 
 Status: procedure and automated coverage prepared. Desktop execution, mismatch
 prompts, actual game navigation and release acceptance must still be recorded on

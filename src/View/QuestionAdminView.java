@@ -2,6 +2,10 @@ package View;
 
 import Model.Difficulty;
 import Model.Question;
+import Model.Bonus.TopicCatalog;
+import Model.Bonus.TopicId;
+import Model.Bonus.LearningContracts.SourceRef;
+import java.util.Optional;
 import javax.swing.*;
 import javax.swing.table.DefaultTableModel;
 import javax.swing.table.DefaultTableCellRenderer;
@@ -314,6 +318,50 @@ public class QuestionAdminView extends JPanel {
     public void setUpdateAction(Runnable action) { updateAction = action; }
     public void setDeleteAction(IntConsumer action) { deleteAction = action; }
     public void setLogoutAction(Runnable action) { logoutAction = action; }
+    public record Evidence(TopicId topic, List<SourceRef> sources) {}
+
+    /** Each submission starts with no selection, even when editing an existing row. */
+    public Optional<Evidence> chooseEvidence(TopicCatalog catalog) {
+        var topics = catalog.selectableTopics();
+        if (topics.isEmpty()) {
+            showError("Course sources unavailable. Check the packaged course material before saving.");
+            return Optional.empty();
+        }
+        var topic = new JComboBox<>(topics.stream().map(catalog::label).toArray(String[]::new));
+        topic.setSelectedIndex(-1);
+        topic.getAccessibleContext().setAccessibleName("Course topic");
+        var sources = new JList<String>();
+        sources.getAccessibleContext().setAccessibleName("Supporting course pages");
+        sources.setVisibleRowCount(7);
+        topic.addActionListener(event -> {
+            sources.clearSelection();
+            int index = topic.getSelectedIndex();
+            sources.setListData(index < 0 ? new String[0] : catalog.sources(topics.get(index)).stream()
+                    .map(ref -> ref.heading() + "  —  " + ref.fileName() + ", p. " + ref.page())
+                    .toArray(String[]::new));
+        });
+        var panel = new JPanel(new BorderLayout(6, 6));
+        panel.add(topic, BorderLayout.NORTH);
+        var scroll = new JScrollPane(sources);
+        scroll.setPreferredSize(new Dimension(520, 160));
+        panel.add(scroll, BorderLayout.CENTER);
+        panel.add(new JLabel("Select the topic and pages that support this question and its answer."), BorderLayout.SOUTH);
+        if (!confirmEvidence(panel)) return Optional.empty();
+        if (topic.getSelectedIndex() < 0 || sources.isSelectionEmpty()) {
+            showError("Select a course topic and at least one supporting page.");
+            return Optional.empty();
+        }
+        var selected = topics.get(topic.getSelectedIndex());
+        var refs = catalog.sources(selected);
+        return Optional.of(new Evidence(selected,
+                java.util.Arrays.stream(sources.getSelectedIndices()).mapToObj(refs::get).toList()));
+    }
+
+    protected boolean confirmEvidence(JPanel panel) {
+        return JOptionPane.showConfirmDialog(this, panel, "Verify question sources",
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) == JOptionPane.OK_OPTION;
+    }
+
     public OptionalInt getSelectedQuestionId() {
         return selectedQuestionId == null ? OptionalInt.empty() : OptionalInt.of(selectedQuestionId);
     }

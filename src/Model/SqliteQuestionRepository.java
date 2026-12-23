@@ -3,6 +3,10 @@ package Model;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.util.function.Supplier;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -16,6 +20,9 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 
+import Model.Bonus.LearningContracts.SourceRef;
+import Model.Bonus.TopicId;
+
 /**
  * Stores questions in a local SQLite database.
  * Supports persistent storage and transactional replacement
@@ -25,6 +32,7 @@ public final class SqliteQuestionRepository
         implements QuestionRepository {
 
     private final Path databasePath;
+    private static final Object INITIALIZATION_MONITOR = new Object();
 
     private static final String CREATE_TABLE = """
             CREATE TABLE questions (
@@ -38,14 +46,16 @@ public final class SqliteQuestionRepository
                 option3 TEXT NOT NULL CHECK (length(trim(option3)) > 0),
                 correct_index INTEGER NOT NULL
                     CHECK (typeof(correct_index) = 'integer'
-                       AND correct_index BETWEEN 0 AND 3)
+                       AND correct_index BETWEEN 0 AND 3),
+                topic_id TEXT NOT NULL DEFAULT 'UNCLASSIFIED',
+                source_refs TEXT NOT NULL DEFAULT ''
             )
             """;
 
     private static final String SELECT_QUESTIONS = """
             SELECT id, typeof(id) AS id_type, difficulty, text,
                    option0, option1, option2, option3,
-                   correct_index,
+                   correct_index, topic_id, source_refs,
                    typeof(correct_index) AS correct_index_type
             FROM questions
             ORDER BY id
@@ -55,9 +65,9 @@ public final class SqliteQuestionRepository
             INSERT INTO questions (
                 id, difficulty, text,
                 option0, option1, option2, option3,
-                correct_index
+                correct_index, topic_id, source_refs
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
 
     public SqliteQuestionRepository(Path databasePath) {
@@ -71,16 +81,37 @@ public final class SqliteQuestionRepository
      * Creates and populates the database on the first run.
      * An existing database is validated rather than overwritten.
      */
-    public synchronized void initializeIfFirstRun(
-            List<Question> seed) {
+    public void initializeIfFirstRun(List<Question> seed) {
+        initializeIfFirstRun(() -> seed);
+    }
 
+    /** Seed is read only after an exclusive initialization lock confirms it is needed. */
+    void initializeIfFirstRun(Supplier<List<Question>> seed) {
+        synchronized (INITIALIZATION_MONITOR) {
+            try {
+                Path directory = Files.createDirectories(databasePath.getParent());
+                Path lockFile = directory.resolve(databasePath.getFileName() + ".init.lock");
+                try (FileChannel channel = FileChannel.open(lockFile,
+                        StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                     FileLock lock = channel.lock()) {
+                    initializeLocked(seed);
+                }
+            } catch (IOException | SecurityException failure) {
+                throw new StorageException("Cannot initialize the question database.", failure);
+            }
+        }
+    }
+
+    // The lock also covers validation of a file reserved by another process.
+    private synchronized void initializeLocked(Supplier<List<Question>> seed) {
         if (Files.exists(databasePath)) {
             loadAll();
             return;
         }
 
-        validateQuestions(seed);
-        List<Question> snapshot = List.copyOf(seed);
+        List<Question> supplied = seed.get();
+        validateQuestions(supplied);
+        List<Question> snapshot = List.copyOf(supplied);
 
         boolean created = false;
 
@@ -128,15 +159,17 @@ public final class SqliteQuestionRepository
     @Override
     public synchronized List<Question> loadAll() {
 
-        ensureDatabaseExists();
+        try (Connection connection = openExisting()) {
+            return readQuestions(connection);
+        } catch (SQLException | IllegalArgumentException | NullPointerException failure) {
+            throw new StorageException("Cannot load questions from the database.", failure);
+        }
+    }
 
+    private List<Question> readQuestions(Connection connection) throws SQLException {
         List<Question> questions = new ArrayList<>();
-
-        try (Connection connection = openConnection();
-             PreparedStatement statement =
-                     connection.prepareStatement(SELECT_QUESTIONS);
+        try (PreparedStatement statement = connection.prepareStatement(SELECT_QUESTIONS);
              ResultSet result = statement.executeQuery()) {
-
             while (result.next()) {
 
                 if (!"integer".equals(result.getString("id_type"))) {
@@ -189,7 +222,9 @@ public final class SqliteQuestionRepository
                         result.getString("text"),
                         options,
                         correctIndex,
-                        difficulty);
+                        difficulty,
+                        TopicId.valueOf(result.getString("topic_id")),
+                        FileQuestionRepository.decodeSources(result.getString("source_refs")));
 
                 questions.add(question);
             }
@@ -198,13 +233,6 @@ public final class SqliteQuestionRepository
 
             return List.copyOf(questions);
 
-        } catch (SQLException
-                | IllegalArgumentException
-                | NullPointerException failure) {
-
-            throw new StorageException(
-                    "Cannot load questions from the database.",
-                    failure);
         }
     }
 
@@ -219,9 +247,7 @@ public final class SqliteQuestionRepository
 
         List<Question> snapshot = List.copyOf(questions);
 
-        ensureDatabaseExists();
-
-        try (Connection connection = openConnection()) {
+        try (Connection connection = openExisting()) {
 
             connection.setAutoCommit(false);
 
@@ -255,15 +281,34 @@ public final class SqliteQuestionRepository
     private static final String EXPECTED_QUESTION = """
             id = ? AND difficulty = ? AND text = ?
             AND option0 = ? AND option1 = ? AND option2 = ? AND option3 = ?
-            AND correct_index = ?
+            AND correct_index = ? AND topic_id = ? AND source_refs = ?
             """;
+
+    private static final String REPLACE_QUESTION = """
+                UPDATE questions SET difficulty = ?, text = ?,
+                    option0 = ?, option1 = ?, option2 = ?, option3 = ?, correct_index = ?,
+                    topic_id = ?, source_refs = ?
+                WHERE
+                """ + EXPECTED_QUESTION;
 
     @Override
     public synchronized void insertDraft(String text, List<String> options, int correctIndex, Difficulty difficulty) {
-        // Validate before acquiring the database write lock.
-        Question draft = new Question(1, text, options, correctIndex, difficulty);
+        insertValidatedDraft(new Question(1, text, options, correctIndex, difficulty));
+    }
+
+    @Override
+    public synchronized void insertDraft(String text, List<String> options, int correctIndex,
+                                         Difficulty difficulty, TopicId topic, List<SourceRef> sources) {
+        if (topic == null || topic == TopicId.UNCLASSIFIED) {
+            throw new IllegalArgumentException("A classified topic is required.");
+        }
+        insertValidatedDraft(new Question(1, text, options, correctIndex, difficulty, topic, sources));
+    }
+
+    private void insertValidatedDraft(Question draft) {
         String sql = """
-                INSERT INTO questions (id, difficulty, text, option0, option1, option2, option3, correct_index)
+                INSERT INTO questions (id, difficulty, text, option0, option1, option2, option3, correct_index,
+                                       topic_id, source_refs)
                 SELECT CASE
                     WHEN COALESCE(MAX(id), 0) < 2147483647 THEN COALESCE(MAX(id), 0) + 1
                     ELSE (SELECT MIN(candidate) FROM (
@@ -272,7 +317,7 @@ public final class SqliteQuestionRepository
                         SELECT id + 1 FROM questions WHERE id < 2147483647
                     ) AS candidates
                     WHERE NOT EXISTS (SELECT 1 FROM questions AS existing WHERE existing.id = candidates.candidate))
-                END, ?, ?, ?, ?, ?, ?, ?
+                END, ?, ?, ?, ?, ?, ?, ?, ?, ?
                 FROM questions
                 HAVING COALESCE(MAX(id), 0) < 2147483647
                     OR NOT EXISTS (SELECT 1 FROM questions WHERE id = 1)
@@ -303,13 +348,9 @@ public final class SqliteQuestionRepository
         if (expected.getId() != replacement.getId()) {
             throw new IllegalArgumentException("Question ID cannot change.");
         }
-        executeQuestionChange("""
-                UPDATE questions SET difficulty = ?, text = ?,
-                    option0 = ?, option1 = ?, option2 = ?, option3 = ?, correct_index = ?
-                WHERE
-                """ + EXPECTED_QUESTION, statement -> {
+        executeQuestionChange(REPLACE_QUESTION, statement -> {
                     bindQuestion(statement, 1, replacement, false);
-                    bindQuestion(statement, 8, expected, true);
+                    bindQuestion(statement, 10, expected, true);
                 }, "Question changed or was deleted. Reopen management to reload.", preview);
     }
 
@@ -337,8 +378,7 @@ public final class SqliteQuestionRepository
 
     private void executeQuestionChange(String sql, StatementBinding binding, String conflictMessage,
                                        QuestionBankImpact.Preview preview) {
-        ensureDatabaseExists();
-        try (Connection connection = openConnection()) {
+        try (Connection connection = openExisting()) {
             connection.setAutoCommit(false);
             try (PreparedStatement statement = connection.prepareStatement(sql)) {
                 if (preview != null) {
@@ -387,7 +427,126 @@ public final class SqliteQuestionRepository
         for (String option : question.getOptions()) {
             statement.setString(index++, option);
         }
-        statement.setInt(index, question.getCorrectOptionIndex());
+        statement.setInt(index++, question.getCorrectOptionIndex());
+        statement.setString(index++, question.getTopic().name());
+        statement.setString(index, FileQuestionRepository.encodeSources(question.getSources()));
+    }
+
+    /** Upgrade legacy files on the first read or write, including direct repository use. */
+    private Connection openExisting() throws SQLException {
+        ensureDatabaseExists();
+        Connection connection = openConnection();
+        try {
+            if (!hasMetadata(connection)) migrate(connection);
+            return connection;
+        } catch (SQLException | RuntimeException failure) {
+            try {
+                connection.close();
+            } catch (SQLException closeFailure) {
+                failure.addSuppressed(closeFailure);
+            }
+            throw failure;
+        }
+    }
+
+    private boolean hasMetadata(Connection connection) throws SQLException {
+        try (var statement = connection.createStatement();
+             var rows = statement.executeQuery("""
+                     SELECT COUNT(*) FROM pragma_table_info('questions')
+                     WHERE name IN ('topic_id', 'source_refs')
+                     """)) {
+            rows.next();
+            int columns = rows.getInt(1);
+            if (columns == 1) throw new StorageException("Incomplete question metadata schema.");
+            return columns == 2;
+        }
+    }
+
+    private void migrate(Connection connection) throws SQLException {
+        connection.setAutoCommit(false);
+        try (var statement = connection.createStatement()) {
+            // Another process may have upgraded the table before we got the write lock.
+            statement.executeUpdate("UPDATE questions SET id = id WHERE 0");
+            if (!hasMetadata(connection)) {
+                statement.executeUpdate("ALTER TABLE questions ADD COLUMN topic_id TEXT NOT NULL DEFAULT 'UNCLASSIFIED'");
+                statement.executeUpdate("ALTER TABLE questions ADD COLUMN source_refs TEXT NOT NULL DEFAULT ''");
+                readQuestions(connection); // Invalid legacy rows must roll back both columns.
+            }
+            connection.commit();
+        } catch (SQLException | RuntimeException failure) {
+            rollback(connection, failure);
+            throw failure;
+        }
+        connection.setAutoCommit(true);
+    }
+
+    // Frozen eight-column seed from before the course-material revision.
+    // The SQL predicate also requires UNCLASSIFIED and empty references.
+    private static Question previousSeed(int id) {
+        return switch (id) {
+            case 22 -> new Question(22,
+                    "Discount rules must be selectable per order without subclassing Order. New rules should not require editing its calculation method. Which design fits?",
+                    List.of("Store one global discount in a Singleton",
+                            "Delegate to a Strategy supplied for each order",
+                            "Wrap all rules in a Facade with a fixed switch",
+                            "Clone the order using Prototype before pricing"),
+                    1, Difficulty.HARD);
+            case 28 -> new Question(28,
+                    "A changed requirement affects several modules. The team must identify linked tests and spot requirements with no tests. Which record supports both tasks?",
+                    List.of("A list of commits ordered by date",
+                            "A summary of total branch coverage",
+                            "A dependency graph of modules alone",
+                            "A matrix linking requirement IDs to modules and test cases"),
+                    3, Difficulty.HARD);
+            case 42 -> new Question(42,
+                    "A question bank update fails after some rows have been written. Which design best preserves the previously saved valid bank?",
+                    List.of("Ignore the failure and display a success message",
+                            "Commit each row separately and retry only the failed row",
+                            "Perform the entire update in one transaction and roll it back on failure",
+                            "Delete the existing bank and rebuild it from default questions"),
+                    2, Difficulty.HARD);
+            default -> null;
+        };
+    }
+
+    /**
+     * Backfill only unchanged legacy rows. Compare the full original content under
+     * the write lock, never just an ID that may have been reused by an administrator.
+     */
+    synchronized void applySeedMetadata(List<Question> seed) {
+        validateQuestions(seed);
+        if (seed.stream().noneMatch(q -> q.getTopic() != TopicId.UNCLASSIFIED)) return;
+        String sql = "UPDATE questions SET topic_id = ?, source_refs = ? WHERE " + EXPECTED_QUESTION;
+        try (Connection connection = openExisting()) {
+            connection.setAutoCommit(false);
+            try (var update = connection.prepareStatement(sql);
+                 var replace = connection.prepareStatement(REPLACE_QUESTION)) {
+                for (Question q : seed) {
+                    if (q.getTopic() == TopicId.UNCLASSIFIED) continue;
+                    update.setString(1, q.getTopic().name());
+                    update.setString(2, FileQuestionRepository.encodeSources(q.getSources()));
+                    Question legacy = new Question(q.getId(), q.getText(), q.getOptions(),
+                            q.getCorrectOptionIndex(), q.getDifficulty());
+                    bindQuestion(update, 3, legacy, true);
+                    update.addBatch();
+
+                    Question previous = previousSeed(q.getId());
+                    if (previous != null) {
+                        bindQuestion(replace, 1, q, false);
+                        bindQuestion(replace, 10, previous, true);
+                        replace.addBatch();
+                    }
+                }
+                update.executeBatch();
+                replace.executeBatch();
+                connection.commit();
+            } catch (SQLException | RuntimeException failure) {
+                rollback(connection, failure);
+                throw failure;
+            }
+        } catch (SQLException failure) {
+            throw new StorageException("Cannot apply packaged question metadata.", failure);
+        }
     }
 
     /**
@@ -424,23 +583,7 @@ public final class SqliteQuestionRepository
 
             for (Question question : questions) {
 
-                List<String> options = question.getOptions();
-
-                statement.setInt(1, question.getId());
-
-                statement.setString(
-                        2, question.getDifficulty().name());
-
-                statement.setString(3, question.getText());
-
-                statement.setString(4, options.get(0));
-                statement.setString(5, options.get(1));
-                statement.setString(6, options.get(2));
-                statement.setString(7, options.get(3));
-
-                statement.setInt(
-                        8, question.getCorrectOptionIndex());
-
+                bindQuestion(statement, 1, question, true);
                 statement.addBatch();
             }
 
@@ -485,7 +628,9 @@ public final class SqliteQuestionRepository
                         question.getText(),
                         question.getOptions(),
                         question.getCorrectOptionIndex(),
-                        question.getDifficulty());
+                        question.getDifficulty(),
+                        question.getTopic(),
+                        question.getSources());
 
             } catch (IllegalArgumentException failure) {
 

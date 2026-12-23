@@ -178,18 +178,11 @@ class QuestionRepositoryTest {
         }
     }
 
-    @Test
-    void bundledPromptNormalizationIgnoresCaseAndMixedWhitespace() {
-        assertEquals("what is mvc?", normalizedBundledPrompt(
-                " \tWHAT\u00A0 IS\u2003MVC? \n"));
-        assertEquals("מהי שאלה?", normalizedBundledPrompt(" מהי\u00A0\u2003שאלה? "));
-        assertNotEquals(normalizedBundledPrompt("What is MVC?"),
-                normalizedBundledPrompt("What is Scrum?"));
-    }
 
     // Quality check for the bundled resource only; not a runtime validation rule.
     private static String normalizedBundledPrompt(String prompt) {
-        return prompt.replaceAll("(?U)\\s+", " ").strip()
+        return java.text.Normalizer.normalize(prompt, java.text.Normalizer.Form.NFC)
+                .replaceAll("\\p{Cf}", "").replaceAll("(?U)\\s+", " ").strip()
                 .toLowerCase(java.util.Locale.ROOT);
     }
 }

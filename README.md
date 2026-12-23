@@ -80,9 +80,9 @@ The start screen provides **New Game**, **Game History** and **Question Manageme
   apply forward and backward movement effects according to question difficulty
   (one, two or three steps), subject to the movement rules.
 
-The proposed HARD finish presentation uses four owner-colored triangles in a
+The HARD finish presentation uses four owner-colored triangles in a
 3×3 area. This is a visual change only: all six logical home positions and exact
-finish rules remain unchanged. Final team approval and graphical acceptance are pending.
+finish rules remain unchanged.
 
 ### Surprise events
 
@@ -115,9 +115,15 @@ The administrator configuration is local to each installation:
   16-byte salt, a 256-bit hash and 600,000 iterations. No plaintext administrator
   password is embedded in the source code.
 
-Before using **Question Management** for the first time on a computer, create
-the local administrator configuration using the supplied Java setup utility.
-No Python installation is required.
+On a clean installation, open TIGGER and select **Question Management**.
+If the administrator configuration is missing, the application opens its setup
+dialog. The installation administrator enters and confirms a new password.
+After the configuration is saved, the normal login screen opens immediately.
+Canceling setup returns to the menu without granting access. Existing invalid
+or inaccessible configurations are not overwritten. No command-line setup,
+restart, or Python installation is required for the in-app flow.
+
+The following standalone setup utilities remain available if preferred.
 
 **From the packaged release:** open a system terminal in the directory containing
 `TIGGER.jar` (use the actual JAR filename if different), then run:
@@ -136,16 +142,20 @@ java -cp "bin;lib/*" Model.AdminPasswordSetup
 Replace `bin` if the Eclipse Java Build Path uses a different output directory.
 On macOS/Linux use `"bin:lib/*"` as the classpath instead.
 
-Use a system terminal, not the Eclipse Run console, because the utility requires
-`System.console()`. Enter a non-empty password and confirm it when prompted.
+Use a system terminal, not the Eclipse Run console, because the terminal
+utility requires `System.console()`. If you prefer a desktop setup, run
+`java -cp TIGGER.jar Controller.AdminSetupWindow` from the extracted release
+or run `Controller.AdminSetupWindow` as a Java Application in Eclipse.
+The legacy `Controller.AdminSetupLauncher` delegates to the same window.
+Enter a non-empty password and confirm it when prompted.
 Password characters are not displayed while typing. On success the utility
 prints `Administrator configuration created successfully.`
 
-The utility refuses to overwrite an existing configuration. Restart TIGGER,
+The standalone utility refuses to overwrite an existing configuration. Restart TIGGER,
 select **Question Management** and enter the password you chose. If you use the
 optional `tigger.dataDir` override, pass the same property to both the setup
-utility and the game. If the configuration is missing or invalid, administrator
-access remains disabled while ordinary games remain available.
+utility and the game. Administrator access requires successful login; an invalid configuration
+remains blocked while ordinary games remain available.
 
 Never commit administrator credentials or a personal `admin.properties` file.
 For assessment, arrange the administrator configuration and access instructions
@@ -165,12 +175,15 @@ The administrator and game share the same question repository. Changes are
 persisted to SQLite; each started game uses its own validated question snapshot.
 MEDIUM and HARD require at least 30 valid questions and every required difficulty level.
 EASY does not require the question bank. The runtime minimum is distinct from the
-submission requirement of at least 40 original questions.
-The proposed administrator policy warns before a change introduces or worsens a
+submission requirement of at least 40 original questions. The bundled release
+seed currently includes 42 questions. Existing installations keep their saved
+questions; evaluate the release seed using an isolated fresh user-home directory.
+The administrator policy warns before a change introduces or worsens a
 readiness deficit and requires explicit confirmation. If bank readiness changes
 before a mutation commits, the mutation is rejected and must be reviewed again.
-Repair operations remain available. Team approval of the warning policy is pending.
-Simultaneous first-run initialization by separate application processes is not verified.
+Repair operations remain available.
+SQLite initialization is serialized between repository instances and by a filesystem
+lock. Concurrent initialization within one JVM has automated regression coverage.
 A missing or invalid question bank prevents starting a game that requires
 unavailable questions. Existing database contents are not overwritten by the
 bundled seed on subsequent launches.

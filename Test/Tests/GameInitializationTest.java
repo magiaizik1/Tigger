@@ -1,4 +1,3 @@
-
 package Tests;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -184,30 +183,25 @@ class GameInitializationTest {
     }
     
 
-@Test
-void gameElapsedTimeProgresses() throws Exception {
-    Game game = createGame();
-
-    long initialSeconds = game.getElapsedSeconds();
-
-    long deadline = System.nanoTime()
-            + java.util.concurrent.TimeUnit.SECONDS.toNanos(4);
-
-    long laterSeconds = initialSeconds;
-
-    while (laterSeconds <= initialSeconds
-            && System.nanoTime() < deadline) {
-        Thread.sleep(50);
-        laterSeconds = game.getElapsedSeconds();
+    @Test
+    void gameElapsedTimeProgresses() {
+        java.util.concurrent.atomic.AtomicReference<java.time.Instant> now =
+                new java.util.concurrent.atomic.AtomicReference<>(java.time.Instant.EPOCH);
+        java.time.Clock clock = new java.time.Clock() {
+            @Override public java.time.ZoneId getZone() { return java.time.ZoneOffset.UTC; }
+            @Override public java.time.Clock withZone(java.time.ZoneId zone) { return this; }
+            @Override public java.time.Instant instant() { return now.get(); }
+        };
+        Game game = new Game(List.of(new Player("A", PlayerColor.RED, 0),
+                        new Player("B", PlayerColor.BLUE, 4)),
+                new BoardGenerator(new Random(11)).createBoard(Difficulty.EASY), Difficulty.EASY,
+                new MockMoveAvailability(true), clock);
+        assertEquals(0, game.getElapsedSeconds());
+        now.set(java.time.Instant.EPOCH.plusSeconds(1));
+        assertEquals(1, game.getElapsedSeconds());
+        now.set(java.time.Instant.EPOCH.plusSeconds(75));
+        assertEquals(75, game.getElapsedSeconds());
     }
-
-    assertTrue(
-        laterSeconds > initialSeconds,
-        "Elapsed game time should increase after the game starts"
-    );
-}
-
-
     @Test
     void gameRollCanBeSetAndCleared() {
         Game game = createGame();

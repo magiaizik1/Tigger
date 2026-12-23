@@ -13,6 +13,8 @@ import java.util.UUID;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -119,6 +121,12 @@ class GameResultTest {
             IllegalArgumentException.class,
             () -> make(Arrays.asList("A", null), duration)
         );
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\u00A0", "\u2003", " \u00A0\u2003 "})
+    void unicodeWhitespaceOnlyNameRejected(String blankName) {
+        assertThrows(IllegalArgumentException.class, () -> make(List.of("A", blankName), duration));
     }
 
     // UT-A-07
@@ -305,4 +313,17 @@ class GameResultTest {
 
      assertNotEquals(first, second);
  }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\u200B", "\u200E", "\uFEFF", "\uFE0F", "\u034F", "\u2800"})
+    void invisibleRankedNameCannotCreateResult(String name) {
+        assertThrows(IllegalArgumentException.class, () -> make(List.of("A", name), duration));
+    }
+
+    @Test
+    void validHebrewDirectionMarkersRemainLiteralInRanking() {
+        String name = "\u200Eדָנָה";
+        assertEquals(List.of(name, "A"), make(List.of(name, "A"), duration).getRankedPlayerNames());
+    }
+
 }

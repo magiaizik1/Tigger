@@ -1,0 +1,46 @@
+q01-1	MODELING_ARCHITECTURE	In a scoreboard the model holds scores, the view displays them and the controller handles a reset click.	Lecture04-ModelingRedminder_ArchiterctualDesign(1).pdf	60	Architecture Patterns: Model-View-Controller
+q02-1	LIFECYCLE_AGILE	A Scrum team uses a two-week Sprint to deliver a playable turn rather than a list of tasks alone.	Lecture01-Introduction(4).pdf	67	Key Points
+q03-1	TESTING_LIFECYCLE	Unit testing can check a single move calculation with fixed inputs before connecting the board.	Lecture07-SoftwareTesting-TestingDuringTheSoftwareLifeCycle(3).pdf	17	Development Testing
+q04-1	REVIEWS	In peer review, a teammate spots an off-by-one error by reading the proposed change.	Lecture03-Reviews(2).pdf	47	Types of Reviews
+q05-1	LIFECYCLE_AGILE	An agile team revises its next increment after players find the setup screen confusing.	Lecture01-Introduction(4).pdf	61	Introduction to Agile Software Development
+q06-1	REQUIREMENTS	Saving a completed game is a service. A maximum save time constrains that service.	Lecture02-Software Components in the Project Life Cycle(4).pdf	6	Requirements Engineering
+q07-1	MODELING_ARCHITECTURE	A player is an actor and reviewing past results is a use case.	Lecture04-ModelingRedminder_ArchiterctualDesign(1).pdf	18	Use Case Modeling
+q08-1	SOFTWARE_EVOLUTION	Adaptive maintenance might update file access after an operating system change.	Lecture08-SoftwareEvolution.pdf	37	Types of Maintenance
+q09-1	REQUIREMENTS	Exporting a report describes functionality. Exporting it within two seconds adds a quality constraint.	Lecture02-Software Components in the Project Life Cycle(4).pdf	11	Functional and Non-Functional Requirements
+q10-1	UI_DESIGN	A check mark after a successful save gives feedback. A disabled control instead limits an action.	Lecture05-DetailedDesign-UserInterface(3).pdf	65	Feedback
+q11-1	MODELING_ARCHITECTURE	A tax calculator has high cohesion when it only handles tax rules. Fonts belong to presentation.	Lecture05-DetailedDesign-UserInterface(3).pdf	10	Design Principles: Coupling and Cohesion
+q12-1	DESIGN_PATTERNS	With Observer, the score model notifies both a scoreboard and a statistics panel after a point.	Copy of Practice6_DesignPatterns.pptx.pdf	17	The Observer Pattern
+q13-1	WHITE_BLACK_TESTING	For ages 18 to 65, boundary tests include 17, 18, 65 and 66. A middle value alone misses both transitions.	Lecture06-SoftwareTesting-WhiteBlackBoxTesting(6).pdf	42	Equivalence Classes (EC) (cont.)
+q14-1	MODELING_ARCHITECTURE	In MVC the controller handles Roll, the model computes the result and the view displays it.	Lecture04-ModelingRedminder_ArchiterctualDesign(1).pdf	60	Architecture Patterns: Model-View-Controller
+q15-1	TESTING_LIFECYCLE	After updating question selection, rerun the old dice tests to catch a regression in turn handling.	Lecture07-SoftwareTesting-TestingDuringTheSoftwareLifeCycle(3).pdf	41	Regression Testing
+q16-1	MODELING_ARCHITECTURE	A sequence diagram can show the view requesting history, the controller calling storage and the result returning.	Lecture04-ModelingRedminder_ArchiterctualDesign(1).pdf	22	Sequence Diagrams
+q17-1	REVIEWS	In a walkthrough the author follows a sample roll of six through each design step while peers check the outcome.	Lecture03-Reviews(2).pdf	58	Walkthrough
+q18-1	DESIGN_PATTERNS	A Singleton gives two screens the same shared repository instance through one access point.	Lecture05-DetailedDesign-UserInterface(3).pdf	17	Singleton (Creational)
+q19-1	LIFECYCLE_AGILE	A Product Owner orders a request for a new board theme in the Product Backlog for future planning.	Lecture09-SoftwareQualityInfrastructureComponents(1).pdf	47	Change Management and Agile Methods
+q20-1	TESTING_LIFECYCLE	During acceptance testing a customer plays a full game to decide whether to accept the release.	Lecture07-SoftwareTesting-TestingDuringTheSoftwareLifeCycle(3).pdf	53	Types of User Testing
+q21-1	MODELING_ARCHITECTURE	A loadScores operation can hide whether scores come from a file or database. The caller sees only scores.	Lecture05-DetailedDesign-UserInterface(3).pdf	9	Design Principles: Abstraction, Modularity & Information Hiding
+q22-1	DESIGN_PATTERNS	Template Method fixes the order of roll, move and score while subclasses customize scoring. Observer would notify listeners.	Copy of Practice6_DesignPatterns.pptx.pdf	26	The Template Pattern
+q23-1	WHITE_BLACK_TESTING	With one if and no else, a test that skips the body covers a path missed by always entering it.	Lecture06-SoftwareTesting-WhiteBlackBoxTesting(6).pdf	21	Coverage Levels
+q24-1	REVIEWS	During an inspection the recorder logs a wrong index. The team moves to the next issue instead of drafting a fix together.	Lecture03-Reviews(2).pdf	68	Conducting the Review
+q24-2	REVIEWS	An inspection includes follow-up to check that the assigned corrections were made.	Lecture03-Reviews(2).pdf	70	Post Review Activities
+q25-1	MODELING_ARCHITECTURE	For the input [2, 1, 2], the sorting contract requires [1, 2, 2]. A set would silently lose one occurrence.	Lecture05-DetailedDesign-UserInterface(3).pdf	26	Key Points
+q26-1	SOFTWARE_EVOLUTION	Supporting a new operating system is adaptive maintenance. Adding a leaderboard is perfective maintenance.	Lecture08-SoftwareEvolution.pdf	37	Types of Maintenance
+q27-1	SOFTWARE_EVOLUTION	After many rule changes, consolidating duplicated conditions counters increasing complexity.	Lecture08-SoftwareEvolution.pdf	5	Lehman’s Laws
+q28-1	REQUIREMENTS	A traceability link from a save requirement to its storage design identifies where a change may have an impact.	Lecture02-Software Components in the Project Life Cycle(4).pdf	62	Requirements Management Planning
+q29-1	WHITE_BLACK_TESTING	For a discount starting at 50 with negative totals forbidden, representatives are -1, 20 and 60.	Lecture06-SoftwareTesting-WhiteBlackBoxTesting(6).pdf	42	Equivalence Classes (EC) (cont.)
+q30-1	SOFTWARE_EVOLUTION	Reengineering a legacy score service can recover the design, simplify the code and rebuild its documentation while preserving scores.	Lecture08-SoftwareEvolution.pdf	67	Software Reengineering
+q31-1	TESTING_LIFECYCLE	In TDD, first watch the new test fail, implement just enough scoring logic and rerun the suite.	Lecture07-SoftwareTesting-TestingDuringTheSoftwareLifeCycle(3).pdf	39	TDD Process Activities
+q32-1	DESIGN_PATTERNS	When closing one of two score panels, remove only its Observer registration. The second panel stays subscribed.	Copy of Practice6_DesignPatterns.pptx.pdf	19	The Observer Pattern (2)
+q32-2	DESIGN_PATTERNS	A subject that retains obsolete listeners can keep closed views in memory.	Copy of Practice6_DesignPatterns.pptx.pdf	21	The Observer Pattern (4)
+q33-1	SOFTWARE_EVOLUTION	Extracting repeated calculations into a helper without changing outputs is refactoring.	Lecture08-SoftwareEvolution.pdf	73	Refactoring
+q34-1	DESIGN_PATTERNS	A board factory method can return a common Board type while each subclass chooses a different concrete board.	Copy of Practice6_DesignPatterns.pptx.pdf	10	The Factory Method Pattern
+q34-2	DESIGN_PATTERNS	Different creators return the same abstract type to keep clients independent of concrete products.	Copy of Practice6_DesignPatterns.pptx.pdf	11	The Factory Method Pattern (1)
+q35-1	REQUIREMENTS	Two different maximum counts for the same match contradict each other. A missing limit would instead suggest incompleteness.	Lecture02-Software Components in the Project Life Cycle(4).pdf	14	Requirements Completeness and Consistency
+q36-1	UI_DESIGN	Disabling unavailable moves imposes constraints before a click. A message after the click is feedback.	Lecture05-DetailedDesign-UserInterface(3).pdf	67	Constraints
+q37-1	REVIEWS	A reviewer who notices an invalid array index by reading a loop performs a static inspection.	Lecture07-SoftwareTesting-TestingDuringTheSoftwareLifeCycle(3).pdf	13	Inspections and Testing
+q38-1	WHITE_BLACK_TESTING	For x greater than 5 and at most 8, try 5, 8 and 9. Each rejected value violates only one boundary.	Lecture06-SoftwareTesting-WhiteBlackBoxTesting(6).pdf	42	Equivalence Classes (EC) (cont.)
+q39-1	TESTING_LIFECYCLE	In JUnit two distinct strings with equal text can pass assertEquals. The same objects may fail assertSame because their identities differ.	Practice5_JUNIT_studs_drivers.pptx (1).pdf	34	Using the Wrong Assert
+q40-1	TESTING_LIFECYCLE	A driver invokes a scoring module and a stub returns a fixed reward in place of a missing dependency.	Lecture07-SoftwareTesting-TestingDuringTheSoftwareLifeCycle(3).pdf	28	Component (and Integration) Testing
+q41-1	REQUIREMENTS	A measurable response time target might require 99 of 100 results within two seconds. A vague speed goal has no pass condition.	Lecture02-Software Components in the Project Life Cycle(4).pdf	19	Usability Requirements
+q41-2	REQUIREMENTS	Response time measures the delay between a user action and a visible result.	Lecture02-Software Components in the Project Life Cycle(4).pdf	20	Metrics for Specifying Nonfunctional Requirements
+q42-1	MODELING_ARCHITECTURE	Both a shortcut and a button can reach the same MVC controller action. The model checks legality once and the views display the result.	Lecture04-ModelingRedminder_ArchiterctualDesign(1).pdf	60	Architecture Patterns: Model-View-Controller

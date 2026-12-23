@@ -2,6 +2,9 @@ package Model;
 
 import java.util.List;
 
+import Model.Bonus.LearningContracts.SourceRef;
+import Model.Bonus.TopicId;
+
 /**
  * An immutable quiz question with four answer options and one correct answer.
  * Answer indexes are zero-based (0–3).
@@ -13,9 +16,11 @@ public final class Question {
     private final List<String> options;
     private final int correctOptionIndex;
     private final Difficulty difficulty;
+    private final TopicId topic;
+    private final List<SourceRef> sources;
 
     /**
-     * Creates a question and preserves the supplied order of its answer options.
+     * Reads a legacy question that has no topic or source metadata.
      *
      * @throws IllegalArgumentException if the question ID is not positive,
      *         the question text or an option is blank or null,
@@ -25,11 +30,17 @@ public final class Question {
      */
     public Question(int id, String text, List<String> options,
                     int correctOptionIndex, Difficulty difficulty) {
-    	if (id <= 0) {
-    	    throw new IllegalArgumentException("Question ID must be positive.");
-    	}
+        this(id, text, options, correctOptionIndex, difficulty, TopicId.UNCLASSIFIED, List.of());
+    }
 
-        if (text == null || stripVisibleWhitespace(text).isEmpty()) {
+    /** Classified questions require evidence. Only legacy questions may omit it. */
+    public Question(int id, String text, List<String> options, int correctOptionIndex,
+                    Difficulty difficulty, TopicId topic, List<SourceRef> sources) {
+        if (id <= 0) {
+            throw new IllegalArgumentException("Question ID must be positive.");
+        }
+
+        if (!TextValidation.hasVisibleContent(text)) {
             throw new IllegalArgumentException("Question text is required.");
         }
 
@@ -38,14 +49,13 @@ public final class Question {
         }
 
         for (String option : options) {
-            if (option == null || stripVisibleWhitespace(option).isEmpty()) {
+            if (!TextValidation.hasVisibleContent(option)) {
                 throw new IllegalArgumentException("Answer options must contain text.");
             }
         }
 
         long distinctOptions = options.stream()
-                .map(Question::stripVisibleWhitespace)
-                .map(option -> option.toLowerCase(java.util.Locale.ROOT))
+                .map(TextValidation::comparisonKey)
                 .distinct()
                 .count();
         if (distinctOptions != options.size()) {
@@ -60,6 +70,12 @@ public final class Question {
             throw new IllegalArgumentException("Question difficulty is required.");
         }
 
+        if (topic == null || sources == null || (topic == TopicId.UNCLASSIFIED) != sources.isEmpty()) {
+            throw new IllegalArgumentException("Provide both a course topic and its sources, or neither.");
+        }
+
+        this.topic = topic;
+        this.sources = List.copyOf(sources);
         this.id = id;
         this.text = text;
         // Keep the answer order fixed so the correct index always refers to the same option.
@@ -68,27 +84,12 @@ public final class Question {
         this.difficulty = difficulty;
     }
 
-    private static boolean isVisibleWhitespace(int codePoint) {
-        return Character.isWhitespace(codePoint) || Character.isSpaceChar(codePoint);
+    public TopicId getTopic() {
+        return topic;
     }
 
-    private static String stripVisibleWhitespace(String value) {
-        int start = 0;
-        int end = value.length();
-
-        while (start < end) {
-            int codePoint = value.codePointAt(start);
-            if (!isVisibleWhitespace(codePoint)) break;
-            start += Character.charCount(codePoint);
-        }
-
-        while (end > start) {
-            int codePoint = value.codePointBefore(end);
-            if (!isVisibleWhitespace(codePoint)) break;
-            end -= Character.charCount(codePoint);
-        }
-
-        return value.substring(start, end);
+    public List<SourceRef> getSources() {
+        return sources;
     }
 
     public int getId() {

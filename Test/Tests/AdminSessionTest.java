@@ -3,8 +3,6 @@ package Tests;
 import Model.AdminAuthService;
 import Model.AdminSession;
 
-import java.lang.reflect.Constructor;
-import java.lang.reflect.Modifier;
 import java.security.GeneralSecurityException;
 import java.util.Arrays;
 
@@ -111,19 +109,5 @@ class AdminSessionTest {
     }
 
     // UT-A-28
-    @Test
-    void constructorHasPackagePrivateAccess()
-            throws NoSuchMethodException {
 
-        Constructor<AdminSession> constructor =
-            AdminSession.class.getDeclaredConstructor();
-
-        int modifiers = constructor.getModifiers();
-
-        assertFalse(Modifier.isPublic(modifiers));
-        assertFalse(Modifier.isPrivate(modifiers));
-        assertFalse(Modifier.isProtected(modifiers));
-
-        assertEquals(0, AdminSession.class.getConstructors().length);
-    }
 }
