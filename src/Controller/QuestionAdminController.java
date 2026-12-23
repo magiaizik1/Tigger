@@ -1,6 +1,10 @@
 package Controller;
 
 import Model.*;
+import Model.Bonus.QuestionSuggestionService;
+import Model.Bonus.LearningContracts.SourceRef;
+import Model.Bonus.TopicId;
+import View.Bonus.AdminSuggestionPanel;
 import View.AdminLoginView;
 import View.QuestionAdminView;
 import javax.swing.SwingUtilities;
@@ -20,6 +24,9 @@ public final class QuestionAdminController {
     private final QuestionAdminView adminView;
     private final Function<char[], Optional<AdminSession>> authenticate;
     private AdminSession session;
+    private QuestionSuggestionService suggestions;
+    private AdminSuggestionPanel suggestionPanel;
+    private SwingWorker<QuestionSuggestionService.Review, Void> pendingSuggestion;
     private boolean busy;
     private boolean loggingIn;
     private boolean questionBankLoaded;
@@ -46,8 +53,16 @@ public final class QuestionAdminController {
         loginView.setLoginAction(this::handleLogin);
         loginView.setCancelAction(this::handleLogout);
         adminView.setLogoutAction(this::handleLogout);
-        adminView.setAddAction(() -> handleAddDraft(adminView.getQuestionText(),
-                adminView.getAnswerOptions(), adminView.getCorrectIndex(), adminView.getSelectedDifficulty()));
+        adminView.setAddAction(() -> {
+            if (adminView.matchesDraft()) {
+                handleAddDraft(adminView.getQuestionText(), adminView.getAnswerOptions(),
+                        adminView.getCorrectIndex(), adminView.getSelectedDifficulty(),
+                        adminView.getSelectedTopic(), adminView.getSources());
+            } else {
+                handleAddDraft(adminView.getQuestionText(), adminView.getAnswerOptions(),
+                        adminView.getCorrectIndex(), adminView.getSelectedDifficulty());
+            }
+        });
         adminView.setUpdateAction(() -> {
             try {
                 handleUpdateQuestion(new Question(adminView.getSelectedQuestionId().orElseThrow(),
@@ -58,6 +73,56 @@ public final class QuestionAdminController {
             }
         });
         adminView.setDeleteAction(this::handleDeleteQuestion);
+    }
+
+    public void setSuggestionService(QuestionSuggestionService service) {
+        cancelSuggestions();
+        suggestions = Objects.requireNonNull(service);
+        suggestionPanel = new AdminSuggestionPanel(this.service.topicCatalog().orElseThrow());
+        suggestionPanel.setSuggestAction(this::handleSuggest);
+        suggestionPanel.setUseDraftAction(draft -> {
+            if (canPreviewChange()) adminView.fillDraft(draft);
+        });
+        adminView.setSuggestionPanel(suggestionPanel);
+    }
+
+    private void cancelSuggestions() {
+        if (pendingSuggestion != null) pendingSuggestion.cancel(true);
+        pendingSuggestion = null;
+        if (suggestionPanel != null) suggestionPanel.reset();
+    }
+
+    public void handleSuggest(TopicId topic, Difficulty difficulty) {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> handleSuggest(topic, difficulty));
+            return;
+        }
+        if (!canPreviewChange() || suggestions == null) return;
+        cancelSuggestions();
+        var owner = session;
+        var provider = suggestions;
+        suggestionPanel.setLoading(true);
+        pendingSuggestion = new SwingWorker<>() {
+            @Override protected QuestionSuggestionService.Review doInBackground() {
+                return provider.review(owner, topic, difficulty, 3);
+            }
+            @Override protected void done() {
+                if (pendingSuggestion != this || owner != session || isCancelled()) return;
+                pendingSuggestion = null;
+                if (!auth.isAuthorized(owner)) { handleLogout(); return; }
+                try {
+                    var result = get();
+                    suggestionPanel.showCoverage(result.coverage());
+                    suggestionPanel.showSuggestions(result.drafts());
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    suggestionPanel.showFailure();
+                } catch (ExecutionException ex) {
+                    suggestionPanel.showFailure();
+                }
+            }
+        };
+        pendingSuggestion.execute();
     }
 
     public void setNavigationActions(Runnable showAdmin, Runnable showStart) {
@@ -124,6 +189,7 @@ public final class QuestionAdminController {
             SwingUtilities.invokeLater(this::handleLogout); return;
         }
         if (busy && !loggingIn) return; // let committed operation finish before logout
+        cancelSuggestions();
         ++requestVersion;
         if (session != null) auth.logout(session);
         session = null;
@@ -219,8 +285,13 @@ public final class QuestionAdminController {
         }
         if (!canPreviewChange()) return;
         adminView.chooseEvidence(catalog.get()).ifPresent(evidence ->
-                runOperation(s -> service.addDraft(s, text, options, correctIndex, difficulty,
-                        evidence.topic(), evidence.sources()), "Question added."));
+                handleAddDraft(text, options, correctIndex, difficulty, evidence.topic(), evidence.sources()));
+    }
+
+    public void handleAddDraft(String text, List<String> options, int correctIndex, Difficulty difficulty,
+                               TopicId topic, List<SourceRef> refs) {
+        runOperation(s -> service.addDraft(s, text, options, correctIndex, difficulty, topic, refs),
+                "Question added.");
     }
 
     @FunctionalInterface private interface Mutation { void apply(AdminSession s); }
@@ -236,6 +307,7 @@ public final class QuestionAdminController {
             adminView.showError("Question bank unavailable. Reopen management to reload.");
             return;
         }
+        cancelSuggestions();
         AdminSession expected = session;
         long version = ++requestVersion;
         busy = true;
