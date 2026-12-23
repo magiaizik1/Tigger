@@ -3,6 +3,8 @@ package Tests;
 import Model.DiceRollResult;
 import Model.Difficulty;
 import Model.RollKind;
+import Model.Bonus.BonusContracts.RollDto;
+import javax.swing.JScrollPane;
 import View.Bonus.DiceAnimationPanel;
 import org.junit.jupiter.api.Test;
 
@@ -43,7 +45,7 @@ class DiceAnimationPanelTest {
         SwingUtilities.invokeAndWait(() -> {
             DiceAnimationPanel panel = steadyPanel();
             for (int value = 1; value <= 6; value++) {
-                panel.showRoll(new DiceRollResult(Difficulty.EASY, value, null));
+                show(panel, new DiceRollResult(Difficulty.EASY, value, null));
                 assertText(panel, "Regular die: " + value, "Common path: " + value,
                         "Home path: " + value);
                 JComponent face = requireFace(panel, "Regular die face");
@@ -59,7 +61,7 @@ class DiceAnimationPanelTest {
             DiceAnimationPanel panel = steadyPanel();
             for (int multiplier = 1; multiplier <= 3; multiplier++) {
                 DiceRollResult result = new DiceRollResult(Difficulty.MEDIUM, 4, multiplier);
-                panel.showRoll(result);
+                show(panel, result);
                 assertText(panel, "Regular die: 4", "Boost: " + multiplier,
                         "Common path: " + result.getCommonPathSteps(), "Home path: 4");
                 assertEquals(multiplier, countPips(requireFace(panel, "Boost face")));
@@ -74,12 +76,12 @@ class DiceAnimationPanelTest {
             DiceAnimationPanel panel = steadyPanel();
             for (int multiplier = 1; multiplier <= 6; multiplier++) {
                 DiceRollResult result = new DiceRollResult(Difficulty.HARD, 6, multiplier);
-                panel.showRoll(result);
+                show(panel, result);
                 assertText(panel, "UltraBoost: " + multiplier, "Common path: " + result.getCommonPathSteps(),
                         "Home path: 6");
                 assertEquals(multiplier, countPips(requireFace(panel, "UltraBoost face")));
             }
-            panel.showRoll(new DiceRollResult(Difficulty.HARD, 6, 1));
+            show(panel, new DiceRollResult(Difficulty.HARD, 6, 1));
             assertText(panel, "Common path: 0", "Home path: 6");
         });
     }
@@ -90,7 +92,7 @@ class DiceAnimationPanelTest {
             DiceAnimationPanel panel = steadyPanel();
             for (Difficulty difficulty : Difficulty.values()) {
                 DiceRollResult result = new DiceRollResult(difficulty, 5, 6, RollKind.SPECIAL);
-                panel.showRoll(result);
+                show(panel, result);
                 assertText(panel, "Special UltraBoost roll", "Regular die: 5", "UltraBoost: 6",
                         "Common path: 25", "Home path: 5");
                 assertEquals(6, countPips(requireFace(panel, "UltraBoost face")));
@@ -103,8 +105,8 @@ class DiceAnimationPanelTest {
     void changingToEasyRemovesOldMultiplierAndAccessibleDescription() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             DiceAnimationPanel panel = steadyPanel();
-            panel.showRoll(new DiceRollResult(Difficulty.HARD, 6, 6));
-            panel.showRoll(new DiceRollResult(Difficulty.EASY, 2, null));
+            show(panel, new DiceRollResult(Difficulty.HARD, 6, 6));
+            show(panel, new DiceRollResult(Difficulty.EASY, 2, null));
             assertText(panel, "Regular die: 2", "Common path: 2", "Home path: 2");
             assertNull(findByAccessibleName(panel, "UltraBoost face"));
             assertNull(findByAccessibleName(panel, "Boost face"));
@@ -120,7 +122,7 @@ class DiceAnimationPanelTest {
             DiceAnimationPanel panel = new DiceAnimationPanel();
             reference.set(panel);
             JLabel status = findLabel(panel, "No roll yet");
-            panel.showRoll(new DiceRollResult(Difficulty.HARD, 3, 4));
+            show(panel, new DiceRollResult(Difficulty.HARD, 3, 4));
             assertText(panel, "Showing roll...", "Regular die: 3", "UltraBoost: 4", "Common path: 9");
             status.addPropertyChangeListener("text", event -> {
                 if ("Roll result".equals(event.getNewValue())) settled.countDown();
@@ -139,8 +141,8 @@ class DiceAnimationPanelTest {
     void reducedMotionStopsPendingAnimationAndDoesNotReplayOldRoll() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             DiceAnimationPanel panel = new DiceAnimationPanel();
-            DiceRollResult result = new DiceRollResult(Difficulty.EASY, 6, null);
-            panel.showRoll(result);
+            RollDto result = new RollDto(6, null, RollKind.NORMAL, 6, 6);
+            panel.showRoll(result, Difficulty.EASY);
             assertText(panel, "Showing roll...");
             panel.setReducedMotion(true);
             assertText(panel, "Roll result", "Regular die: 6");
@@ -148,7 +150,7 @@ class DiceAnimationPanelTest {
             panel.showRoll(result);
             assertText(panel, "Roll result", "Regular die: 6");
             panel.setReducedMotion(true);
-            panel.showRoll(new DiceRollResult(Difficulty.MEDIUM, 3, 2));
+            show(panel, new DiceRollResult(Difficulty.MEDIUM, 3, 2));
             assertText(panel, "Roll result", "Regular die: 3", "Boost: 2");
         });
     }
@@ -159,7 +161,7 @@ class DiceAnimationPanelTest {
         SwingUtilities.invokeAndWait(() -> {
             DiceAnimationPanel panel = new DiceAnimationPanel();
             reference.set(panel);
-            panel.showRoll(new DiceRollResult(Difficulty.HARD, 6, 6));
+            show(panel, new DiceRollResult(Difficulty.HARD, 6, 6));
             panel.reset();
             assertText(panel, "No roll yet", "Regular die: —", "Common path: —");
         });
@@ -180,8 +182,8 @@ class DiceAnimationPanelTest {
             DiceAnimationPanel panel = new DiceAnimationPanel();
             reference.set(panel);
             JLabel status = findLabel(panel, "No roll yet");
-            panel.showRoll(new DiceRollResult(Difficulty.HARD, 6, 6));
-            panel.showRoll(new DiceRollResult(Difficulty.EASY, 1, null));
+            show(panel, new DiceRollResult(Difficulty.HARD, 6, 6));
+            show(panel, new DiceRollResult(Difficulty.EASY, 1, null));
             assertText(panel, "Showing roll...", "Regular die: 1", "Common path: 1");
             status.addPropertyChangeListener("text", event -> {
                 if ("Roll result".equals(event.getNewValue())) settled.countDown();
@@ -199,7 +201,7 @@ class DiceAnimationPanelTest {
     void leavingScreenStopsAnimationAndRetainsLastAuthoritativeResult() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             DiceAnimationPanel panel = new DiceAnimationPanel();
-            panel.showRoll(new DiceRollResult(Difficulty.MEDIUM, 2, 3));
+            show(panel, new DiceRollResult(Difficulty.MEDIUM, 2, 3));
             assertText(panel, "Showing roll...");
             panel.removeNotify();
             assertText(panel, "Roll result", "Regular die: 2", "Boost: 3", "Common path: 4");
@@ -219,7 +221,7 @@ class DiceAnimationPanelTest {
                 }
             });
         });
-        reference.get().showRoll(new DiceRollResult(Difficulty.EASY, 4, null));
+        show(reference.get(), new DiceRollResult(Difficulty.EASY, 4, null));
         SwingUtilities.invokeAndWait(() -> {
             assertText(reference.get(), "Roll result", "Regular die: 4");
             assertTrue(changedOnEdt.get());
@@ -232,7 +234,7 @@ class DiceAnimationPanelTest {
     void narrowLayoutKeepsDiceAndTextVisibleAtDifferentSizes() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             DiceAnimationPanel panel = steadyPanel();
-            panel.showRoll(new DiceRollResult(Difficulty.HARD, 6, 6));
+            show(panel, new DiceRollResult(Difficulty.HARD, 6, 6));
             for (Dimension size : List.of(new Dimension(230, 158), new Dimension(340, 192),
                     new Dimension(520, 240))) {
                 panel.setSize(size);
@@ -252,6 +254,59 @@ class DiceAnimationPanelTest {
                 }
             }
         });
+    }
+
+    @Test
+    void sharedRollDtoUsesSessionDifficultyRatherThanGuessingFromMultiplier() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            DiceAnimationPanel panel = steadyPanel();
+            RollDto same = new RollDto(4, 2, RollKind.NORMAL, 4, 4);
+            panel.setDifficulty(Difficulty.MEDIUM);
+            panel.showRoll(same);
+            assertText(panel, "Boost: 2", "Common path: 4");
+            assertNull(findByAccessibleName(panel, "UltraBoost face"));
+            panel.showRoll(same, Difficulty.HARD);
+            assertText(panel, "UltraBoost: 2", "Common path: 4");
+            assertNull(findByAccessibleName(panel, "Boost face"));
+            panel.showRoll(new RollDto(3, 2, RollKind.SPECIAL, 3, 3), Difficulty.MEDIUM);
+            assertText(panel, "Special UltraBoost roll", "UltraBoost: 2");
+            panel.reset();
+            assertText(panel, "No roll yet", "Regular die: —");
+            panel.showRoll(same);
+            assertText(panel, "Boost: 2");
+        });
+    }
+
+    @Test
+    void doubleTextSizeStacksMovementAndKeepsAllDiceLabelsReachable() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            DiceAnimationPanel panel = steadyPanel();
+            panel.showRoll(new RollDto(6, 6, RollKind.NORMAL, 30, 6), Difficulty.HARD);
+            for (JLabel label : labels(panel)) label.setFont(label.getFont().deriveFont(label.getFont().getSize2D() * 2));
+            for (Dimension size : List.of(new Dimension(340, 192), new Dimension(230, 158), new Dimension(520, 240))) {
+                panel.setSize(size);
+                for (int i = 0; i < 6; i++) layoutRecursively(panel);
+                JLabel common = findLabel(panel, "Common path: 30");
+                JLabel home = findLabel(panel, "Home path: 6");
+                Rectangle parent = new Rectangle(0, 0, common.getParent().getWidth(), common.getParent().getHeight());
+                assertTrue(parent.contains(common.getBounds()), size + " common bounds");
+                assertTrue(parent.contains(home.getBounds()), size + " home bounds");
+                assertFalse(common.getBounds().intersects(home.getBounds()), size + " overlapping movement labels");
+                JScrollPane scroll = (JScrollPane) panel.getComponent(0);
+                for (JLabel label : labels(panel)) {
+                    assertTrue(label.getWidth() >= label.getPreferredSize().width, size + " clipped " + label.getText());
+                    assertTrue(label.getHeight() >= label.getPreferredSize().height, size + " clipped height " + label.getText());
+                    label.scrollRectToVisible(new Rectangle(0, 0, label.getWidth(), label.getHeight()));
+                    Rectangle bounds = SwingUtilities.convertRectangle(label.getParent(), label.getBounds(), scroll.getViewport().getView());
+                    assertTrue(scroll.getViewport().getViewRect().intersects(bounds), size + " inaccessible " + label.getText());
+                }
+            }
+        });
+    }
+
+    private static void show(DiceAnimationPanel panel, DiceRollResult result) {
+        panel.showRoll(new RollDto(result.getRegularValue(), result.getMultiplierValue(), result.getRollKind(),
+                result.getCommonPathSteps(), result.getHomePathSteps()), result.getDifficulty());
     }
 
     private static DiceAnimationPanel steadyPanel() {
