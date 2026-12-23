@@ -1,9 +1,9 @@
 package View;
 
-import Model.Bonus.AccessProfile;
-import Model.Bonus.AccessProfile.ColorMode;
-import Model.Bonus.AccessProfile.TimingMode;
-import View.Bonus.AccessibilityPanel;
+import Model.AccessProfile;
+import Model.AccessProfile.ColorMode;
+import Model.AccessProfile.TimingMode;
+import View.AccessibilityPanel;
 import org.junit.jupiter.api.Test;
 
 import javax.swing.*;
