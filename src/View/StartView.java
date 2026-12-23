@@ -7,6 +7,7 @@ import javax.swing.BoxLayout;
 import javax.swing.JButton;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
+import javax.swing.JViewport;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.Scrollable;
@@ -48,7 +49,6 @@ public class StartView extends JPanel {
     private static final int OUTER_MARGIN = 18;
     private static final int SECTION_GAP = 14;
     private static final int STACK_THRESHOLD = 600;
-    private static final int TWO_COLUMN_THRESHOLD = 480;
     private static final int BUTTON_HEIGHT = 44;
 
     private final JButton newGameButton;
@@ -118,9 +118,8 @@ public class StartView extends JPanel {
         entry.setOpaque(false);
         entry.setMinimumSize(new Dimension(250, 220));
         entry.setPreferredSize(new Dimension(630, 650));
-        entry.add(new HeroPanel(), BorderLayout.NORTH);
-
         MenuBody menu = new MenuBody();
+        menu.addHero(new HeroPanel());
         menu.addSection("Play", newGameButton, onlineButton, resumeButton,
                 replayButton, tournamentButton);
         menu.addSection("Learn", practiceButton, tutorialButton);
@@ -130,7 +129,7 @@ public class StartView extends JPanel {
 
         JScrollPane scroll = new JScrollPane(menu,
                 JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED,
-                JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+                JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);
         scroll.setOpaque(false);
         scroll.getViewport().setOpaque(false);
         scroll.setBorder(BorderFactory.createEmptyBorder());
@@ -142,12 +141,20 @@ public class StartView extends JPanel {
 
     private static JButton menuButton(String text, int mnemonic,
                                      String description, boolean primary) {
-        JButton button = new JButton(text);
+        JButton button = new JButton(text) {
+            @Override public Dimension getPreferredSize() {
+                Dimension natural = super.getPreferredSize();
+                return new Dimension(Math.max(225, natural.width), Math.max(BUTTON_HEIGHT, natural.height));
+            }
+
+            @Override public Dimension getMinimumSize() {
+                Dimension preferred = super.getPreferredSize();
+                return new Dimension(Math.max(160, preferred.width), Math.max(BUTTON_HEIGHT, preferred.height));
+            }
+        };
         button.setFont(button.getFont().deriveFont(Font.BOLD, 14f));
         button.setHorizontalAlignment(SwingConstants.LEADING);
         button.setMnemonic(mnemonic);
-        button.setPreferredSize(new Dimension(225, BUTTON_HEIGHT));
-        button.setMinimumSize(new Dimension(160, BUTTON_HEIGHT));
         button.setOpaque(true);
         button.setBackground(primary ? GOLD : SURFACE);
         button.setForeground(primary ? BACKGROUND : TEXT);
@@ -299,7 +306,10 @@ public class StartView extends JPanel {
      * No horizontal scroll is needed when the window becomes narrower.
      */
     private static final class MenuBody extends JPanel implements Scrollable {
+        private static final int GRID_GAP = 8;
         private final List<JPanel> grids = new ArrayList<>();
+        private final List<JPanel> sections = new ArrayList<>();
+        private HeroPanel hero;
         private int columns = 1;
 
         MenuBody() {
@@ -308,71 +318,110 @@ public class StartView extends JPanel {
             setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 5));
         }
 
+        void addHero(HeroPanel panel) {
+            hero = panel;
+            panel.setAlignmentX(Component.LEFT_ALIGNMENT);
+            add(panel);
+            add(Box.createVerticalStrut(12));
+        }
+
         void addSection(String title, JButton... buttons) {
-            JPanel section = new JPanel(new BorderLayout(0, 7));
+            JPanel section = new JPanel(new BorderLayout(0, 7)) {
+                @Override public Dimension getMaximumSize() {
+                    return new Dimension(Integer.MAX_VALUE, getPreferredSize().height);
+                }
+            };
             section.setBackground(CARD);
             section.setBorder(BorderFactory.createCompoundBorder(
                     BorderFactory.createLineBorder(BORDER),
                     BorderFactory.createEmptyBorder(10, 10, 10, 10)));
             section.setAlignmentX(Component.LEFT_ALIGNMENT);
-
             JLabel heading = label(title, 15, Font.BOLD, GOLD);
             heading.getAccessibleContext().setAccessibleName(title);
             section.add(heading, BorderLayout.NORTH);
 
-            JPanel grid = new JPanel(new GridLayout(0, columns, 8, 8));
+            JPanel grid = new JPanel(new GridLayout(0, columns, GRID_GAP, GRID_GAP));
             grid.setOpaque(false);
-            for (JButton button : buttons) {
-                grid.add(button);
-            }
+            for (JButton button : buttons) grid.add(button);
             grids.add(grid);
+            sections.add(section);
             section.add(grid, BorderLayout.CENTER);
             add(section);
-            add(Box.createVerticalStrut(8));
+            add(Box.createVerticalStrut(GRID_GAP));
         }
 
-        @Override
-        public void setBounds(int x, int y, int width, int height) {
-            int newColumns = width >= TWO_COLUMN_THRESHOLD ? 2 : 1;
-            boolean changed = columns != newColumns;
-            if (changed) {
-                columns = newColumns;
-                for (JPanel grid : grids) {
-                    ((GridLayout) grid.getLayout()).setColumns(columns);
-                }
+        private int widestButton(JPanel grid) {
+            int width = 0;
+            for (Component button : grid.getComponents()) {
+                width = Math.max(width, button.getPreferredSize().width);
             }
+            return width;
+        }
+
+        private int minimumReadableWidth() {
+            int width = hero == null ? 0 : hero.getMinimumSize().width;
+            for (int i = 0; i < sections.size(); i++) {
+                JPanel section = sections.get(i);
+                var padding = section.getInsets();
+                Component heading = ((BorderLayout) section.getLayout()).getLayoutComponent(BorderLayout.NORTH);
+                width = Math.max(width, Math.max(widestButton(grids.get(i)), heading.getPreferredSize().width)
+                        + padding.left + padding.right);
+            }
+            return width + getInsets().left + getInsets().right;
+        }
+
+        private int twoColumnWidth() {
+            int width = 0;
+            for (int i = 0; i < grids.size(); i++) {
+                Insets padding = sections.get(i).getInsets();
+                width = Math.max(width, 2 * widestButton(grids.get(i)) + GRID_GAP + padding.left + padding.right);
+            }
+            return width + getInsets().left + getInsets().right;
+        }
+
+        private int availableViewportWidth() {
+            return getParent() instanceof JViewport viewport && viewport.getExtentSize().width > 0
+                    ? viewport.getExtentSize().width : Math.max(getWidth(), minimumReadableWidth());
+        }
+
+        private void adjustColumns(int width) {
+            int newColumns = width >= twoColumnWidth() ? 2 : 1;
+            if (columns == newColumns) return;
+            columns = newColumns;
+            for (int i = 0; i < grids.size(); i++) {
+                JPanel grid = grids.get(i);
+                ((GridLayout) grid.getLayout()).setColumns(columns);
+                grid.invalidate();
+                sections.get(i).invalidate();
+            }
+            invalidate();
+        }
+
+        @Override public Dimension getPreferredSize() {
+            int width = Math.max(availableViewportWidth(), minimumReadableWidth());
+            adjustColumns(width);
+            // Compute current section heights without relying on BoxLayout's cached measurements.
+            int height = getInsets().top + getInsets().bottom;
+            for (Component component : getComponents()) height += component.getPreferredSize().height;
+            return new Dimension(width, height);
+        }
+
+        @Override public void setBounds(int x, int y, int width, int height) {
+            int previous = columns;
+            adjustColumns(width);
             super.setBounds(x, y, width, height);
-            if (changed) {
-                revalidate();
-            }
+            if (previous != columns) revalidate();
         }
 
-        @Override
-        public Dimension getPreferredScrollableViewportSize() {
-            return new Dimension(560, 520);
+        @Override public Dimension getPreferredScrollableViewportSize() { return new Dimension(560, 520); }
+        @Override public int getScrollableUnitIncrement(Rectangle visibleRect, int orientation, int direction) { return 24; }
+        @Override public int getScrollableBlockIncrement(Rectangle visibleRect, int orientation, int direction) {
+            return Math.max(24, (orientation == SwingConstants.VERTICAL ? visibleRect.height : visibleRect.width) - BUTTON_HEIGHT);
         }
-
-        @Override
-        public int getScrollableUnitIncrement(Rectangle visibleRect,
-                                              int orientation, int direction) {
-            return 24;
+        @Override public boolean getScrollableTracksViewportWidth() {
+            return availableViewportWidth() >= minimumReadableWidth();
         }
-
-        @Override
-        public int getScrollableBlockIncrement(Rectangle visibleRect,
-                                               int orientation, int direction) {
-            return Math.max(24, visibleRect.height - BUTTON_HEIGHT);
-        }
-
-        @Override
-        public boolean getScrollableTracksViewportWidth() {
-            return true;
-        }
-
-        @Override
-        public boolean getScrollableTracksViewportHeight() {
-            return false;
-        }
+        @Override public boolean getScrollableTracksViewportHeight() { return false; }
     }
 
     /** Keeps the original TIGGER artwork while leaving the menu readable. */
@@ -382,8 +431,6 @@ public class StartView extends JPanel {
         HeroPanel() {
             super(new BorderLayout());
             setOpaque(false);
-            setPreferredSize(new Dimension(500, 132));
-            setMinimumSize(new Dimension(220, 132));
             setBorder(BorderFactory.createEmptyBorder(12, 19, 12, 19));
 
             JPanel title = new JPanel();
@@ -395,6 +442,20 @@ public class StartView extends JPanel {
             title.add(label("Educational Ludo", 16, Font.PLAIN, TEXT));
             title.add(Box.createVerticalGlue());
             add(title, BorderLayout.WEST);
+        }
+
+        @Override public Dimension getPreferredSize() {
+            Dimension natural = super.getPreferredSize();
+            return new Dimension(Math.max(500, natural.width), Math.max(132, natural.height));
+        }
+
+        @Override public Dimension getMinimumSize() {
+            Dimension natural = super.getPreferredSize();
+            return new Dimension(Math.max(220, natural.width), Math.max(132, natural.height));
+        }
+
+        @Override public Dimension getMaximumSize() {
+            return new Dimension(Integer.MAX_VALUE, getPreferredSize().height);
         }
 
         private static BufferedImage loadArtwork() {
