@@ -1,11 +1,15 @@
 package View.Bonus;
 
-import Model.DiceRollResult;
+import Model.Bonus.BonusContracts.RollDto;
+import Model.RollKind;
 import Model.Difficulty;
 
 import javax.swing.BorderFactory;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
+import javax.swing.JScrollPane;
+import javax.swing.Scrollable;
+import javax.swing.JViewport;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
@@ -19,6 +23,8 @@ import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.GridLayout;
 import java.awt.RenderingHints;
+import java.awt.Rectangle;
+import java.util.Objects;
 import java.awt.event.HierarchyEvent;
 import java.awt.geom.Ellipse2D;
 import java.awt.geom.RoundRectangle2D;
@@ -42,11 +48,14 @@ public final class DiceAnimationPanel extends JPanel {
     private final JLabel commonSteps;
     private final JLabel homeSteps;
     private final JPanel faces;
+    private final MovementSummary movement;
+    private final DiceContent content;
     private final DieDisplay regular;
     private final DieDisplay multiplier;
     private final Timer animation;
 
-    private DiceRollResult shown;
+    private RollDto shown;
+    private Difficulty difficulty;
     private boolean reducedMotion;
     private long animationStartedNanos;
 
@@ -62,24 +71,29 @@ public final class DiceAnimationPanel extends JPanel {
 
         status = label("No roll yet", 15, Font.BOLD, GOLD);
         status.setHorizontalAlignment(SwingConstants.CENTER);
-        add(status, BorderLayout.NORTH);
+
 
         regular = new DieDisplay("Regular die", DieStyle.REGULAR);
         multiplier = new DieDisplay("Boost", DieStyle.BOOST);
-        faces = new JPanel(new GridLayout(1, 0, 8, 0));
+        faces = new JPanel(new GridLayout(0, 1, 8, 8));
         faces.setOpaque(false);
         faces.add(regular);
-        add(faces, BorderLayout.CENTER);
+
 
         commonSteps = label("Common path: —", 13, Font.PLAIN, MUTED);
         homeSteps = label("Home path: —", 13, Font.PLAIN, MUTED);
         commonSteps.setHorizontalAlignment(SwingConstants.CENTER);
         homeSteps.setHorizontalAlignment(SwingConstants.CENTER);
-        JPanel movement = new JPanel(new BorderLayout(4, 0));
-        movement.setOpaque(false);
-        movement.add(commonSteps, BorderLayout.WEST);
-        movement.add(homeSteps, BorderLayout.EAST);
-        add(movement, BorderLayout.SOUTH);
+        movement = new MovementSummary();
+        content = new DiceContent();
+        JScrollPane scroll = new JScrollPane(content,
+                JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);
+        scroll.setBorder(BorderFactory.createEmptyBorder());
+        scroll.setOpaque(false);
+        scroll.getViewport().setOpaque(false);
+        scroll.getVerticalScrollBar().setUnitIncrement(24);
+        scroll.getAccessibleContext().setAccessibleName("Dice results and movement");
+        add(scroll, BorderLayout.CENTER);
 
         animation = new Timer(FRAME_MILLIS, event -> advanceAnimation());
         animation.setCoalesce(true);
@@ -92,12 +106,24 @@ public final class DiceAnimationPanel extends JPanel {
         reset();
     }
 
+    /** Set the session difficulty before calling the one-argument snapshot API. */
+    public void setDifficulty(Difficulty value) {
+        Objects.requireNonNull(value, "Session difficulty");
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> setDifficulty(value));
+            return;
+        }
+        if (difficulty != value) {
+            reset();
+            difficulty = value;
+        }
+    }
+
     /**
-     * Shows the result produced by the current game engine/model. A null result
-     * clears the panel. The same result instance is not animated again simply
-     * because the surrounding game view was refreshed.
+     * The shared DTO is authoritative. Difficulty is supplied separately because
+     * Medium and Hard can produce identical normal multiplier values.
      */
-    public void showRoll(DiceRollResult roll) {
+    public void showRoll(RollDto roll) {
         if (!SwingUtilities.isEventDispatchThread()) {
             SwingUtilities.invokeLater(() -> showRoll(roll));
             return;
@@ -106,17 +132,31 @@ public final class DiceAnimationPanel extends JPanel {
             reset();
             return;
         }
-        if (roll == shown) {
+        if (difficulty == null) throw new IllegalStateException("Set session difficulty before showing a roll.");
+        displayRoll(roll);
+    }
+
+    /** Atomic snapshot adapter: use snapshot.roll() and snapshot.difficulty(). */
+    public void showRoll(RollDto roll, Difficulty sessionDifficulty) {
+        Objects.requireNonNull(sessionDifficulty, "Session difficulty");
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> showRoll(roll, sessionDifficulty));
             return;
         }
+        setDifficulty(sessionDifficulty);
+        showRoll(roll);
+    }
+
+    private void displayRoll(RollDto roll) {
+        if (roll == shown) return;
         stopAnimation();
         shown = roll;
-        regular.display("Regular die", roll.getRegularValue(), DieStyle.REGULAR);
-        Integer extra = roll.getMultiplierValue();
+        regular.display("Regular die", roll.regular(), DieStyle.REGULAR);
+        Integer extra = roll.multiplier();
         if (extra == null) {
             hideMultiplier();
         } else {
-            boolean ultra = roll.isSpecialRoll() || roll.getDifficulty() == Difficulty.HARD;
+            boolean ultra = roll.kind() == RollKind.SPECIAL || difficulty == Difficulty.HARD;
             multiplier.display(ultra ? "UltraBoost" : "Boost", extra,
                     ultra ? DieStyle.ULTRA_BOOST : DieStyle.BOOST);
             if (multiplier.getParent() != faces) {
@@ -124,8 +164,8 @@ public final class DiceAnimationPanel extends JPanel {
             }
         }
         // The displayed numbers come from the model, never from the animation.
-        commonSteps.setText("Common path: " + roll.getCommonPathSteps());
-        homeSteps.setText("Home path: " + roll.getHomePathSteps());
+        commonSteps.setText("Common path: " + roll.commonSteps());
+        homeSteps.setText("Home path: " + roll.homeSteps());
         updateAccessibleSummary();
         updateStatus();
         revalidate();
@@ -212,7 +252,7 @@ public final class DiceAnimationPanel extends JPanel {
 
     private void updateStatus() {
         status.setText(shown == null ? "No roll yet"
-                : shown.isSpecialRoll() ? "Special UltraBoost roll" : "Roll result");
+                : shown.kind() == RollKind.SPECIAL ? "Special UltraBoost roll" : "Roll result");
     }
 
     private void updateAccessibleSummary() {
@@ -220,11 +260,119 @@ public final class DiceAnimationPanel extends JPanel {
             getAccessibleContext().setAccessibleDescription("No roll yet.");
             return;
         }
-        String extra = shown.getMultiplierValue() == null ? ""
+        String extra = shown.multiplier() == null ? ""
                 : ", " + multiplier.caption.getText();
-        String prefix = shown.isSpecialRoll() ? "Special roll. " : "";
+        String prefix = shown.kind() == RollKind.SPECIAL ? "Special roll. " : "";
         getAccessibleContext().setAccessibleDescription(prefix + regular.caption.getText()
                 + extra + ". " + commonSteps.getText() + ". " + homeSteps.getText() + ".");
+    }
+
+    private final class MovementSummary extends JPanel {
+        private static final int GAP = 4;
+
+        MovementSummary() {
+            setLayout(null);
+            setOpaque(false);
+            add(commonSteps);
+            add(homeSteps);
+        }
+
+        int minimumWidth() {
+            return Math.max(commonSteps.getPreferredSize().width, homeSteps.getPreferredSize().width);
+        }
+
+        private boolean stacked(int width) {
+            return commonSteps.getPreferredSize().width + homeSteps.getPreferredSize().width + GAP > width;
+        }
+
+        int heightAt(int width) {
+            int a = commonSteps.getPreferredSize().height;
+            int b = homeSteps.getPreferredSize().height;
+            return stacked(width) ? a + GAP + b : Math.max(a, b);
+        }
+
+        @Override public void doLayout() {
+            Dimension a = commonSteps.getPreferredSize();
+            Dimension b = homeSteps.getPreferredSize();
+            if (stacked(getWidth())) {
+                commonSteps.setBounds(0, 0, getWidth(), a.height);
+                homeSteps.setBounds(0, a.height + GAP, getWidth(), b.height);
+            } else {
+                int height = heightAt(getWidth());
+                commonSteps.setBounds(0, 0, a.width, height);
+                homeSteps.setBounds(getWidth() - b.width, 0, b.width, height);
+            }
+        }
+    }
+
+    /** Content expands with actual font metrics. A constrained host scrolls rather than clipping. */
+    private final class DiceContent extends JPanel implements Scrollable {
+        private static final int GAP = 5;
+        private static final int DIE_GAP = 8;
+
+        DiceContent() {
+            setLayout(null);
+            setOpaque(false);
+            add(status);
+            add(faces);
+            add(movement);
+        }
+
+        private int widestDie() {
+            return Math.max(regular.minimumReadableWidth(), multiplier.getParent() == faces
+                    ? multiplier.minimumReadableWidth() : 0);
+        }
+
+        private int minimumReadableWidth() {
+            return Math.max(status.getPreferredSize().width,
+                    Math.max(widestDie(), movement.minimumWidth()));
+        }
+
+        private int columns(int width) {
+            return faces.getComponentCount() == 2 && width >= 2 * widestDie() + DIE_GAP ? 2 : 1;
+        }
+
+        private int minimumFaceHeight(int width) {
+            int rows = (faces.getComponentCount() + columns(width) - 1) / columns(width);
+            int height = Math.max(regular.minimumReadableHeight(), multiplier.getParent() == faces
+                    ? multiplier.minimumReadableHeight() : 0);
+            return rows * height + Math.max(0, rows - 1) * DIE_GAP;
+        }
+
+        private int desiredHeight(int width) {
+            return status.getPreferredSize().height + minimumFaceHeight(width) + movement.heightAt(width) + 2 * GAP;
+        }
+
+        private int viewportWidth() {
+            return getParent() instanceof JViewport viewport && viewport.getExtentSize().width > 0
+                    ? viewport.getExtentSize().width : 322;
+        }
+
+        @Override public Dimension getPreferredSize() {
+            int width = Math.max(viewportWidth(), minimumReadableWidth());
+            return new Dimension(width, desiredHeight(width));
+        }
+
+        @Override public void doLayout() {
+            int width = getWidth();
+            int titleHeight = status.getPreferredSize().height;
+            int footerHeight = movement.heightAt(width);
+            int faceHeight = Math.max(minimumFaceHeight(width), getHeight() - titleHeight - footerHeight - 2 * GAP);
+            status.setBounds(0, 0, width, titleHeight);
+            ((GridLayout) faces.getLayout()).setColumns(columns(width));
+            faces.setBounds(0, titleHeight + GAP, width, faceHeight);
+            movement.setBounds(0, titleHeight + GAP + faceHeight + GAP, width, footerHeight);
+        }
+
+        @Override public Dimension getPreferredScrollableViewportSize() { return new Dimension(322, 174); }
+        @Override public int getScrollableUnitIncrement(Rectangle visible, int orientation, int direction) { return 24; }
+        @Override public int getScrollableBlockIncrement(Rectangle visible, int orientation, int direction) {
+            return Math.max(24, (orientation == SwingConstants.VERTICAL ? visible.height : visible.width) - 24);
+        }
+        @Override public boolean getScrollableTracksViewportWidth() { return viewportWidth() >= minimumReadableWidth(); }
+        @Override public boolean getScrollableTracksViewportHeight() {
+            return getParent() instanceof JViewport viewport && viewport.getExtentSize().height >= desiredHeight(Math.max(viewportWidth(), minimumReadableWidth()));
+        }
     }
 
     private static JLabel label(String text, int size, int fontStyle, Color color) {
@@ -266,6 +414,16 @@ public final class DiceAnimationPanel extends JPanel {
             add(face, BorderLayout.CENTER);
             add(caption, BorderLayout.SOUTH);
             display(name, null, style);
+        }
+
+        int minimumReadableWidth() {
+            var insets = getInsets();
+            return Math.max(44, caption.getPreferredSize().width) + insets.left + insets.right;
+        }
+
+        int minimumReadableHeight() {
+            var insets = getInsets();
+            return 44 + caption.getPreferredSize().height + 3 + insets.top + insets.bottom;
         }
 
         void display(String name, Integer value, DieStyle style) {
