@@ -1,4 +1,4 @@
-package Controller.Bonus;
+package Controller;
 
 import java.io.IOException;
 import java.io.OutputStream;
