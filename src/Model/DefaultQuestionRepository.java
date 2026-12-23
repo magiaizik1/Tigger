@@ -6,9 +6,12 @@ import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Path;
 import java.util.List;
 
+import Model.Bonus.LearningContracts.SourceRef;
+import Model.Bonus.TopicId;
+
 /**
  * Provides a shared SQLite question repository.
- * The packaged question bank is used only during initial setup.
+ * Packaged metadata can enrich unchanged legacy questions without replacing user edits.
  */
 public final class DefaultQuestionRepository
         implements QuestionRepository {
@@ -65,7 +68,12 @@ public final class DefaultQuestionRepository
             }
 
             // The repository lock prevents reading a newly reserved, incomplete database.
-            repository.initializeIfFirstRun(() -> new FileQuestionRepository().loadAll());
+            boolean existing = Files.isRegularFile(databasePath);
+            FileQuestionRepository packaged = new FileQuestionRepository();
+            repository.initializeIfFirstRun(packaged::loadAll);
+            if (existing) {
+                enrichLegacyQuestions(packaged);
+            }
 
             try {
                 Files.createFile(initializationMarker);
@@ -85,6 +93,19 @@ public final class DefaultQuestionRepository
         }
     }
 
+    private void enrichLegacyQuestions(FileQuestionRepository packaged) {
+        List<Question> seed;
+        try {
+            seed = packaged.loadAll();
+        } catch (StorageException missingSeed) {
+            // A working local bank remains usable if optional enrichment is unavailable.
+            System.getLogger(DefaultQuestionRepository.class.getName()).log(
+                    System.Logger.Level.WARNING, "Packaged question metadata unavailable.", missingSeed);
+            return;
+        }
+        repository.applySeedMetadata(seed);
+    }
+
     @Override
     public List<Question> loadAll() {
 
@@ -97,6 +118,13 @@ public final class DefaultQuestionRepository
     public void insertDraft(String text, List<String> options, int correctIndex, Difficulty difficulty) {
         ensureInitialized();
         repository.insertDraft(text, options, correctIndex, difficulty);
+    }
+
+    @Override
+    public void insertDraft(String text, List<String> options, int correctIndex, Difficulty difficulty,
+                            TopicId topic, List<SourceRef> sources) {
+        ensureInitialized();
+        repository.insertDraft(text, options, correctIndex, difficulty, topic, sources);
     }
 
     @Override

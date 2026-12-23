@@ -2,6 +2,9 @@ package Model;
 
 import java.util.List;
 
+import Model.Bonus.LearningContracts.SourceRef;
+import Model.Bonus.TopicId;
+
 /**
  * An immutable quiz question with four answer options and one correct answer.
  * Answer indexes are zero-based (0–3).
@@ -13,9 +16,11 @@ public final class Question {
     private final List<String> options;
     private final int correctOptionIndex;
     private final Difficulty difficulty;
+    private final TopicId topic;
+    private final List<SourceRef> sources;
 
     /**
-     * Creates a question and preserves the supplied order of its answer options.
+     * Reads a legacy question that has no topic or source metadata.
      *
      * @throws IllegalArgumentException if the question ID is not positive,
      *         the question text or an option is blank or null,
@@ -25,9 +30,15 @@ public final class Question {
      */
     public Question(int id, String text, List<String> options,
                     int correctOptionIndex, Difficulty difficulty) {
-    	if (id <= 0) {
-    	    throw new IllegalArgumentException("Question ID must be positive.");
-    	}
+        this(id, text, options, correctOptionIndex, difficulty, TopicId.UNCLASSIFIED, List.of());
+    }
+
+    /** Classified questions require evidence. Only legacy questions may omit it. */
+    public Question(int id, String text, List<String> options, int correctOptionIndex,
+                    Difficulty difficulty, TopicId topic, List<SourceRef> sources) {
+        if (id <= 0) {
+            throw new IllegalArgumentException("Question ID must be positive.");
+        }
 
         if (!TextValidation.hasVisibleContent(text)) {
             throw new IllegalArgumentException("Question text is required.");
@@ -59,12 +70,26 @@ public final class Question {
             throw new IllegalArgumentException("Question difficulty is required.");
         }
 
+        if (topic == null || sources == null || (topic == TopicId.UNCLASSIFIED) != sources.isEmpty()) {
+            throw new IllegalArgumentException("Provide both a course topic and its sources, or neither.");
+        }
+
+        this.topic = topic;
+        this.sources = List.copyOf(sources);
         this.id = id;
         this.text = text;
         // Keep the answer order fixed so the correct index always refers to the same option.
         this.options = List.copyOf(options);
         this.correctOptionIndex = correctOptionIndex;
         this.difficulty = difficulty;
+    }
+
+    public TopicId getTopic() {
+        return topic;
+    }
+
+    public List<SourceRef> getSources() {
+        return sources;
     }
 
     public int getId() {

@@ -36,6 +36,9 @@ import Model.GameStatePublisher;
 import Model.LandingResolver;
 import Model.MovementService;
 import Model.QuestionAdminService;
+import Model.Bonus.CourseCorpus;
+import Model.Bonus.TopicCatalog;
+import Model.StorageException;
 import Model.QuestionRepository;
 import Model.QuestionService;
 import Model.RouteResolver;
@@ -67,7 +70,18 @@ public final class Main {
     public static void main(String[] args) {
         // Configuration I/O is deliberately outside the EDT.
         configuredAuth = loadAdminAuth();
-        SwingUtilities.invokeLater(Main::createAndShowApplication);
+        var catalog = loadCourseCatalog();
+        SwingUtilities.invokeLater(() -> createAndShowApplication(catalog));
+    }
+
+    private static TopicCatalog loadCourseCatalog() {
+        try {
+            return CourseCorpus.loadBundled().catalog();
+        } catch (StorageException unavailable) {
+            System.getLogger(Main.class.getName()).log(System.Logger.Level.WARNING,
+                    "Course sources unavailable. Question edits are disabled.", unavailable);
+            return new TopicCatalog(java.util.Map.of(), java.util.Map.of());
+        }
     }
 
     // Package-private for integration tests; configuration is validated by Model.
@@ -75,16 +89,21 @@ public final class Main {
         return AdminAuthConfig.load().orElse(null);
     }
 
-    private static void createAndShowApplication() {
+    private static void createAndShowApplication(TopicCatalog catalog) {
         openApplication(DefaultQuestionRepository.getInstance(),
                 new CsvGameHistoryRepository(Path.of("Game.csv"), ZoneOffset.UTC),
-                configuredAuth, new Dice());
+                configuredAuth, new Dice(), catalog);
     }
 
     /** Composition entry used by desktop startup and integration tests.
      * Dependencies are supplied without changing production event listeners. */
     static ApplicationWindow openApplication(QuestionRepository repository,
             GameHistoryRepository history, AdminAuthService auth, Dice dice) {
+        return openApplication(repository, history, auth, dice, null);
+    }
+
+    private static ApplicationWindow openApplication(QuestionRepository repository,
+            GameHistoryRepository history, AdminAuthService auth, Dice dice, TopicCatalog catalog) {
         if (!SwingUtilities.isEventDispatchThread()) {
             throw new IllegalStateException("Application creation must run on the EDT");
         }
@@ -132,7 +151,8 @@ public final class Main {
 
             void configure(AdminAuthService configured) {
                 controller = new QuestionAdminController(
-                        new QuestionAdminService(repository, configured),
+                        catalog == null ? new QuestionAdminService(repository, configured)
+                                : new QuestionAdminService(repository, configured, catalog),
                         configured, loginView, adminView);
                 controller.setNavigationActions(() -> cards.show(screens, ADMIN),
                         () -> cards.show(screens, START));

@@ -12,6 +12,33 @@ import java.util.function.Predicate;
 import static org.junit.jupiter.api.Assertions.*;
 
 class QuestionAdminViewTest {
+    @Test void changingTopicClearsOldPagesAndCancelReturnsNoEvidence() throws Exception {
+        var catalog = Model.Bonus.CourseCorpus.loadBundled().catalog();
+        SwingUtilities.invokeAndWait(() -> {
+            class Editor extends QuestionAdminView {
+                boolean accept;
+                @Override protected boolean confirmEvidence(JPanel panel) {
+                    var topics = find(panel, JComboBox.class, t -> true);
+                    var pages = find(panel, JList.class, t -> true);
+                    assertEquals(-1, topics.getSelectedIndex());
+                    topics.setSelectedIndex(0);
+                    pages.setSelectedIndex(0);
+                    assertFalse(pages.isSelectionEmpty());
+                    topics.setSelectedIndex(1);
+                    assertTrue(pages.isSelectionEmpty());
+                    pages.setSelectedIndex(0);
+                    return accept;
+                }
+            }
+            var editor = new Editor();
+            assertTrue(editor.chooseEvidence(catalog).isEmpty());
+            editor.accept = true;
+            var selection = editor.chooseEvidence(catalog).orElseThrow();
+            assertEquals(catalog.selectableTopics().get(1), selection.topic());
+            assertEquals(List.of(catalog.sources(selection.topic()).getFirst()), selection.sources());
+        });
+    }
+
     @Test void removingSelectionClearsEditorAndEnablesOnlyAdd() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             QuestionAdminView view = new QuestionAdminView();
