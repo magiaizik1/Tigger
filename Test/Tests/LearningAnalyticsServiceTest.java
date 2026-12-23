@@ -1,0 +1,127 @@
+package Tests;
+
+import static Model.Bonus.TopicId.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.nio.file.Path;
+import java.sql.DriverManager;
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.stream.IntStream;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import Model.Bonus.LearningAnalyticsService;
+import Model.Bonus.LearningContracts.AnswerAttempt;
+import Model.Bonus.LearningContracts.TopicStats;
+import Model.Bonus.TopicId;
+import Model.Difficulty;
+
+class LearningAnalyticsServiceTest {
+    @TempDir Path directory;
+    private final UUID profile = UUID.randomUUID();
+    private final UUID game = UUID.randomUUID();
+    private Path db;
+    private LearningAnalyticsService learning;
+
+    @BeforeEach
+    void setUp() {
+        db = directory.resolve("data/learning.db");
+        learning = new LearningAnalyticsService(db);
+    }
+
+    private AnswerAttempt answer(UUID learner, TopicId topic, boolean correct, boolean practice) {
+        return new AnswerAttempt(UUID.randomUUID(), game, learner, 1, topic,
+                Difficulty.HARD, correct, practice, Instant.EPOCH);
+    }
+
+    @Test
+    void emptyProfileHasNoInventedHistoryOrRecommendations() {
+        var report = learning.report(profile);
+        assertEquals(0, report.attempts());
+        assertEquals(0, report.correct());
+        assertTrue(report.topics().isEmpty());
+        assertTrue(report.recommendedTopics().isEmpty());
+        assertThrows(NullPointerException.class, () -> learning.stats(null));
+    }
+
+    @Test
+    void repeatedSubmissionAfterRestartIsCountedOnceAndKeepsPracticeFlag() throws Exception {
+        var attempt = answer(profile, REQUIREMENTS, true, true);
+        learning.record(attempt);
+        var reopened = new LearningAnalyticsService(db);
+        reopened.record(attempt);
+        assertEquals(List.of(new TopicStats(REQUIREMENTS, 1, 1)), reopened.stats(profile));
+        try (var connection = DriverManager.getConnection("jdbc:sqlite:" + db);
+             var statement = connection.createStatement();
+             var rows = statement.executeQuery("SELECT practice, game_id, answered_at FROM attempts")) {
+            assertTrue(rows.next());
+            assertTrue(rows.getBoolean("practice"));
+            assertEquals(game.toString(), rows.getString("game_id"));
+            assertEquals(Instant.EPOCH.toString(), rows.getString("answered_at"));
+            assertFalse(rows.next());
+        }
+    }
+
+    @Test
+    void separatesProfilesButAggregatesAnonymousCountsAcrossPlayers() {
+        UUID other = UUID.randomUUID();
+        learning.record(answer(profile, REVIEWS, true, false));
+        learning.record(answer(other, REVIEWS, false, true));
+        assertEquals(1, learning.report(profile).correct());
+        assertEquals(0, learning.report(other).correct());
+        assertEquals(1, learning.report(profile).attempts());
+        assertEquals(new TopicStats(REVIEWS, 2, 1), learning.aggregate().get(REVIEWS));
+        assertThrows(UnsupportedOperationException.class, () -> learning.aggregate().clear());
+    }
+
+    @Test
+    void recommendsOnlyObservedTopicsBelowTargetOrWithLittlePractice() {
+        for (int i = 0; i < 10; i++) {
+            learning.record(answer(profile, REVIEWS, i < 7, false));
+            learning.record(answer(profile, REQUIREMENTS, i < 6, false));
+        }
+        for (int i = 0; i < 3; i++) {
+            learning.record(answer(profile, UI_DESIGN, true, false));
+        }
+        learning.record(answer(profile, DESIGN_PATTERNS, true, true));
+        learning.record(answer(profile, UNCLASSIFIED, false, false));
+        var report = learning.report(profile);
+        assertEquals(25, report.attempts());
+        assertEquals(17, report.correct());
+        assertEquals(List.of(REQUIREMENTS, DESIGN_PATTERNS), report.recommendedTopics());
+        assertEquals(report.recommendedTopics(), learning.recommend(profile, 3));
+    }
+
+    @Test
+    void recommendationsRespectTheLimitAndBreakTiesDeterministically() {
+        for (TopicId topic : List.of(UI_DESIGN, REVIEWS, REQUIREMENTS, DESIGN_PATTERNS)) {
+            learning.record(answer(profile, topic, false, false));
+        }
+        assertEquals(List.of(REQUIREMENTS, REVIEWS, DESIGN_PATTERNS), learning.recommend(profile, 10));
+        assertEquals(List.of(REQUIREMENTS), learning.recommend(profile, 1));
+        assertTrue(learning.recommend(profile, 0).isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> learning.recommend(profile, -1));
+    }
+
+    @Test
+    void concurrentRetriesAndDistinctAnswersAcrossConnectionsAreSafe() throws Exception {
+        var second = new LearningAnalyticsService(db);
+        var repeated = answer(profile, REVIEWS, true, false);
+        try (var pool = Executors.newFixedThreadPool(4)) {
+            var writes = IntStream.range(0, 20).mapToObj(i -> pool.submit(() -> {
+                var service = i % 2 == 0 ? learning : second;
+                service.record(repeated);
+                service.record(answer(profile, REVIEWS, false, false));
+            })).toList();
+            for (var write : writes) {
+                write.get();
+            }
+        }
+        assertEquals(List.of(new TopicStats(REVIEWS, 21, 1)), learning.stats(profile));
+    }
+}
