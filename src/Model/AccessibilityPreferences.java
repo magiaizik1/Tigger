@@ -1,8 +1,8 @@
-package Model.Bonus;
+package Model;
 
 import Model.StorageException;
-import Model.Bonus.AccessProfile.ColorMode;
-import Model.Bonus.AccessProfile.TimingMode;
+import Model.AccessProfile.ColorMode;
+import Model.AccessProfile.TimingMode;
 
 import java.io.IOException;
 import java.io.InputStream;
