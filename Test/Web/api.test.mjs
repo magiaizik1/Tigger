@@ -92,7 +92,9 @@ test('cross-origin, traversal, URL credentials and invalid tokens are rejected b
         origin + '/api/profile', '//other.example/api/profile', 'https://other.example/api/profile',
         '/api/../other', '/api/%2e%2e/other', '/api/%252e%252e', '/api/profile%2fprivate',
         '/api//profile', '/api/\\other', '/api/profile#private', '/api/rooms?token=abc',
-        '/api/rooms?x=' + TOKEN, '/api/rooms/' + TOKEN
+        '/api/rooms?x=' + TOKEN, '/api/rooms/' + TOKEN,
+        '/api/rooms/prefix-' + TOKEN + '-suffix', '/api/rooms?' + TOKEN + '=1',
+        '/api/rooms?prefix' + TOKEN + '=1'
     ]) await assert.rejects(request(path, 'GET', null, TOKEN), TypeError, path);
     await assert.rejects(request('/api/profile', 'GET', null, 'hello\r\nInjected: header'), TypeError);
     await assert.rejects(request('/api/profile', 'GET', {}, TOKEN), TypeError);
@@ -331,4 +333,38 @@ test('two rooms poll concurrently with independent bearer tokens and cursors', a
     } finally { a.abort(); b.abort(); bothArrived.complete(); }
     assert.deepEqual(seen.sort(), [[CODE, 4], [secondCode, 8]]);
     assert.equal(requests.length, 2);
+});
+
+test('plain HTTP on public origins is rejected before sending credentials', async () => {
+    Object.defineProperty(globalThis, 'location', {configurable: true, value: {origin: 'http://public.example'}});
+    await assert.rejects(request('/api/profile', 'GET', null, TOKEN), /HTTPS/);
+    assert.equal(requests.length, 0);
+});
+
+test('204 long poll is unchanged and resumes without losing the cursor', async () => {
+    let calls = 0;
+    handler = (_req, res) => {
+        if (++calls === 1) { res.writeHead(204); res.end(); }
+        else json(res, 200, room(3));
+    };
+    const controller = new AbortController();
+    const seen = [];
+    await pollRoom(CODE, TOKEN, 2, 0, snapshot => { seen.push(snapshot); controller.abort(); }, controller.signal);
+    assert.equal(calls, 2);
+    assert.equal(requests[0].url, requests[1].url);
+    assert.deepEqual(seen.map(value => value.roomVersion), [3]);
+});
+
+test('consumer rejection does not advance long-poll cursor', async () => {
+    let calls = 0;
+    const controller = new AbortController();
+    handler = (_req, res) => json(res, 200, room(++calls === 1 ? 9 : 3));
+    const seen = [];
+    await pollRoom(CODE, TOKEN, 2, 0, value => {
+        seen.push(value.roomVersion);
+        if (value.roomVersion === 9) return false;
+        controller.abort();
+    }, controller.signal);
+    assert.deepEqual(seen, [9, 3]);
+    assert.equal(requests[0].url, requests[1].url);
 });

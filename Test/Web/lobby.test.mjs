@@ -290,6 +290,10 @@ test('reconnect restores exactly the saved seat using seat token and does not cr
     setup({});
     assert.match(root.textContent, /seat is saved/);
     await controller.reconnect();
+    assert.equal(requests.length, 0);
+    assert.equal(action(root, 'reconnect').disabled, true);
+    assert.equal(controller.setProfileSession(PROFILE), true);
+    await controller.reconnect();
     assert.equal(requests.length, 1);
     assert.equal(requests[0].path, '/api/rooms/' + CODE + '/reconnect');
     assert.equal(requests[0].token, SEAT.token);
@@ -402,4 +406,81 @@ test('a delayed action after a poll error cannot restore an older room version',
     await controller.reconnect();
     assert.equal(action(root, 'ready').getAttribute('aria-pressed'), 'true');
     assert.equal(polling.at(-1).rv, 5);
+});
+
+test('different active profile cannot reuse another profile seat or hand off a game', async () => {
+    saveSeat();
+    const other = {profile: {...PROFILE.profile, profileId: 'another'}, token: 'other-profile-token'};
+    setup({profileSession: other});
+    await controller.reconnect();
+    assert.equal(requests.length, 0);
+    assert.equal(storage.has('tigger.roomSeat.v1'), false);
+    assert.equal(joined.length, 0);
+    assert.ok(action(root, 'join'));
+});
+
+test('switching profiles or logging out invalidates the active seat and poll', () => {
+    setup();
+    controller.acceptReceipt(receipt());
+    const oldPoll = polling[0];
+    assert.equal(controller.setProfileSession(null), true);
+    assert.equal(oldPoll.signal.aborted, true);
+    assert.equal(storage.has('tigger.roomSeat.v1'), false);
+    oldPoll.callback(room({roomVersion: 4, started: true, game: {gameId: 'game', version: 1}}));
+    assert.equal(joined.length, 0);
+    assert.equal(requests.length, 0);
+});
+
+test('malformed room leaves prior valid state and persisted seat unchanged', () => {
+    setup();
+    assert.throws(() => controller.acceptReceipt(receipt(room({players: [OWNER, null]}))), /invalid room/);
+    assert.equal(storage.has('tigger.roomSeat.v1'), false);
+    controller.acceptReceipt(receipt());
+    const before = storage.get('tigger.roomSeat.v1');
+    push(room({roomVersion: 2, players: [OWNER, null]}));
+    assert.equal(storage.get('tigger.roomSeat.v1'), before);
+    assert.match(root.textContent, /1\/2 seats/);
+    push(room({roomVersion: 3, players: [OWNER, GUEST], connected: ['RED', 'GREEN']}));
+    assert.match(root.textContent, /2\/2 seats/);
+});
+
+test('invitation link retains keyboard focus after room update', () => {
+    setup();
+    controller.acceptReceipt(receipt());
+    const before = action(root, 'invite-link');
+    before.focus();
+    push(room({roomVersion: 2, ready: ['RED']}));
+    const after = action(root, 'invite-link');
+    assert.notEqual(before, after);
+    assert.equal(root.ownerDocument.activeElement, after);
+});
+
+test('discard saved seat attempts server leave and permits new rooms even if offline', async () => {
+    saveSeat();
+    setup();
+    handler = () => { throw new Error('Offline'); };
+    click(root, 'discard-seat');
+    await flush();
+    assert.equal(requests[0].path, '/api/rooms/' + CODE + '/leave');
+    assert.equal(requests[0].token, SEAT.token);
+    assert.equal(storage.has('tigger.roomSeat.v1'), false);
+    assert.match(root.textContent, /discarded locally/);
+    assert.ok(action(root, 'join'));
+});
+
+test('profile switch invalidates in-flight join receipt even if a transport ignores abort', async () => {
+    setup();
+    const pending = deferred();
+    handler = () => pending.promise;
+    control(root, 'roomCode').value = CODE;
+    form(root, 'lobby-join').emit('submit');
+    assert.equal(requests.length, 1);
+    const other = {profile: {...PROFILE.profile, profileId: 'different'}, token: 'new-profile-token'};
+    assert.equal(controller.setProfileSession(other), true);
+    assert.equal(requests[0].signal.aborted, true);
+    pending.resolve(receipt());
+    await flush();
+    assert.equal(storage.has('tigger.roomSeat.v1'), false);
+    assert.equal(joined.length, 0);
+    assert.ok(action(root, 'join'));
 });

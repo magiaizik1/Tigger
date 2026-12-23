@@ -3,7 +3,6 @@ package View;
 import Model.AccessProfile;
 import Model.AccessProfile.ColorMode;
 import Model.AccessProfile.TimingMode;
-import View.AccessibilityPanel;
 import org.junit.jupiter.api.Test;
 
 import javax.swing.*;
@@ -185,6 +184,76 @@ class AccessibilityPanelTest {
                     assertTrue(bounds.width > 0 && bounds.height > 0);
                     assertTrue(new Rectangle(0, 0, size.width, size.height).contains(bounds));
                 }
+            }
+        });
+    }
+
+    @Test
+    void corruptedPreferencesAreAnnouncedInThePanel(@org.junit.jupiter.api.io.TempDir java.nio.file.Path directory)
+            throws Exception {
+        var file = directory.resolve("accessibility.properties");
+        java.nio.file.Files.writeString(file, "version=invalid");
+        var preferences = new Model.AccessibilityPreferences(file);
+        SwingUtilities.invokeAndWait(() -> {
+            AccessibilityPanel panel = new AccessibilityPanel(preferences);
+            assertEquals(AccessProfile.defaults(), panel.getProfile());
+            JTextArea message = find(panel, "applyFeedback", JTextArea.class);
+            assertTrue(message.isVisible());
+            assertTrue(message.getText().contains("Using defaults"));
+        });
+    }
+
+    @Test
+    void failedApplyRetainsBaselineAndAllowsRetryOrCancel() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            AccessibilityPanel panel = new AccessibilityPanel(AccessProfile.defaults());
+            panel.setCancelAction(() -> {});
+            panel.setApplyAction(profile -> { throw new Model.StorageException("Test failure"); });
+            chooseCustom(panel);
+            find(panel, "apply", JButton.class).doClick(0);
+            assertTrue(find(panel, "applyFeedback", JTextArea.class).isVisible());
+            assertEquals(CUSTOM, panel.getProfile());
+            find(panel, "cancel", JButton.class).doClick(0);
+            assertEquals(AccessProfile.defaults(), panel.getProfile());
+            chooseCustom(panel);
+            panel.setApplyAction(profile -> {});
+            find(panel, "apply", JButton.class).doClick(0);
+            assertFalse(find(panel, "applyFeedback", JTextArea.class).isVisible());
+            find(panel, "cancel", JButton.class).doClick(0);
+            assertEquals(CUSTOM, panel.getProfile());
+        });
+    }
+
+    @Test
+    void largeFontsKeepLabelsAndIconsUnclipped() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            AccessibilityPanel panel = new AccessibilityPanel(AccessProfile.defaults());
+            for (JLabel label : labels(panel)) label.setFont(label.getFont().deriveFont(24f));
+            for (Dimension size : List.of(new Dimension(340, 420), new Dimension(1000, 760))) {
+                panel.setSize(size);
+                layoutTree(panel);
+                for (JLabel label : labels(panel)) {
+                    if (label.getLabelFor() == null) continue;
+                    assertTrue(label.getWidth() >= label.getPreferredSize().width, label.getText());
+                    assertTrue(label.getHeight() >= label.getPreferredSize().height, label.getText());
+                    assertTrue(label.getIcon().getIconWidth() >= 60);
+                    assertTrue(label.getIcon().getIconWidth() < label.getWidth());
+                }
+            }
+        });
+    }
+
+    @Test
+    void eachCheckboxChangesOnlyItsOwnField() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            AccessibilityPanel panel = new AccessibilityPanel(AccessProfile.defaults());
+            String[] names = {"highContrast", "narration", "sound", "reducedMotion", "keyboardHints", "flexibleTiming"};
+            for (int i = 0; i < names.length; i++) {
+                panel.setProfile(AccessProfile.defaults());
+                find(panel, names[i], JCheckBox.class).doClick(0);
+                assertEquals(new AccessProfile(100, 100, ColorMode.STANDARD,
+                        i == 0, i == 1, i == 2, i == 3, i == 4,
+                        i == 5 ? TimingMode.FLEXIBLE : TimingMode.STANDARD), panel.getProfile());
             }
         });
     }

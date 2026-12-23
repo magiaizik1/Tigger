@@ -10,6 +10,10 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.nio.file.Files;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.BlockingQueue;
@@ -76,12 +80,14 @@ class SpeechServiceTest {
             first.text();
             speech.speak("Dropped by stop");
             speech.stop();
+            assertTrue(first.done.await(2, TimeUnit.SECONDS));
             assertTrue(first.destroyed);
             speech.speak("After stop");
             FakeProcess second = engine.next();
             assertEquals("After stop", second.text());
             speech.speak("Dropped by disable");
             speech.setEnabled(false);
+            assertTrue(second.done.await(2, TimeUnit.SECONDS));
             assertTrue(second.destroyed);
             speech.speak("Muted");
             speech.setEnabled(true);
@@ -102,11 +108,11 @@ class SpeechServiceTest {
         try (SpeechService speech = new SpeechService(COMMAND, args -> {
             if (calls.getAndIncrement() == 0) {
                 entered.countDown();
-                try {
-                    if (!release.await(4, TimeUnit.SECONDS)) throw new IOException("Test release timed out");
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new IOException(e);
+                // Model a process launcher that cannot be interrupted mid-start.
+                while (release.getCount() != 0) {
+                    try {
+                        if (!release.await(4, TimeUnit.SECONDS)) throw new IOException("Test release timed out");
+                    } catch (InterruptedException ignored) { }
                 }
                 return obsolete;
             }
@@ -124,6 +130,7 @@ class SpeechServiceTest {
             }
             FakeProcess current = engine.next();
             assertEquals("Current", current.text());
+            assertTrue(obsolete.done.await(2, TimeUnit.SECONDS));
             assertTrue(obsolete.destroyed);
             assertEquals(0, obsolete.data.size());
             current.finish(0);
@@ -142,6 +149,7 @@ class SpeechServiceTest {
             speech.speak("Queued");
             speech.close();
             speech.close();
+            assertTrue(active.done.await(2, TimeUnit.SECONDS));
             assertTrue(active.destroyed);
             assertFalse(speech.isAvailable());
             speech.setEnabled(true);
@@ -155,9 +163,10 @@ class SpeechServiceTest {
 
     @Test
     void missingEngineReportsTextFallbackAndNeverStartsProcess() {
+        AtomicInteger attempts = new AtomicInteger();
         try (SpeechService speech = new SpeechService(null, args -> {
-            fail("No process should start without an engine");
-            return null;
+            attempts.incrementAndGet();
+            throw new IOException("Unexpected launch");
         })) {
             assertFalse(speech.isAvailable());
             assertTrue(speech.getStatusMessage().contains("On-screen text"));
@@ -166,6 +175,7 @@ class SpeechServiceTest {
             speech.replaceWith("New question");
             assertFalse(speech.isAvailable());
         }
+        assertEquals(0, attempts.get());
     }
 
     @Test
@@ -215,8 +225,125 @@ class SpeechServiceTest {
         assertTrue(script.contains("TwoLetterISOLanguageName -eq 'en'"));
         assertTrue(script.contains("[Console]::In.ReadToEnd()"));
         assertFalse(script.contains(text));
-        assertTrue(mac.arguments().containsAll(List.of("-v", "Samantha")));
+        assertTrue(mac.arguments().get(2).contains("en[_-]"));
+        assertFalse(mac.arguments().get(2).contains("Samantha"));
+        assertTrue(mac.arguments().get(2).contains("exec"));
         assertTrue(linux.arguments().containsAll(List.of("-v", "en", "--stdin")));
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void macAdapterChoosesInstalledEnglishVoiceWithoutSamantha(@TempDir Path dir) throws Exception {
+        Path fake = dir.resolve("say");
+        Files.writeString(fake, """
+                #!/bin/sh
+                if [ "$2" = '?' ]; then
+                    printf '%s\n' 'Foreign Voice   fr_FR   # French' 'English Voice   en_GB   # English'
+                else
+                    [ "$2" = 'English Voice' ] || exit 2
+                    /bin/cat
+                fi
+                """);
+        assertTrue(fake.toFile().setExecutable(true));
+        var command = SpeechService.macCommand(fake);
+        Process process = new ProcessBuilder(command.arguments()).start();
+        try {
+            try (OutputStream input = process.getOutputStream()) {
+                input.write(command.encode("Text passed through stdin."));
+            }
+            assertTrue(process.waitFor(2, TimeUnit.SECONDS));
+            assertEquals(0, process.exitValue());
+            assertEquals("Text passed through stdin.", new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+        } finally { process.destroyForcibly(); }
+    }
+
+    @Test
+    void timeoutTerminatesProcessAndExplicitReenableRecovers() throws Exception {
+        FakeEngine engine = new FakeEngine();
+        try (SpeechService speech = new SpeechService(COMMAND, engine, 150)) {
+            speech.setEnabled(true);
+            speech.speak("Timeout");
+            FakeProcess timed = engine.next();
+            assertEquals("Timeout", timed.text());
+            awaitUnavailable(speech);
+            assertTrue(timed.done.await(2, TimeUnit.SECONDS));
+            assertTrue(timed.destroyed);
+            speech.setEnabled(true); // No implicit retry while already enabled.
+            assertFalse(speech.isAvailable());
+            speech.setEnabled(false);
+            speech.setEnabled(true);
+            speech.speak("Recovered");
+            FakeProcess recovered = engine.next();
+            assertEquals("Recovered", recovered.text());
+            recovered.finish(0);
+            assertTrue(speech.isAvailable());
+        }
+    }
+
+    @Test
+    void blockedAndFailedWritesTimeOutAndDoNotHoldTheQueue() throws Exception {
+        for (boolean block : List.of(true, false)) {
+            CountDownLatch entered = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            FakeProcess bad = new FakeProcess() {
+                @Override public OutputStream getOutputStream() {
+                    return new OutputStream() {
+                        @Override public void write(int value) throws IOException {
+                            entered.countDown();
+                            if (block) {
+                                while (release.getCount() != 0) {
+                                    try { release.await(); } catch (InterruptedException ignored) { }
+                                }
+                            }
+                            throw new IOException("Failed pipe");
+                        }
+                    };
+                }
+                @Override public void destroy() { super.destroy(); release.countDown(); }
+            };
+            FakeEngine engine = new FakeEngine();
+            AtomicInteger attempts = new AtomicInteger();
+            try (SpeechService speech = new SpeechService(COMMAND,
+                    args -> attempts.getAndIncrement() == 0 ? bad : engine.start(args), 200)) {
+                speech.setEnabled(true);
+                speech.speak("Blocked");
+                assertTrue(entered.await(2, TimeUnit.SECONDS));
+                awaitUnavailable(speech);
+                assertTrue(bad.done.await(2, TimeUnit.SECONDS));
+                speech.setEnabled(false);
+                speech.setEnabled(true);
+                speech.speak("Next");
+                FakeProcess next = engine.next();
+                assertEquals("Next", next.text());
+                next.finish(0);
+            } finally { release.countDown(); }
+        }
+    }
+
+    @Test
+    void cancellingActiveProcessDoesNotBlockEdt() throws Exception {
+        CountDownLatch destroying = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        FakeProcess active = new FakeProcess() {
+            @Override public void destroy() {
+                destroying.countDown();
+                try { release.await(3, TimeUnit.SECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                super.destroy();
+            }
+        };
+        try (SpeechService speech = new SpeechService(COMMAND, args -> active)) {
+            speech.setEnabled(true);
+            speech.speak("Active");
+            active.text();
+            CountDownLatch returned = new CountDownLatch(1);
+            SwingUtilities.invokeLater(() -> { speech.stop(); returned.countDown(); });
+            try {
+                assertTrue(destroying.await(2, TimeUnit.SECONDS));
+                assertTrue(returned.await(1, TimeUnit.SECONDS), "EDT must not wait for termination");
+            } finally { release.countDown(); }
+            assertTrue(active.done.await(2, TimeUnit.SECONDS));
+        }
     }
 
     private static void awaitUnavailable(SpeechService speech) throws InterruptedException {
@@ -243,7 +370,7 @@ class SpeechServiceTest {
         }
     }
 
-    private static final class FakeProcess extends Process {
+    private static class FakeProcess extends Process {
         final CountDownLatch inputClosed = new CountDownLatch(1);
         final CountDownLatch done = new CountDownLatch(1);
         final ByteArrayOutputStream data = new ByteArrayOutputStream() {

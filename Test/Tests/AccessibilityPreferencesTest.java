@@ -23,7 +23,7 @@ class AccessibilityPreferencesTest {
     @TempDir Path directory;
 
     private static final AccessProfile CUSTOM = new AccessProfile(175, 200,
-            ColorMode.MONOCHROME, true, true, false, true, true, TimingMode.FLEXIBLE);
+            ColorMode.MONOCHROME, true, true, true, true, true, TimingMode.FLEXIBLE);
 
     @Test
     void missingFileUsesDefaultsWithoutWriting() {
@@ -32,6 +32,7 @@ class AccessibilityPreferencesTest {
         assertEquals(AccessProfile.defaults(), preferences.current());
         assertEquals(AccessProfile.defaults(), preferences.load());
         assertFalse(Files.exists(file));
+        assertEquals("", preferences.getLoadWarning());
     }
 
     @Test
@@ -51,7 +52,7 @@ class AccessibilityPreferencesTest {
                 "keyboardHints", "timingMode"), stored.stringPropertyNames());
         assertEquals("1", stored.getProperty("version"));
         assertEquals("175", stored.getProperty("textPercent"));
-        assertEquals("false", stored.getProperty("sound"));
+        assertEquals("true", stored.getProperty("sound"));
     }
 
     @Test
@@ -91,6 +92,7 @@ class AccessibilityPreferencesTest {
         assertEquals(AccessProfile.defaults(), preferences.load());
         assertEquals(AccessProfile.defaults(), preferences.current());
         assertArrayEquals(corrupted, Files.readAllBytes(file));
+        assertFalse(preferences.getLoadWarning().isBlank());
     }
 
     @Test

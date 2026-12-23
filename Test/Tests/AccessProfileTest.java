@@ -86,15 +86,15 @@ class AccessProfileTest {
     @Test
     void scalingReturnsNewProfilesWithoutChangingOtherPreferences() {
         AccessProfile original = new AccessProfile(125, 150, ColorMode.DEUTAN,
-                true, true, false, true, false, TimingMode.FLEXIBLE);
+                true, true, true, true, true, TimingMode.FLEXIBLE);
         AccessProfile text = original.withTextPercent(200);
         AccessProfile board = original.withBoardPercent(200);
         assertEquals(new AccessProfile(200, 150, ColorMode.DEUTAN,
-                true, true, false, true, false, TimingMode.FLEXIBLE), text);
+                true, true, true, true, true, TimingMode.FLEXIBLE), text);
         assertEquals(new AccessProfile(125, 200, ColorMode.DEUTAN,
-                true, true, false, true, false, TimingMode.FLEXIBLE), board);
+                true, true, true, true, true, TimingMode.FLEXIBLE), board);
         assertEquals(new AccessProfile(125, 150, ColorMode.DEUTAN,
-                true, true, false, true, false, TimingMode.FLEXIBLE), original);
+                true, true, true, true, true, TimingMode.FLEXIBLE), original);
         assertNotSame(original, text);
         assertNotSame(original, board);
     }

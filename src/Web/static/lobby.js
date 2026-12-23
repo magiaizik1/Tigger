@@ -122,13 +122,40 @@ function readyToStart(snapshot) {
         && snapshot.players.every(player => player.kind === 'BOT'
             || (snapshot.ready.includes(player.color) && snapshot.connected.includes(player.color)));
 }
+function validPlayer(player) {
+    return !!player && typeof player.profileId === 'string' && !!player.profileId
+        && typeof player.name === 'string' && !!player.name.trim()
+        && COLORS.includes(player.color) && ['HUMAN', 'BOT'].includes(player.kind)
+        && (player.kind === 'BOT' ? LEVELS.includes(player.botLevel) : player.botLevel === null)
+        && typeof player.avatarId === 'string' && !!player.avatarId
+        && typeof player.tokenStyle === 'string' && !!player.tokenStyle
+        && Array.isArray(player.preferredTopics) && player.preferredTopics.length <= 3
+        && player.preferredTopics.every(topic => typeof topic === 'string' && !!topic)
+        && new Set(player.preferredTopics).size === player.preferredTopics.length;
+}
+function uniqueSeats(players) {
+    return new Set(players.map(p => p.color)).size === players.length
+        && new Set(players.map(p => p.profileId)).size === players.length;
+}
+function validColors(values, humans) {
+    return Array.isArray(values) && new Set(values).size === values.length
+        && values.every(color => humans.includes(color));
+}
 function validateRoom(room, seat) {
     if (!room || room.code !== seat.code || !validVersion(room.roomVersion)
             || !room.lobby || ![2, 3, 4].includes(room.lobby.seatCount)
             || !LEVELS.includes(room.lobby.difficulty) || !Array.isArray(room.lobby.bots)
-            || !Array.isArray(room.players) || !Array.isArray(room.connected) || !Array.isArray(room.ready)
-            || typeof room.started !== 'boolean' || room.started !== (room.game != null)
-            || (room.game && (!room.game.gameId || !validVersion(room.game.version)))
+            || !room.lobby.bots.every(p => validPlayer(p) && p.kind === 'BOT')
+            || !uniqueSeats(room.lobby.bots)
+            || !Array.isArray(room.players) || room.players.length < 1
+            || room.players.length > room.lobby.seatCount
+            || !room.players.every(validPlayer) || !uniqueSeats(room.players)
+            || !room.players.some(p => p.color === room.owner && p.kind === 'HUMAN')
+            || !validColors(room.connected, humanColors(room)) || !validColors(room.ready, humanColors(room))
+            || !validColors(room.pauseVotes, humanColors(room))
+            || !Array.isArray(room.recentEvents) || (room.notice != null && typeof room.notice !== 'string')
+            || typeof room.started !== 'boolean' || !Object.hasOwn(room, 'game') || room.started !== (room.game != null)
+            || (room.game && (typeof room.game.gameId !== 'string' || !room.game.gameId || !validVersion(room.game.version)))
             || !room.players.some(p => p.profileId === seat.profileId && p.color === seat.color && p.kind === 'HUMAN')) {
         throw new Error('The server returned an invalid room or seat.');
     }
@@ -153,6 +180,7 @@ export function renderLobby(root, roomSnapshot, myColor, {busy = false} = {}) {
         const share = element(doc, 'p', 'Invite link: ');
         const link = element(doc, 'a', shareLink(roomSnapshot.code));
         link.href = shareLink(roomSnapshot.code);
+        link.dataset.action = "invite-link";
         share.append(link);
         const summary = element(doc, 'p',
             roomSnapshot.lobby.difficulty + ' · ' + roomSnapshot.players.length + '/' + roomSnapshot.lobby.seatCount + ' seats');
@@ -283,8 +311,16 @@ export function mountLobby(root, api, onJoined, options = {}) {
     }
     const doc = root.ownerDocument;
     const lifecycle = new AbortController();
+    let sessionRequests = new AbortController();
     let profileSession = options.profileSession || null;
     let seat = storedSeat();
+    const ownsSeat = () => !!seat && validProfile(profileSession)
+        && seat.profileId === profileSession.profile.profileId && seat.token !== profileSession.token;
+    // Never send a credential belonging to a different signed-in profile.
+    if (seat && validProfile(profileSession) && !ownsSeat()) {
+        clearSeat();
+        seat = null;
+    }
     let snapshot = null;
     let lastRoom = null;
     let poll;
@@ -303,8 +339,13 @@ export function mountLobby(root, api, onJoined, options = {}) {
 
     const alive = () => !lifecycle.signal.aborted;
     function say(text) { if (alive()) message.textContent = text; }
-    function request(path, method, body, token) {
-        return api.request(path, method, body, token, {signal: lifecycle.signal});
+    async function request(path, method, body, token) {
+        const scope = sessionRequests;
+        const response = await api.request(path, method, body, token, {signal: scope.signal});
+        if (!alive() || scope !== sessionRequests || scope.signal.aborted) {
+            throw new DOMException('Profile session changed.', 'AbortError');
+        }
+        return response;
     }
     function stopPoll() { poll?.abort(); poll = undefined; }
     function errorText(error) { return error?.message || 'Unable to complete the request.'; }
@@ -315,7 +356,12 @@ export function mountLobby(root, api, onJoined, options = {}) {
         content.replaceChildren(element(doc, 'h2', 'Play online'));
         if (seat) {
             content.append(element(doc, 'p', 'A seat is saved for room ' + seat.code + '.'),
-                button(doc, 'Reconnect', 'reconnect', busy));
+                button(doc, 'Reconnect', 'reconnect', busy || !ownsSeat()),
+                button(doc, 'Discard saved seat', 'discard-seat', busy));
+            if (!ownsSeat()) content.append(element(doc, 'p', 'Choose the matching profile to reconnect.'));
+            if (typeof options.onProfileRequired === 'function') {
+                content.append(button(doc, 'Change profile', 'profile', busy));
+            }
             return;
         }
         if (!validProfile(profileSession)) {
@@ -392,7 +438,7 @@ export function mountLobby(root, api, onJoined, options = {}) {
         for (const node of settings.querySelectorAll('[data-action]')) node.disabled = busy;
     }
     function handoff() {
-        if (!alive() || handedOff || !snapshot?.started) return;
+        if (!alive() || handedOff || !snapshot?.started || !ownsSeat()) return;
         handedOff = true;
         stopPoll();
         try { onJoined({...seat, room: snapshot}); }
@@ -405,7 +451,7 @@ export function mountLobby(root, api, onJoined, options = {}) {
     }
 
     function receive(next, initial = false) {
-        if (!alive() || !seat) return;
+        if (!alive() || !ownsSeat()) return;
         validateRoom(next, seat);
         if (lastRoom && !isNewerRoomSnapshot(next, lastRoom.roomVersion, lastRoom.game?.version ?? 0)) {
             const equal = next.roomVersion === lastRoom.roomVersion
@@ -430,7 +476,10 @@ export function mountLobby(root, api, onJoined, options = {}) {
         const identity = seat;
         void api.pollRoom(seat.code, seat.token, snapshot.roomVersion, snapshot.game?.version ?? 0,
             next => {
-                if (alive() && poll === controller && seat === identity) receive(next);
+                if (alive() && poll === controller && seat === identity) {
+                    try { receive(next); }
+                    catch (error) { say(errorText(error)); return false; } // Keep the last valid room.
+                }
             }, controller.signal).catch(error => {
                 if (!alive() || poll !== controller || controller.signal.aborted) return;
                 stopPoll();
@@ -442,8 +491,8 @@ export function mountLobby(root, api, onJoined, options = {}) {
 
     function acceptReceipt(receipt) {
         if (!alive()) return;
-        if (!validSeat(receipt) || (validProfile(profileSession)
-                && (receipt.profileId !== profileSession.profile.profileId || receipt.token === profileSession.token))) {
+        if (!validSeat(receipt) || !validProfile(profileSession)
+                || receipt.profileId !== profileSession.profile.profileId || receipt.token === profileSession.token) {
             throw new Error('The server returned an invalid seat.');
         }
         validateRoom(receipt.room, receipt);
@@ -458,6 +507,7 @@ export function mountLobby(root, api, onJoined, options = {}) {
     async function run(task) {
         if (busy || !alive() || handedOff) return;
         busy = true;
+        const scope = sessionRequests;
         const previousSeat = seat;
         const focused = doc.activeElement;
         const focusedAction = focused && roomView.contains(focused) ? focused.dataset.action : null;
@@ -470,12 +520,13 @@ export function mountLobby(root, api, onJoined, options = {}) {
         say('');
         try { await task(); }
         catch (error) {
-            if (!alive()) return;
+            if (!alive() || scope !== sessionRequests) return;
             if (error?.status === 409 && error.snapshot && seat && snapshot && error.snapshot.code === seat.code) {
                 try { receive(error.snapshot); } catch { /* retain last valid state */ }
             }
             say(errorText(error));
         } finally {
+            if (scope !== sessionRequests) return; // A newer profile owns the UI.
             busy = false;
             if (!alive() || handedOff) return;
             if (snapshot) {
@@ -497,12 +548,13 @@ export function mountLobby(root, api, onJoined, options = {}) {
     function roomAction(action, body = {}) {
         if (!seat || !snapshot || snapshot.started || handedOff) return;
         return run(async () => {
+            const scope = sessionRequests;
             if (action === 'leave') stopPoll();
             let next;
             try {
                 next = await request('/api/rooms/' + seat.code + '/' + action, 'POST', body, seat.token);
             } catch (error) {
-                if (action === 'leave' && alive() && snapshot) beginPoll();
+                if (action === 'leave' && alive() && scope === sessionRequests && snapshot) beginPoll();
                 throw error;
             }
             if (!alive() || handedOff) return;
@@ -519,8 +571,9 @@ export function mountLobby(root, api, onJoined, options = {}) {
         });
     }
     async function reconnect() {
-        if (!seat || snapshot) return;
+        if (!ownsSeat() || snapshot) return;
         await run(async () => {
+            const scope = sessionRequests;
             try {
                 const next = await request('/api/rooms/' + seat.code + '/reconnect', 'POST', {}, seat.token);
                 if (!alive()) return;
@@ -528,7 +581,7 @@ export function mountLobby(root, api, onJoined, options = {}) {
                 beginPoll();
             } catch (error) {
                 // Only authoritative rejection invalidates a saved credential.
-                if ([401, 403, 404].includes(error?.status)) {
+                if (scope === sessionRequests && [401, 403, 404].includes(error?.status)) {
                     clearSeat();
                     seat = lastRoom = null;
                 }
@@ -536,11 +589,30 @@ export function mountLobby(root, api, onJoined, options = {}) {
             }
         });
     }
+    async function discardSeat() {
+        if (!seat || snapshot) return;
+        await run(async () => {
+            const discard = seat;
+            const scope = sessionRequests;
+            let notice = 'Saved seat discarded.';
+            if (ownsSeat()) {
+                try { await request('/api/rooms/' + discard.code + '/leave', 'POST', {}, discard.token); }
+                catch { notice = 'Saved seat discarded locally. The server could not confirm leaving.'; }
+            }
+            if (!alive() || scope !== sessionRequests || seat !== discard) return;
+            stopPoll();
+            clearSeat();
+            seat = snapshot = lastRoom = null;
+            showEntry();
+            say(notice);
+        });
+    }
     frame.addEventListener('click', event => {
         const action = event.target.closest?.('button[data-action]')?.dataset.action;
         if (!action || event.target.disabled || busy || !alive() || handedOff) return;
         if (action === 'profile') options.onProfileRequired?.();
         else if (action === 'reconnect') void reconnect();
+        else if (action === 'discard-seat') void discardSeat();
         else if (action === 'copy' && snapshot) {
             const link = shareLink(snapshot.code);
             if (globalThis.navigator?.clipboard?.writeText) {
@@ -557,10 +629,23 @@ export function mountLobby(root, api, onJoined, options = {}) {
     showEntry();
     return {
         setProfileSession(value) {
-            if (!alive() || seat || busy) return false;
-            if (!validProfile(value)) throw new TypeError('A valid profile receipt is required.');
+            if (!alive() || handedOff) return false;
+            if (value !== null && !validProfile(value)) throw new TypeError('A valid profile receipt is required.');
+            const changed = value?.profile?.profileId !== profileSession?.profile?.profileId
+                || value?.token !== profileSession?.token;
+            if (changed) {
+                sessionRequests.abort();
+                sessionRequests = new AbortController();
+                busy = false;
+            } else if (busy) return false;
             profileSession = value;
-            showEntry();
+            if (seat && !ownsSeat()) {
+                stopPoll();
+                clearSeat();
+                seat = snapshot = lastRoom = null;
+            }
+            if (snapshot) showRoom();
+            else showEntry();
             return true;
         },
         reconnect,
@@ -572,6 +657,7 @@ export function mountLobby(root, api, onJoined, options = {}) {
         },
         destroy() {
             lifecycle.abort();
+            sessionRequests.abort();
             stopPoll();
             frame.remove();
         }

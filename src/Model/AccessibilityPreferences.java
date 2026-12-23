@@ -1,6 +1,5 @@
 package Model;
 
-import Model.StorageException;
 import Model.AccessProfile.ColorMode;
 import Model.AccessProfile.TimingMode;
 
@@ -8,6 +7,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -21,9 +21,20 @@ public final class AccessibilityPreferences {
     private static final String VERSION = "1";
 
     private final Path file;
+    private final AtomicReplacer replacer;
+    private String loadWarning = "";
     private AccessProfile current = AccessProfile.defaults();
 
     public AccessibilityPreferences(Path file) {
+        this(file, (temporary, target) -> Files.move(temporary, target,
+                StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING));
+    }
+
+    @FunctionalInterface
+    interface AtomicReplacer { void replace(Path temporary, Path target) throws IOException; }
+
+    AccessibilityPreferences(Path file, AtomicReplacer replacer) {
+        this.replacer = Objects.requireNonNull(replacer);
         this.file = Objects.requireNonNull(file, "Preference file is required.")
                 .toAbsolutePath().normalize();
         if (this.file.getFileName() == null) {
@@ -32,6 +43,7 @@ public final class AccessibilityPreferences {
     }
 
     public synchronized AccessProfile load() {
+        loadWarning = "";
         try (InputStream input = Files.newInputStream(file)) {
             Properties properties = new Properties();
             properties.load(input);
@@ -52,7 +64,8 @@ public final class AccessibilityPreferences {
             current = AccessProfile.defaults();
         } catch (IOException | IllegalArgumentException | SecurityException failure) {
             current = AccessProfile.defaults();
-            LOGGER.warning("Unable to load accessibility preferences. Using defaults.");
+            loadWarning = "Unable to load accessibility preferences. Using defaults.";
+            LOGGER.warning(loadWarning);
         }
         return current;
     }
@@ -79,9 +92,9 @@ public final class AccessibilityPreferences {
                 properties.store(output, "TIGGER accessibility preferences");
             }
             // Do not replace the previous file with a non-atomic write.
-            Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE,
-                    StandardCopyOption.REPLACE_EXISTING);
+            replacer.replace(temporary, file);
             current = profile;
+            loadWarning = "";
         } catch (IOException | SecurityException failure) {
             if (temporary != null) {
                 try {
@@ -90,9 +103,15 @@ public final class AccessibilityPreferences {
                     failure.addSuppressed(cleanupFailure);
                 }
             }
-            throw new StorageException("Unable to save accessibility preferences.", failure);
+            String message = failure instanceof AtomicMoveNotSupportedException
+                    ? "This filesystem does not support atomic preference replacement. Previous settings were preserved."
+                    : "Unable to save accessibility preferences.";
+            throw new StorageException(message, failure);
         }
     }
+
+    /** Empty on successful load or first use; the view can announce this warning. */
+    public synchronized String getLoadWarning() { return loadWarning; }
 
     public synchronized AccessProfile current() {
         return current;

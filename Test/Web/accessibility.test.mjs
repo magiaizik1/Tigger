@@ -60,6 +60,7 @@ class Element {
     set textContent(text) {
         this.replaceChildren();
         this.text = String(text);
+        this.textWrites = (this.textWrites || 0) + 1;
     }
     get textContent() { return this.text + this.children.map(child => child.textContent).join(''); }
     querySelector(selector) {
@@ -371,4 +372,74 @@ test('late snapshots from a prior game cannot overwrite the ongoing game', () =>
     access.onAccessibleSnapshot(snapshot({gameId: 'game-one', version: 5, paused: true}));
     assert.equal(speech.spoken.length, count);
     assert.match(liveText(), /Roni \(BLUE\)/);
+});
+
+test('active game binding rejects delayed snapshots even before the new game first arrives', () => {
+    access.applyAccessProfile(root, {...defaults(), narration: true}, 'game-one');
+    access.onAccessibleSnapshot(snapshot());
+    access.stopAccessibleFeedback();
+    const nextRoot = doc.createElement('main');
+    doc.body.append(nextRoot);
+    access.applyAccessProfile(nextRoot, {...defaults(), narration: true}, 'game-two');
+    const count = speech.spoken.length;
+    access.onAccessibleSnapshot(snapshot({version: 99}));
+    assert.equal(speech.spoken.length, count);
+    access.onAccessibleSnapshot(snapshot({gameId: 'game-two', version: 1, activePlayer: 'BLUE'}));
+    assert.match(nextRoot.querySelector('[data-access-live]').textContent, /Roni/);
+    access.onAccessibleSnapshot(snapshot({version: 100}));
+    access.onAccessibleSnapshot(snapshot({gameId: 'game-two', version: 2, paused: true}));
+    assert.equal(nextRoot.querySelector('[data-access-live]').textContent, 'Game paused.');
+});
+
+test('new event identities announce identical text while a retry does not mutate live region', () => {
+    apply();
+    access.onAccessibleSnapshot(snapshot());
+    const live = root.querySelector('[data-access-live]');
+    const one = {kind: 'NOTICE', eventId: 'one', message: 'Try again.'};
+    const two = {...one, eventId: 'two'};
+    access.onAccessibleSnapshot(snapshot({version: 2}), [one]);
+    assert.equal(liveText(), one.message);
+    const writes = live.textWrites;
+    access.onAccessibleSnapshot(snapshot({version: 3}), [one, two]);
+    assert.equal(liveText(), two.message);
+    assert.ok(live.textWrites > writes);
+    const after = live.textWrites;
+    access.onAccessibleSnapshot(snapshot({version: 3}), [one, two]);
+    assert.equal(live.textWrites, after);
+});
+
+test('old audio context rejection cannot overwrite a new running context', async () => {
+    let rejectOld;
+    let count = 0;
+    installGlobal('AudioContext', class {
+        constructor() { this.number = ++count; this.state = 'suspended'; }
+        resume() {
+            if (this.number === 1) return new Promise((_resolve, reject) => { rejectOld = reject; });
+            this.state = 'running'; return Promise.resolve();
+        }
+        close() { this.state = 'closed'; return Promise.resolve(); }
+    });
+    apply({sound: true});
+    root.emit('pointerdown', {isTrusted: true});
+    access.stopAccessibleFeedback();
+    apply({sound: true});
+    root.emit('pointerdown', {isTrusted: true});
+    await Promise.resolve();
+    rejectOld(new Error('Old audio failure'));
+    await Promise.resolve(); await Promise.resolve();
+    assert.doesNotMatch(statusText(), /could not start/);
+    assert.equal(count, 2);
+});
+
+test('signed-in profiles store independent preferences without changing device defaults', () => {
+    const device = {...defaults(), textPercent: 125};
+    const a = {...defaults(), textPercent: 200, sound: true};
+    const b = {...defaults(), boardPercent: 150};
+    assert.equal(access.saveAccessProfile(device), true);
+    assert.equal(access.saveAccessProfile(a, 'profile-a'), true);
+    assert.equal(access.saveAccessProfile(b, 'profile-b'), true);
+    assert.deepEqual(access.loadAccessProfile('profile-a'), a);
+    assert.deepEqual(access.loadAccessProfile('profile-b'), b);
+    assert.deepEqual(access.loadAccessProfile(), device);
+    assert.equal(access.loadAccessProfile('profile-c').textPercent, 100);
 });

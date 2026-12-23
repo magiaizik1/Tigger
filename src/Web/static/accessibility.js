@@ -27,6 +27,8 @@ let audioContext;
 let audioError = '';
 const tones = new Set();
 let gameId;
+let boundGameId;
+let previousRoot;
 let lastVersion = -1;
 let lastState = '';
 const seen = new Set();
@@ -44,9 +46,17 @@ function checked(profile) {
     return Object.freeze(Object.fromEntries(Object.keys(DEFAULT).map(key => [key, profile[key]])));
 }
 
-export function loadAccessProfile() {
+// Device-local settings before sign-in; signed-in profiles have isolated local keys.
+// The profile screen supplies its verified profileId (never its bearer token).
+function preferenceKey(profileId) {
+    if (profileId == null) return KEY;
+    if (typeof profileId !== 'string' || !profileId.trim()) throw new TypeError('Invalid profile ID.');
+    return KEY + '.profile.' + encodeURIComponent(profileId);
+}
+export function loadAccessProfile(profileId = null) {
+    const key = preferenceKey(profileId);
     try {
-        const raw = globalThis.localStorage.getItem(KEY);
+        const raw = globalThis.localStorage.getItem(key);
         if (raw === null) {
             storageWarning = '';
             return {...DEFAULT};
@@ -63,10 +73,11 @@ export function loadAccessProfile() {
     }
 }
 
-export function saveAccessProfile(profile) {
+export function saveAccessProfile(profile, profileId = null) {
+    const key = preferenceKey(profileId);
     const validated = checked(profile);
     try {
-        globalThis.localStorage.setItem(KEY, JSON.stringify({version: VERSION, ...validated}));
+        globalThis.localStorage.setItem(key, JSON.stringify({version: VERSION, ...validated}));
         storageWarning = '';
         return true;
     } catch {
@@ -218,6 +229,7 @@ function unlockAudio(event) {
             audioError = '';
             refreshAvailability();
         }).catch(() => {
+            if (audioContext !== context) return;
             audioError = 'Sound could not start. On-screen feedback remains available.';
             refreshAvailability();
         });
@@ -252,18 +264,40 @@ export function stopAccessibleFeedback() {
         activeRoot.removeEventListener('keydown', unlockAudio, true);
     }
     synthesis()?.removeEventListener?.('voiceschanged', refreshAvailability);
+    if (gameId !== undefined) retiredGames.add(gameId);
+    if (activeRoot) previousRoot = activeRoot;
     activeRoot = live = availability = undefined;
-    gameId = undefined;
+    gameId = boundGameId = undefined;
     lastVersion = -1;
     lastState = '';
     seen.clear();
-    retiredGames.clear();
 }
 
-export function applyAccessProfile(root, profile) {
+// Call with the authoritative game ID when mounting/reconnecting the game screen.
+// Applying settings on the existing screen without an ID keeps that binding.
+export function applyAccessProfile(root, profile, activeGameId = undefined) {
     const next = checked(profile);
     if (!root?.ownerDocument) throw new TypeError('Accessibility root is required.');
+    if (activeGameId !== undefined && (typeof activeGameId !== 'string' || !activeGameId)) {
+        throw new TypeError('Invalid active game ID.');
+    }
     if (activeRoot && activeRoot !== root) stopAccessibleFeedback();
+    if (!activeRoot && previousRoot !== root) retiredGames.clear();
+    if (activeGameId !== undefined) {
+        if (gameId !== undefined && gameId !== activeGameId) {
+            retiredGames.add(gameId);
+            cancelSpeech();
+            stopTones();
+            gameId = undefined;
+            lastVersion = -1;
+            lastState = '';
+            seen.clear();
+            if (live) live.textContent = '';
+        }
+        boundGameId = activeGameId;
+        // An explicitly authorized reconnect may resume a previously retired game.
+        retiredGames.delete(activeGameId);
+    }
     if (!next.narration) cancelSpeech();
     if (!next.sound) stopTones();
     if (next.narration !== current.narration) speechError = '';
@@ -414,7 +448,7 @@ export function mountAccessibility(root, profile, onApply) {
         event.preventDefault();
         const next = draft();
         try {
-            onApply({...next});
+            if (onApply({...next}) === false) throw new Error('Could not apply preferences.');
             baseline = next;
             message.textContent = 'Accessibility preferences applied.';
             if (current.sound) unlockAudio(event);
@@ -428,7 +462,10 @@ export function mountAccessibility(root, profile, onApply) {
 export function narrate(text) {
     if (!activeRoot || typeof text !== 'string' || !text.trim()) return;
     ensureStatus(activeRoot);
-    if (live.textContent !== text) live.textContent = text;
+    // Callers deduplicate by event identity, not by text. Replacing the text node
+    // also produces a live-region mutation for two distinct identical messages.
+    live.textContent = '';
+    live.textContent = text;
     if (!current.narration) return;
     const engine = synthesis();
     if (!engine) return refreshAvailability();
@@ -561,6 +598,7 @@ function eventText(snapshot, event) {
 // never enter the state signature. Gap recovery uses the latest state and last answer.
 export function onAccessibleSnapshot(snapshot, events = []) {
     if (!activeRoot || !snapshot?.gameId || !Number.isSafeInteger(snapshot.version)) return;
+    if (boundGameId !== undefined && snapshot.gameId !== boundGameId) return;
     if (retiredGames.has(snapshot.gameId)) return;
     if (snapshot.gameId !== gameId) {
         if (gameId !== undefined) retiredGames.add(gameId);

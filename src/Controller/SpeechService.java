@@ -11,6 +11,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Queue;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Logger;
@@ -42,6 +46,9 @@ public final class SpeechService implements AutoCloseable {
         thread.setDaemon(true);
         return thread;
     });
+    // Each playback has a cancellable virtual worker; a blocked native pipe cannot
+    // monopolize the queue or the EDT. Cleanup is isolated from both.
+    private final long timeoutMillis;
     private final Queue<String> queue = new ArrayDeque<>();
     private final Command command;
     private final ProcessStarter starter;
@@ -49,7 +56,7 @@ public final class SpeechService implements AutoCloseable {
     private boolean closed;
     private boolean draining;
     private long generation;
-    private volatile Process activeProcess;
+    private Playback activePlayback;
     private volatile boolean available;
     private volatile String statusMessage;
 
@@ -59,8 +66,14 @@ public final class SpeechService implements AutoCloseable {
 
     // Injectable process boundary for deterministic tests without a sound device.
     SpeechService(Command command, ProcessStarter starter) {
+        this(command, starter, TimeUnit.SECONDS.toMillis(120));
+    }
+
+    SpeechService(Command command, ProcessStarter starter, long timeoutMillis) {
+        if (timeoutMillis <= 0) throw new IllegalArgumentException("Playback timeout must be positive.");
         this.command = command;
         this.starter = starter;
+        this.timeoutMillis = timeoutMillis;
         available = command != null;
         statusMessage = available ? "English narration engine detected." : UNAVAILABLE;
     }
@@ -73,8 +86,13 @@ public final class SpeechService implements AutoCloseable {
 
     public synchronized void setEnabled(boolean enabled) {
         if (closed) return;
+        boolean retry = enabled && !this.enabled && command != null && !available;
         this.enabled = enabled;
         if (!enabled) cancelPending();
+        else if (retry) {
+            available = true;
+            statusMessage = "English narration engine detected. Retrying playback.";
+        }
     }
 
     public synchronized void speak(String text) {
@@ -113,7 +131,7 @@ public final class SpeechService implements AutoCloseable {
     private void cancelPending() {
         generation++;
         queue.clear();
-        if (activeProcess != null) activeProcess.destroyForcibly();
+        if (activePlayback != null) activePlayback.cancel();
     }
 
     private void scheduleDrain() {
@@ -140,36 +158,85 @@ public final class SpeechService implements AutoCloseable {
     }
 
     private void play(String text, long ticket) {
-        Process process = null;
+        Playback playback = new Playback(text);
+        synchronized (this) {
+            if (closed || ticket != generation) return;
+            activePlayback = playback;
+        }
         try {
-            process = starter.start(command.arguments());
-            synchronized (this) {
-                // A stop/replace/close could have occurred while the process was starting.
-                if (closed || ticket != generation) {
-                    process.destroyForcibly();
-                    return;
-                }
-                activeProcess = process;
-            }
-            try (OutputStream input = process.getOutputStream()) {
-                input.write(command.encode(text));
-            }
-            if (!process.waitFor(120, TimeUnit.SECONDS)) {
-                process.destroyForcibly();
-                reportFailure(ticket);
-            } else if (process.exitValue() != 0) {
-                reportFailure(ticket);
-            }
-        } catch (IOException | RuntimeException exception) {
-            if (process != null) process.destroyForcibly();
+            Thread.startVirtualThread(playback.task);
+            if (!playback.task.get(timeoutMillis, TimeUnit.MILLISECONDS)) reportFailure(ticket);
+        } catch (CancellationException ignored) {
+            // Navigation, disable or close cancelled this operation.
+        } catch (ExecutionException | TimeoutException failure) {
+            playback.cancel();
             reportFailure(ticket);
-        } catch (InterruptedException exception) {
-            if (process != null) process.destroyForcibly();
+        } catch (InterruptedException failure) {
+            playback.cancel();
             Thread.currentThread().interrupt();
         } finally {
             synchronized (this) {
-                if (activeProcess == process) activeProcess = null;
+                if (activePlayback == playback) activePlayback = null;
             }
+        }
+    }
+
+    private final class Playback {
+        private final FutureTask<Boolean> task;
+        private Process process;
+        private boolean cancelled;
+        private boolean cleanupScheduled;
+
+        Playback(String text) {
+            task = new FutureTask<>(() -> {
+                Process started = starter.start(command.arguments());
+                synchronized (this) {
+                    process = started;
+                    if (cancelled) {
+                        scheduleCleanup();
+                        return false;
+                    }
+                }
+                boolean success = false;
+                try {
+                    try (OutputStream input = started.getOutputStream()) {
+                        input.write(command.encode(text));
+                    }
+                    success = started.waitFor(timeoutMillis, TimeUnit.MILLISECONDS)
+                            && started.exitValue() == 0;
+                    return success;
+                } finally {
+                    if (!success) {
+                        synchronized (this) { scheduleCleanup(); }
+                    }
+                }
+            });
+        }
+
+        synchronized void cancel() {
+            cancelled = true;
+            task.cancel(true);
+            scheduleCleanup();
+        }
+
+        // Never destroy a process, close pipes or wait for it on the caller's thread.
+        private void scheduleCleanup() {
+            if (process == null || cleanupScheduled) return;
+            cleanupScheduled = true;
+            Process doomed = process;
+            Thread.startVirtualThread(() -> {
+                try {
+                    try { doomed.descendants().forEach(ProcessHandle::destroyForcibly); }
+                    catch (RuntimeException ignored) { /* descendant access may be unavailable */ }
+                    doomed.destroyForcibly();
+                } catch (RuntimeException failure) {
+                    LOG.fine("Unable to terminate narration process.");
+                } finally {
+                    try { doomed.getOutputStream().close(); } catch (IOException | RuntimeException ignored) { }
+                    try { doomed.getInputStream().close(); } catch (IOException | RuntimeException ignored) { }
+                    try { doomed.getErrorStream().close(); } catch (IOException | RuntimeException ignored) { }
+                }
+            });
         }
     }
 
@@ -231,8 +298,18 @@ public final class SpeechService implements AutoCloseable {
     }
 
     static Command macCommand(Path executable) {
-        // With no positional text or file, say reads the text from stdin.
-        return new Command(List.of(executable.toString(), "-v", "Samantha"), false);
+        // Enumerate installed voices at playback time, not on the EDT. The fixed script
+        // selects an English locale and forwards the original stdin to say as data.
+        String script = """
+                voice=$("$1" -v '?' | /usr/bin/awk '
+                    match($0, /[[:space:]]+en[_-][A-Za-z]+[[:space:]]+#/) {
+                        name=substr($0,1,RSTART-1); sub(/[[:space:]]+$/, "", name);
+                        print name; exit
+                    }')
+                [ -n "$voice" ] || exit 1
+                exec "$1" -v "$voice"
+                """;
+        return new Command(List.of("/bin/sh", "-c", script, "tigger-say", executable.toString()), false);
     }
 
     static Command linuxCommand(Path executable) {

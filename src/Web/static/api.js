@@ -38,6 +38,17 @@ function apiUrl(path, token) {
     const origin = globalThis.location?.origin;
     if (!origin || origin === 'null') throw new TypeError('The application must be served over HTTP.');
     const url = new URL(path, origin);
+    // HTTPS for external deployments; localhost and numeric private LAN addresses
+    // are permitted only for the documented private development/demo setup.
+    const host = url.hostname.toLowerCase();
+    const octets = host.split('.').map(Number);
+    const privateIPv4 = octets.length === 4 && octets.every(n => Number.isInteger(n) && n >= 0 && n <= 255)
+        && (octets[0] === 127 || octets[0] === 10 || (octets[0] === 192 && octets[1] === 168)
+            || (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31));
+    if (url.protocol !== 'https:' && !(url.protocol === 'http:'
+            && (host === 'localhost' || host === '[::1]' || privateIPv4))) {
+        throw new TypeError('Use HTTPS outside localhost or a private LAN test environment.');
+    }
     const rawPath = path.split('?')[0];
     // Do not accept ambiguous or traversal paths, including percent-encoded slashes/dots.
     if (url.origin !== origin || !url.pathname.startsWith('/api/')
@@ -46,13 +57,13 @@ function apiUrl(path, token) {
         throw new TypeError('Invalid API path.');
     }
     for (const [key, value] of url.searchParams) {
-        if (/token|authorization/i.test(key) || (token !== null && value.includes(token))) {
+        if (/token|authorization/i.test(key) || (token !== null && (key.includes(token) || value.includes(token)))) {
             throw new TypeError('Bearer credentials must not be in the URL.');
         }
     }
-    if (token !== null && rawPath.split('/').some(part => {
-        try { return decodeURIComponent(part) === token; } catch { return true; }
-    })) throw new TypeError('Bearer credentials must not be in the URL.');
+    if (token !== null && (() => {
+        try { return decodeURIComponent(rawPath).includes(token); } catch { return true; }
+    })()) throw new TypeError('Bearer credentials must not be in the URL.');
     return url;
 }
 
@@ -237,7 +248,8 @@ function transient(error) {
 /**
  * Long poll one room until its caller aborts (normal completion) or a permanent
  * protocol/auth error occurs (rejected promise). Only subsequent newer snapshots
- * reach onSnapshot. Start with the versions from the existing join/get receipt.
+ * reach onSnapshot. Returning false rejects the snapshot without advancing the cursor.
+ * Start with the versions from the existing join/get receipt.
  * Each poll waits for the previous one and the callback. Only this read-only
  * request is retried. The owning screen must abort on leave/reconnect/navigation.
  */
@@ -260,7 +272,9 @@ export async function pollRoom(code, token, roomVersion, gameVersion, onSnapshot
             snapshot = await request(`/api/rooms/${code}/events?rv=${rv}&gv=${gv}`,
                 'GET', null, token, {signal, timeoutMs: POLL_TIMEOUT});
             if (signal.aborted) return;
-            validateRoomSnapshot(snapshot, code);
+            // The agreed server returns a complete snapshot even on timeout.
+            // Tolerate an empty 204 as unchanged without creating a busy loop.
+            if (snapshot !== null) validateRoomSnapshot(snapshot, code);
         } catch (error) {
             if (signal.aborted) return;
             if (!transient(error)) throw error;
@@ -270,11 +284,15 @@ export async function pollRoom(code, token, roomVersion, gameVersion, onSnapshot
             continue;
         }
         backoff = FIRST_RETRY;
-        if (isNewerRoomSnapshot(snapshot, rv, gv)) {
-            rv = snapshot.roomVersion;
-            gv = snapshot.game?.version ?? 0;
-            if (!signal.aborted) await onSnapshot(snapshot);
-        } else {
+        if (isNewerRoomSnapshot(snapshot, rv, gv) && !signal.aborted) {
+            // A consumer can reject a malformed snapshot without advancing the cursor.
+            if (await onSnapshot(snapshot) !== false) {
+                rv = snapshot.roomVersion;
+                gv = snapshot.game?.version ?? 0;
+                continue;
+            }
+        }
+        {
             // A real long-poll timeout already waited. Only throttle unexpectedly
             // early unchanged/stale replies, so a faulty server cannot create a busy loop.
             const remaining = MIN_UNCHANGED_INTERVAL - (performance.now() - began);

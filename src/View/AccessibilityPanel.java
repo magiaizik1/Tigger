@@ -3,7 +3,8 @@ package View;
 import Model.AccessProfile;
 import Model.AccessProfile.ColorMode;
 import Model.AccessProfile.TimingMode;
-import View.NavigationButtonStyle;
+import Model.AccessibilityPreferences;
+import Model.StorageException;
 
 import javax.swing.*;
 import java.awt.*;
@@ -31,6 +32,7 @@ public final class AccessibilityPanel extends JPanel {
     private final JTextArea sample = new JTextArea("Choose one of your tokens.");
     private final JTextArea previewStatus = new JTextArea();
     private final TokenPreview tokenPreview = new TokenPreview();
+    private final JTextArea feedback = new JTextArea();
     private final JButton apply = new JButton("Apply");
     private final JButton cancel = new JButton("Cancel");
     private final Font sampleFont;
@@ -76,14 +78,13 @@ public final class AccessibilityPanel extends JPanel {
 
         for (JCheckBox box : new JCheckBox[]{highContrast, narration, sound,
                 reducedMotion, keyboardHints, flexibleTiming}) {
-            JPanel row = new JPanel(new BorderLayout(10, 0));
+            JPanel row = optionRow(10);
             row.setOpaque(false);
             row.setAlignmentX(Component.LEFT_ALIGNMENT);
             JLabel icon = new JLabel((Icon) box.getClientProperty("categoryIcon"));
             row.setBorder(BorderFactory.createEmptyBorder(5, 4, 5, 4));
             row.add(icon, BorderLayout.WEST);
             row.add(box, BorderLayout.CENTER);
-            row.setMaximumSize(new Dimension(Integer.MAX_VALUE, row.getPreferredSize().height));
             content.add(row);
             box.addActionListener(event -> updatePreview());
         }
@@ -127,6 +128,11 @@ public final class AccessibilityPanel extends JPanel {
         scroll.getAccessibleContext().setAccessibleName("Accessibility options");
         add(scroll, BorderLayout.CENTER);
 
+        configurePreviewText(feedback, "applyFeedback", "Accessibility settings status");
+        feedback.setBackground(BACKGROUND);
+        feedback.setForeground(TEXT);
+        feedback.setRows(3);
+        feedback.setVisible(false);
         JPanel footer = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 4));
         footer.setOpaque(false);
         NavigationButtonStyle.apply(cancel);
@@ -141,7 +147,11 @@ public final class AccessibilityPanel extends JPanel {
         cancel.setEnabled(false);
         footer.add(cancel);
         footer.add(apply);
-        add(footer, BorderLayout.SOUTH);
+        JPanel bottom = new JPanel(new BorderLayout());
+        bottom.setOpaque(false);
+        bottom.add(feedback, BorderLayout.CENTER);
+        bottom.add(footer, BorderLayout.SOUTH);
+        add(bottom, BorderLayout.SOUTH);
         apply.addActionListener(event -> applySelection());
         cancel.addActionListener(event -> cancelSelection());
         getInputMap(WHEN_ANCESTOR_OF_FOCUSED_COMPONENT)
@@ -156,6 +166,19 @@ public final class AccessibilityPanel extends JPanel {
         boardSize.addActionListener(event -> updatePreview());
         colorMode.addActionListener(event -> updatePreview());
         setProfile(profile);
+    }
+
+    /** Loads local settings and surfaces a recoverable load failure to the user. */
+    public AccessibilityPanel(AccessibilityPreferences preferences) {
+        this(preferences.load());
+        showFeedback(preferences.getLoadWarning());
+        setApplyAction(preferences::save);
+    }
+
+    private void showFeedback(String message) {
+        feedback.setText(message);
+        feedback.setVisible(!message.isEmpty());
+        revalidate();
     }
 
     /** Returns the current draft; it is applied only through the Apply callback. */
@@ -186,6 +209,7 @@ public final class AccessibilityPanel extends JPanel {
         updatePreview();
     }
 
+    /** A callback must throw on unsuccessful persistence/application, not swallow failure. */
     public void setApplyAction(Consumer<AccessProfile> action) {
         applyAction = action;
         apply.setEnabled(action != null);
@@ -199,13 +223,21 @@ public final class AccessibilityPanel extends JPanel {
     private void applySelection() {
         if (applyAction != null) {
             AccessProfile selected = getProfile();
-            applyAction.accept(selected);
-            appliedProfile = selected;
+            try {
+                applyAction.accept(selected);
+                appliedProfile = selected;
+                showFeedback("");
+            } catch (RuntimeException failure) {
+                String message = failure instanceof StorageException
+                        ? failure.getMessage() : "Unable to apply accessibility preferences.";
+                showFeedback(message + " Retry or cancel.");
+            }
         }
     }
 
     private void cancelSelection() {
         setProfile(appliedProfile);
+        showFeedback("");
         if (cancelAction != null) cancelAction.run();
     }
 
@@ -253,7 +285,7 @@ public final class AccessibilityPanel extends JPanel {
             return Math.max(16, (orientation == SwingConstants.VERTICAL ? visible.height : visible.width) - 16);
         }
         @Override public boolean getScrollableTracksViewportWidth() {
-            return getParent() instanceof JViewport viewport && viewport.getWidth() >= 260;
+            return getParent() instanceof JViewport viewport && viewport.getWidth() >= Math.max(260, getMinimumSize().width);
         }
         @Override public boolean getScrollableTracksViewportHeight() { return false; }
     }
@@ -268,20 +300,28 @@ public final class AccessibilityPanel extends JPanel {
         area.getAccessibleContext().setAccessibleName(accessibleName);
     }
 
+    private static JPanel optionRow(int gap) {
+        return new JPanel(new BorderLayout(gap, 0)) {
+            @Override public Dimension getMinimumSize() { return getPreferredSize(); }
+            @Override public Dimension getMaximumSize() {
+                return new Dimension(Integer.MAX_VALUE, getPreferredSize().height);
+            }
+        };
+    }
+
     private static JPanel makeComboRow(String title, String symbol, int key, JComboBox<?> combo, String name) {
-        JPanel row = new JPanel(new BorderLayout(12, 0));
+        JPanel row = optionRow(12);
         row.setOpaque(false);
         row.setBorder(BorderFactory.createEmptyBorder(5, 4, 5, 4));
-        JLabel label = new JLabel(title, new CategoryIcon(symbol), SwingConstants.LEFT);
+        JLabel label = new JLabel(title, SwingConstants.LEFT);
+        label.setIcon(new CategoryIcon(symbol, label));
         label.setForeground(TEXT);
-        label.setPreferredSize(new Dimension(128, label.getPreferredSize().height));
         label.setDisplayedMnemonic(key);
         label.setLabelFor(combo);
         combo.setName(name);
         combo.getAccessibleContext().setAccessibleName(title);
         row.add(label, BorderLayout.WEST);
         row.add(combo, BorderLayout.CENTER);
-        row.setMaximumSize(new Dimension(Integer.MAX_VALUE, row.getPreferredSize().height));
         return row;
     }
 
@@ -291,7 +331,7 @@ public final class AccessibilityPanel extends JPanel {
         box.setOpaque(false);
         box.setForeground(TEXT);
         box.setMnemonic(key);
-        box.putClientProperty("categoryIcon", new CategoryIcon(symbol));
+        box.putClientProperty("categoryIcon", new CategoryIcon(symbol, box));
         box.getAccessibleContext().setAccessibleName(title);
         return box;
     }
@@ -308,20 +348,22 @@ public final class AccessibilityPanel extends JPanel {
         };
     }
 
-    private record CategoryIcon(String symbol) implements Icon {
-        @Override public int getIconWidth() { return 30; }
-        @Override public int getIconHeight() { return 24; }
+    private record CategoryIcon(String symbol, JComponent owner) implements Icon {
+        private float scale() { return Math.max(1f, owner.getFont().getSize2D() / 12f); }
+        @Override public int getIconWidth() { return Math.round(30 * scale()); }
+        @Override public int getIconHeight() { return Math.round(24 * scale()); }
 
         @Override public void paintIcon(Component component, Graphics graphics, int x, int y) {
             Graphics g = graphics.create();
             try {
                 g.setColor(SURFACE);
-                g.fillRoundRect(x, y, 30, 24, 8, 8);
+                int width = getIconWidth(), height = getIconHeight();
+                g.fillRoundRect(x, y, width, height, 8, 8);
                 g.setColor(GOLD);
-                g.setFont(component.getFont().deriveFont(Font.BOLD, 11f));
+                g.setFont(component.getFont().deriveFont(Font.BOLD, 11f * scale()));
                 FontMetrics fm = g.getFontMetrics();
-                g.drawString(symbol, x + (30 - fm.stringWidth(symbol)) / 2,
-                        y + (24 - fm.getHeight()) / 2 + fm.getAscent());
+                g.drawString(symbol, x + (width - fm.stringWidth(symbol)) / 2,
+                        y + (height - fm.getHeight()) / 2 + fm.getAscent());
             } finally { g.dispose(); }
         }
     }
