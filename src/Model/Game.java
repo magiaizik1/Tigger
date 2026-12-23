@@ -7,132 +7,146 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
 /**
- * Represents the current state of a Ludo game.
+ * Aggregate for one independent Ludo session.
  *
- * Responsibilities:
- * - Stores the players, board, difficulty and current dice roll.
- * - Creates and maintains a single TurnManager instance.
- * - Provides access to the current player and game state.
- * - Tracks elapsed game time.
- * - Records player completion order and freezes the final game duration.
- * - Provides a unique game ID for history records.
- * - Finds tokens by their unique IDs.
- *
- * Separation of responsibilities:
- * - Board structure and square validation are handled by Board.
- * - Board generation is handled by BoardGenerator.
- * - Turn rules, consecutive sixes and extra rolls are handled
- *   by TurnManager.
- * - Player configuration and unique color validation are handled
- *   by GameSettings.
- * - User interactions and game flow are handled by GameController.
- *
- * Game enforces aggregate invariants at construction (matching board
- * difficulty, unique player colors and unique token IDs), without
- * duplicating movement or turn rules owned by other components.
- *
- * Iteration 3 adds completion, ranking and timing without moving
- * turn management, movement, special effects or persistence into Game.
+ * The game owns its identity, board, participants, current roll, turn manager
+ * and completion order. Movement, question effects and turn rules remain in
+ * their existing services. A clock supplied by the session measures active
+ * gameplay; Game does not manage the pause controls or the saved-game journal.
  */
-
 public class Game {
 
     private final List<Player> players;
     private final Board board;
     private final Difficulty difficulty;
     private final TurnManager turnManager;
-    private final Instant startTime;
-
-    // Iteration 3: game identity, completion order and timing.
     private final UUID gameId;
     private final Clock clock;
-    private final List<Player> finishedPlayers = new ArrayList<>();
-    private Instant endTime;
+    private final Instant startTime;
+    private final List<Player> finishedPlayers;
 
+    private Instant endTime;
     private DiceRollResult currentRoll;
 
-    /**
-     * Creates a new game and initializes its turn manager.
-     */
+    /** Creates a new game with a fresh identity and the system UTC clock. */
     public Game(
             List<Player> players,
             Board board,
             Difficulty difficulty,
             MoveAvailability moveAvailability) {
-
         this(players, board, difficulty, moveAvailability, Clock.systemUTC());
     }
 
-    /**
-     * Creates a game using an injectable clock for deterministic time tests.
-     * The game should be constructed when it is ready to become active.
-     *
-     * @param players the players in turn order
-     * @param board the prepared board
-     * @param difficulty the selected difficulty
-     * @param moveAvailability the legal-move checker
-     * @param clock the source of game timestamps
-     */
+    /** Creates a new game with an injected clock and a fresh identity. */
     public Game(
             List<Player> players,
             Board board,
             Difficulty difficulty,
             MoveAvailability moveAvailability,
             Clock clock) {
+        this(players, board, difficulty, moveAvailability, clock, UUID.randomUUID());
+    }
 
-        Objects.requireNonNull(players, "players is required");
+    /**
+     * Creates or reconstructs a game with a previously assigned identity.
+     * The clock is sampled once to establish the start of gameplay. A replay
+     * that begins from zero elapsed time can use this constructor and apply
+     * its recorded commands and clock updates afterwards.
+     *
+     * @param gameId the session identifier to preserve throughout its lifetime
+     */
+    public Game(
+            List<Player> players,
+            Board board,
+            Difficulty difficulty,
+            MoveAvailability moveAvailability,
+            Clock clock,
+            UUID gameId) {
+        this(players, board, difficulty, moveAvailability, clock, gameId, Optional.empty());
+    }
 
-        if (players.size() < 2 || players.size() > 4) {
-            throw new IllegalArgumentException(
-                    "A game requires 2 to 4 players");
-        }
+    /**
+     * Reconstructs a game using its original start timestamp. This overload
+     * also supports clocks that have already been restored to a nonzero
+     * elapsed duration, so previously played time is not discarded.
+     *
+     * Completion order, token positions and turns still have to be rebuilt
+     * by the caller using the recorded game actions.
+     *
+     * @param gameId the original persisted session identifier
+     * @param startedAt the original persisted start timestamp
+     */
+    public Game(
+            List<Player> players,
+            Board board,
+            Difficulty difficulty,
+            MoveAvailability moveAvailability,
+            Clock clock,
+            UUID gameId,
+            Instant startedAt) {
+        this(players, board, difficulty, moveAvailability, clock, gameId,
+                Optional.of(Objects.requireNonNull(startedAt, "startedAt is required")));
+    }
 
-        if (players.stream().anyMatch(Objects::isNull)) {
-            throw new IllegalArgumentException(
-                    "players cannot contain null");
-        }
+    /**
+     * Common construction path. Legacy and restored games are subject to
+     * exactly the same board, player and token invariants.
+     */
+    private Game(
+            List<Player> players,
+            Board board,
+            Difficulty difficulty,
+            MoveAvailability moveAvailability,
+            Clock clock,
+            UUID gameId,
+            Optional<Instant> originalStart) {
 
-        this.players = List.copyOf(players);
-        this.board = Objects.requireNonNull(
-                board, "board is required");
-        this.difficulty = Objects.requireNonNull(
-                difficulty, "difficulty is required");
+        this.players = snapshotPlayers(players);
+        this.board = Objects.requireNonNull(board, "board is required");
+        this.difficulty = Objects.requireNonNull(difficulty, "difficulty is required");
 
         if (this.board.getDifficulty() != this.difficulty) {
-            throw new IllegalArgumentException(
-                    "Board difficulty must match game difficulty");
+            throw new IllegalArgumentException("Board difficulty must match game difficulty");
         }
+        validatePlayerIdentities(this.players);
+
+        Objects.requireNonNull(moveAvailability, "moveAvailability is required");
+        this.clock = Objects.requireNonNull(clock, "clock is required");
+        this.gameId = Objects.requireNonNull(gameId, "gameId is required");
+        this.turnManager = new TurnManager(this.players, moveAvailability);
+        this.startTime = originalStart.orElseGet(this.clock::instant);
+        this.finishedPlayers = new ArrayList<>();
+    }
+
+    private static List<Player> snapshotPlayers(List<Player> players) {
+        Objects.requireNonNull(players, "players is required");
+        if (players.size() < 2 || players.size() > 4) {
+            throw new IllegalArgumentException("A game requires 2 to 4 players");
+        }
+        if (players.stream().anyMatch(Objects::isNull)) {
+            throw new IllegalArgumentException("players cannot contain null");
+        }
+        return List.copyOf(players);
+    }
+
+    private static void validatePlayerIdentities(List<Player> players) {
         Set<PlayerColor> colors = new HashSet<>();
         Set<Integer> tokenIds = new HashSet<>();
-        for (Player player : this.players) {
+        for (Player player : players) {
             if (!colors.add(player.getColor())) {
-                throw new IllegalArgumentException(
-                        "Player colors must be unique");
+                throw new IllegalArgumentException("Player colors must be unique");
             }
             for (Token token : player.getTokens()) {
                 if (!tokenIds.add(token.getId())) {
-                    throw new IllegalArgumentException(
-                            "Token IDs must be unique in a game");
+                    throw new IllegalArgumentException("Token IDs must be unique in a game");
                 }
             }
         }
-
-        Objects.requireNonNull(
-                moveAvailability, "moveAvailability is required");
-
-        this.clock = Objects.requireNonNull(
-                clock, "clock is required");
-
-        this.turnManager = new TurnManager(
-                this.players, moveAvailability);
-
-        this.gameId = UUID.randomUUID();
-        this.startTime = clock.instant();
-        this.currentRoll = null;
     }
 
     public List<Player> getPlayers() {
@@ -161,48 +175,46 @@ public class Game {
 
     public void setCurrentRoll(DiceRollResult result) {
         if (isFinished()) {
-            throw new IllegalStateException(
-                    "Cannot set a roll after game completion");
+            throw new IllegalStateException("Cannot set a roll after game completion");
         }
-
-        this.currentRoll = Objects.requireNonNull(
-                result, "result is required");
+        currentRoll = Objects.requireNonNull(result, "result is required");
     }
 
     public void clearCurrentRoll() {
-        this.currentRoll = null;
+        currentRoll = null;
     }
 
     public UUID getGameId() {
         return gameId;
     }
 
+    /** Original session start, which remains stable after reconstructions. */
     public Instant getStartTime() {
         return startTime;
     }
 
-    /** @return the completion timestamp, or null while the game is active */
+    /** Completion on the active game clock, or null before completion. */
     public Instant getEndTime() {
         return endTime;
     }
 
     /**
-     * Records a player's completion at the time the fourth token finishes.
-     * Repeated registration of the same player is harmless.
+     * Registers a player when all four tokens finish.
+     * Membership and repetition are checked by object identity, not name
+     * or color; duplicate player names remain supported.
      *
-     * @param player the actual player instance belonging to this game
-     * @throws IllegalArgumentException for a foreign or unfinished player
-     * @throws IllegalStateException if a new registration would change a
-     *         completed ranking or include the last remaining player
+     * @throws IllegalArgumentException if the player is foreign or unfinished
+     * @throws IllegalStateException if a new registration would change
+     *         a completed ranking or include the last remaining player
      */
     public void registerFinishedPlayer(Player player) {
-        if (player == null || players.stream().noneMatch(p -> p == player)) {
+        if (player == null || !containsPlayer(players, player)) {
             throw new IllegalArgumentException("Player does not belong to this game");
         }
         if (!player.isFinished()) {
             throw new IllegalArgumentException("All four tokens must be finished");
         }
-        if (finishedPlayers.stream().anyMatch(p -> p == player)) {
+        if (containsPlayer(finishedPlayers, player)) {
             return;
         }
         if (isFinished() || isReadyToFinish()) {
@@ -211,12 +223,16 @@ public class Game {
         finishedPlayers.add(player);
     }
 
-    /** @return an immutable snapshot in actual completion order */
+    private static boolean containsPlayer(List<Player> candidates, Player player) {
+        return candidates.stream().anyMatch(candidate -> candidate == player);
+    }
+
+    /** Immutable snapshot of the players in their actual completion order. */
     public List<Player> getFinishedPlayers() {
         return List.copyOf(finishedPlayers);
     }
 
-    /** FR-41: the game ends as soon as only one player remains. */
+    /** FR-41: only one remaining unfinished player ends the game. */
     public boolean isReadyToFinish() {
         return finishedPlayers.size() == players.size() - 1;
     }
@@ -226,10 +242,8 @@ public class Game {
     }
 
     /**
-     * Freezes the game duration once the required players have finished.
-     * Repeated calls do not modify the original completion timestamp.
-     *
-     * @throws IllegalStateException if more than one player still remains
+     * Completes the session and freezes the active duration. Repeated calls
+     * leave the original completion time intact.
      */
     public void finishGame() {
         if (isFinished()) {
@@ -238,14 +252,12 @@ public class Game {
         if (!isReadyToFinish()) {
             throw new IllegalStateException("The game is not ready to finish");
         }
-        Instant now = clock.instant();
-        endTime = now.isBefore(startTime) ? startTime : now;
+        endTime = nonNegativeStop(clock.instant());
     }
 
     /**
-     * Returns the immutable final ranking, including the remaining player last.
-     *
-     * @throws IllegalStateException if the game has not finished
+     * Returns an immutable final ranking: actual finish order followed by
+     * the remaining player. Ranking is unavailable before game completion.
      */
     public List<Player> getFinalRanking() {
         if (!isFinished()) {
@@ -253,42 +265,40 @@ public class Game {
         }
         List<Player> ranking = new ArrayList<>(finishedPlayers);
         for (Player player : players) {
-            if (finishedPlayers.stream().noneMatch(p -> p == player)) {
+            if (!containsPlayer(finishedPlayers, player)) {
                 ranking.add(player);
             }
         }
         return List.copyOf(ranking);
     }
 
-    /** Returns elapsed time, frozen at completion and never negative. */
-    public Duration getDuration() {
-        Instant stop = isFinished() ? endTime : clock.instant();
-        Duration duration = Duration.between(startTime, stop);
-        return duration.isNegative() ? Duration.ZERO : duration;
+    /**
+     * An ordinary injected wall clock may move backwards. A restored or
+     * completed session must never report a duration below zero.
+     */
+    private Instant nonNegativeStop(Instant stop) {
+        return stop.isBefore(startTime) ? startTime : stop;
     }
 
-    /**
-     * Returns the number of elapsed whole seconds.
-     * The value remains fixed after game completion.
-     */
+    /** Active playing duration, frozen once the game finishes. */
+    public Duration getDuration() {
+        Instant stop = isFinished() ? endTime : clock.instant();
+        return Duration.between(startTime, nonNegativeStop(stop));
+    }
+
+    /** Number of complete seconds of active gameplay. */
     public long getElapsedSeconds() {
         return getDuration().getSeconds();
     }
 
-    /**
-     * Finds a token by its unique ID.
-     *
-     * @return the matching token, or null if not found
-     */
+    /** Finds a token by its unique in-game ID, or returns null if unknown. */
     public Token findTokenById(int tokenId) {
         for (Player player : players) {
             Token token = player.getTokenById(tokenId);
-
             if (token != null) {
                 return token;
             }
         }
-
         return null;
     }
 }
