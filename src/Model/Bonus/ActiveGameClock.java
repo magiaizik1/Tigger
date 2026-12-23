@@ -67,6 +67,11 @@ public final class ActiveGameClock {
         }
     }
 
+    /** Reports the explicit pause state without sampling or updating elapsed time. */
+    public synchronized boolean isPaused() {
+        return paused;
+    }
+
     /** Returns the number of complete milliseconds spent playing. */
     public synchronized long elapsedMillis() {
         if (!paused && !finished) {
