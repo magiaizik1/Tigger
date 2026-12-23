@@ -102,10 +102,13 @@ public final class AdminSuggestionPanel extends JPanel {
     }
 
     public void showCoverage(List<Coverage> rows) {
-        var text = new StringBuilder("Topic coverage and results\nMissing topics first, then lower estimated accuracy.\n");
+        var text = new StringBuilder("Topic coverage and results\nTopics with fewer questions at the selected difficulty appear first.\n");
         for (var row : rows) {
             text.append("\n").append(catalog.label(row.topic())).append("\n")
-                    .append(row.questions()).append(" questions · ")
+                    .append(row.questions()).append(" questions\n")
+                    .append("Easy: ").append(row.count(Difficulty.EASY))
+                    .append(" | Medium: ").append(row.count(Difficulty.MEDIUM))
+                    .append(" | Hard: ").append(row.count(Difficulty.HARD)).append("\n")
                     .append(row.attempts() == 0 ? "No attempts" : row.correct() + "/" + row.attempts() + " correct")
                     .append("\n");
         }

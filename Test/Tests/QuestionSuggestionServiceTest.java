@@ -81,4 +81,31 @@ class QuestionSuggestionServiceTest {
         Files.writeString(dir.resolve("suggestions.tsv"), "missing\tEASY\t0\tQ\tA\tB\tC\tD\tReason");
         assertThrows(StorageException.class, () -> CourseCorpus.load(dir));
     }
+
+    @Test void selectedDifficultyDrivesRankingAndCountsRemainIndependent() {
+        var refs = corpus.catalog().sources(TopicId.REVIEWS);
+        var options = List.of("A", "B", "C", "D");
+        var bank = new ArrayList<Question>();
+        for (var id : corpus.catalog().selectableTopics()) {
+            if (id != TopicId.REVIEWS) {
+                bank.add(new Question(bank.size() + 1, id.name(), options, 0, Difficulty.EASY,
+                        id, corpus.catalog().sources(id)));
+            }
+        }
+        for (var level : List.of(Difficulty.MEDIUM, Difficulty.HARD, Difficulty.HARD)) {
+            bank.add(new Question(bank.size() + 1, "Existing review", options, 0, level, TopicId.REVIEWS, refs));
+        }
+        repo.data = List.copyOf(bank);
+        var result = service.review(session, null, Difficulty.EASY, 1);
+        var row = result.coverage().getFirst();
+        assertEquals(TopicId.REVIEWS, row.topic());
+        assertEquals(3, row.questions());
+        assertEquals(0, row.count(Difficulty.EASY));
+        assertEquals(1, row.count(Difficulty.MEDIUM));
+        assertEquals(2, row.count(Difficulty.HARD));
+        assertEquals(TopicId.REVIEWS, result.drafts().getFirst().topic());
+        assertNotEquals(TopicId.REVIEWS, service.review(session, null, Difficulty.HARD, 1)
+                .coverage().getFirst().topic());
+        assertEquals(0, repo.writes);
+    }
 }

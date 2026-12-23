@@ -48,6 +48,7 @@ public class QuestionAdminView extends JPanel {
             new javax.swing.table.TableRowSorter<>(tableModel);
     private Evidence evidence;
     private QuestionDraft pendingDraft;
+    private boolean filtering;
     private Integer selectedQuestionId;
     private List<Question> questions = List.of();
     private boolean busy;
@@ -89,7 +90,7 @@ public class QuestionAdminView extends JPanel {
         for (int i = 0; i < widths.length; i++)
             questionsTable.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
         questionsTable.getSelectionModel().addListSelectionListener(e -> {
-            if (!e.getValueIsAdjusting()) loadSelection();
+            if (!filtering && !e.getValueIsAdjusting()) loadSelection();
         });
 
         JScrollPane bank = new JScrollPane(questionsTable);
@@ -325,7 +326,8 @@ public class QuestionAdminView extends JPanel {
     private void updateButtons() {
         addButton.setEnabled(!busy && questionBankAvailable && selectedQuestionId == null);
         updateButton.setEnabled(!busy && questionBankAvailable && selectedQuestionId != null);
-        deleteButton.setEnabled(!busy && questionBankAvailable && selectedQuestionId != null);
+        deleteButton.setEnabled(!busy && questionBankAvailable && selectedQuestionId != null
+                && questionsTable.getSelectedRow() >= 0);
         clearButton.setEnabled(!busy);
         logoutButton.setEnabled(!busy);
     }
@@ -353,13 +355,28 @@ public class QuestionAdminView extends JPanel {
     }
 
     private void applyFilters() {
-        clearForm();
-        sorter.setRowFilter(new RowFilter<>() {
-            @Override public boolean include(Entry<? extends DefaultTableModel, ? extends Integer> row) {
-                return (filterLevel.getSelectedIndex() == 0 || row.getValue(2).equals(filterLevel.getSelectedItem()))
-                        && (filterTopic.getSelectedIndex() == 0 || row.getValue(8).equals(filterTopic.getSelectedItem()));
+        // A filter changes visible rows only. Do not reload the editor from a selection event.
+        filtering = true;
+        try {
+            sorter.setRowFilter(new RowFilter<>() {
+                @Override public boolean include(Entry<? extends DefaultTableModel, ? extends Integer> row) {
+                    return (filterLevel.getSelectedIndex() == 0 || row.getValue(2).equals(filterLevel.getSelectedItem()))
+                            && (filterTopic.getSelectedIndex() == 0 || row.getValue(8).equals(filterTopic.getSelectedItem()));
+                }
+            });
+            if (selectedQuestionId != null) {
+                for (int i = 0; i < questions.size(); i++) {
+                    if (questions.get(i).getId() != selectedQuestionId) continue;
+                    int row = questionsTable.convertRowIndexToView(i);
+                    if (row >= 0) questionsTable.setRowSelectionInterval(row, row);
+                    else questionsTable.clearSelection();
+                    break;
+                }
             }
-        });
+        } finally {
+            filtering = false;
+        }
+        updateButtons();
     }
 
     public void setSuggestionPanel(AdminSuggestionPanel panel) {

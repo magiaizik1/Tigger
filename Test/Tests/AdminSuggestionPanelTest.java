@@ -121,4 +121,56 @@ class AdminSuggestionPanelTest {
             assertEquals(Difficulty.HARD, view.getSelectedDifficulty());
         });
     }
+
+    @Test void filtersKeepEditedSuggestionAndClearRemainsExplicit() throws Exception {
+        edt(() -> controller.handleSuggest(TopicId.REVIEWS, Difficulty.EASY));
+        await(() -> button(panel, "Use draft").isEnabled());
+        edt(() -> {
+            assertNotNull(find(panel, JTextArea.class,
+                    a -> a.getText().contains("Easy: 0 | Medium: 0 | Hard: 0")));
+            button(panel, "Use draft").doClick(0);
+            var editor = find(view, JTextArea.class, JTextArea::isEditable);
+            editor.append(" Revised");
+            var text = view.getQuestionText();
+            var options = view.getAnswerOptions();
+            var correct = view.getCorrectIndex();
+            var refs = view.getSources();
+            filter("difficulty", "HARD");
+            filter("topic", "UI DESIGN");
+            assertEquals(text, view.getQuestionText());
+            assertEquals(options, view.getAnswerOptions());
+            assertEquals(correct, view.getCorrectIndex());
+            assertEquals(Difficulty.EASY, view.getSelectedDifficulty());
+            assertEquals(TopicId.REVIEWS, view.getSelectedTopic());
+            assertEquals(refs, view.getSources());
+            assertFalse(view.matchesDraft());
+            button(view, "New / Clear").doClick(0);
+            assertTrue(view.getQuestionText().isEmpty());
+            assertTrue(view.getSources().isEmpty());
+            assertEquals(0, repo.writes);
+        });
+    }
+
+    @Test void filteringOutSelectedQuestionPreservesUnsavedChangesAndIdentity() throws Exception {
+        edt(() -> {
+            var table = find(view, JTable.class, t -> true);
+            table.setRowSelectionInterval(0, 0);
+            var editor = find(view, JTextArea.class, JTextArea::isEditable);
+            editor.setText("Unsaved edits");
+            filter("difficulty", "HARD");
+            assertEquals(0, table.getRowCount());
+            assertEquals("Unsaved edits", view.getQuestionText());
+            assertFalse(button(view, "Delete").isEnabled());
+            filter("difficulty", "All difficulties");
+            assertEquals(1, view.getSelectedQuestionId().orElseThrow());
+            assertEquals(0, table.getSelectedRow());
+            assertEquals("Unsaved edits", view.getQuestionText());
+            assertEquals(0, repo.writes);
+        });
+    }
+
+    private void filter(String field, String value) {
+        find(view, JComboBox.class, box -> ("Filter by " + field)
+                .equals(box.getAccessibleContext().getAccessibleName())).setSelectedItem(value);
+    }
 }

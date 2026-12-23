@@ -19,8 +19,21 @@ public final class QuestionSuggestionService {
         this.analytics = Objects.requireNonNull(analytics);
     }
 
-    public record Coverage(TopicId topic, int questions, int attempts, int correct) {
-        // Missing topics first, then low accuracy with a neutral prior for small samples.
+    public record Coverage(TopicId topic, int questions, int attempts, int correct,
+                           Map<Difficulty, Integer> byDifficulty) {
+        public Coverage {
+            byDifficulty = Map.copyOf(byDifficulty);
+        }
+
+        public Coverage(TopicId topic, int questions, int attempts, int correct) {
+            this(topic, questions, attempts, correct, Map.of());
+        }
+
+        public int count(Difficulty level) {
+            return byDifficulty.getOrDefault(level, 0);
+        }
+
+        // Neutral prior for topics with few attempts.
         private double accuracy() { return (correct + 1.0) / (attempts + 2.0); }
     }
 
@@ -41,10 +54,11 @@ public final class QuestionSuggestionService {
         Objects.requireNonNull(difficulty);
         if (limit < 0 || topic == TopicId.UNCLASSIFIED) throw new IllegalArgumentException("Invalid draft request.");
         var bank = repo.loadAll();
-        var counts = new EnumMap<TopicId, Integer>(TopicId.class);
+        var counts = new EnumMap<TopicId, Map<Difficulty, Integer>>(TopicId.class);
         List<Set<String>> existing = new ArrayList<>();
         for (var q : bank) {
-            counts.merge(q.getTopic(), 1, Integer::sum);
+            counts.computeIfAbsent(q.getTopic(), ignored -> new EnumMap<>(Difficulty.class))
+                    .merge(q.getDifficulty(), 1, Integer::sum);
             existing.add(tokens(q.getText()));
         }
         auth.requireAuthorized(session);
@@ -52,10 +66,13 @@ public final class QuestionSuggestionService {
         var ranked = new ArrayList<Coverage>();
         for (var id : corpus.catalog().selectableTopics()) {
             var stats = totals.get(id);
-            ranked.add(new Coverage(id, counts.getOrDefault(id, 0),
-                    stats == null ? 0 : stats.attempts(), stats == null ? 0 : stats.correct()));
+            var levels = counts.getOrDefault(id, Map.of());
+            int total = levels.values().stream().mapToInt(Integer::intValue).sum();
+            ranked.add(new Coverage(id, total, stats == null ? 0 : stats.attempts(),
+                    stats == null ? 0 : stats.correct(), levels));
         }
-        ranked.sort(Comparator.comparing((Coverage c) -> c.questions() > 0)
+        ranked.sort(Comparator.comparingInt((Coverage c) -> c.count(difficulty))
+                .thenComparing(c -> c.questions() > 0)
                 .thenComparingDouble(Coverage::accuracy).thenComparingInt(Coverage::questions));
         var result = new ArrayList<QuestionDraft>();
         for (var row : ranked) {
