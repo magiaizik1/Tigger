@@ -1,0 +1,96 @@
+package Tests;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static Tests.OfriTestSupport.*;
+
+import java.util.List;
+import java.util.Map;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import Model.AdminAuthService;
+import Model.AdminSession;
+import Model.Difficulty;
+import Model.Question;
+import Model.QuestionAdminService;
+import Model.QuestionBankImpact;
+import Model.Bonus.LearningContracts.SourceRef;
+import Model.Bonus.TopicCatalog;
+import Model.Bonus.TopicId;
+
+class QuestionAdminMetadataTest {
+    private final MemoryRepository repository = new MemoryRepository();
+    private final List<SourceRef> refs = List.of(new SourceRef("fixture.pdf", 1, "Topic"));
+    private final List<String> options = List.of("A", "B", "C", "D");
+    private AdminAuthService auth;
+    private AdminSession session;
+    private QuestionAdminService service;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        auth = auth();
+        session = auth.authenticate(TEST_PASSWORD.toCharArray()).orElseThrow();
+        var catalog = new TopicCatalog(Map.of(TopicId.REVIEWS, "Reviews"), Map.of(TopicId.REVIEWS, refs));
+        service = new QuestionAdminService(repository, auth, catalog);
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (auth.isAuthorized(session)) auth.logout(session);
+    }
+
+    @Test
+    void authorizedDraftPersistsOnlyAfterExplicitSubmission() {
+        service.addDraft(session, "Q", options, 1, Difficulty.HARD, TopicId.REVIEWS, refs);
+        assertEquals(1, repository.writes);
+        var saved = repository.loadAll().getLast();
+        assertEquals(TopicId.REVIEWS, saved.getTopic());
+        assertEquals(refs, saved.getSources());
+    }
+
+    @Test
+    void revokedSessionIsRejectedBeforeValidationOrStorage() {
+        auth.logout(session);
+        assertThrows(SecurityException.class, () -> service.addDraft(session, null, null, -1, null, null, null));
+        assertEquals(0, repository.reads);
+        assertEquals(0, repository.writes);
+    }
+
+    @Test
+    void catalogModeRejectsMissingOrUnverifiedSourcesIncludingLegacyWritePaths() {
+        assertThrows(IllegalArgumentException.class, () -> service.addDraft(session, "Q", options, 1,
+                Difficulty.HARD, TopicId.REVIEWS, List.of(new SourceRef("fixture.pdf", 2, "Topic"))));
+        assertThrows(IllegalArgumentException.class, () -> service.addDraft(session, "Q", options, 1,
+                Difficulty.HARD, TopicId.UI_DESIGN, refs));
+        assertThrows(IllegalArgumentException.class, () -> service.addDraft(session, "Q", options, 1,
+                Difficulty.HARD, TopicId.UNCLASSIFIED, List.of()));
+        assertThrows(IllegalArgumentException.class,
+                () -> service.addDraft(session, "Q", options, 1, Difficulty.HARD));
+        assertThrows(IllegalArgumentException.class, () -> service.addQuestion(session, question(3)));
+        assertEquals(0, repository.writes);
+    }
+
+    @Test
+    void previewUpdateCanClassifyAnOldRowButCannotRemoveItsEvidence() {
+        var original = repository.data.getFirst();
+        var updated = new Question(1, "Q", options, 1, Difficulty.EASY, TopicId.REVIEWS, refs);
+        var impact = QuestionBankImpact.from(repository.data);
+        var preview = new QuestionBankImpact.Preview(impact, impact);
+        service.updateQuestion(session, original, updated, preview);
+        assertThrows(IllegalArgumentException.class, () -> service.updateQuestion(session, updated, original, preview));
+        var legacy = new QuestionAdminService(repository, auth);
+        assertThrows(IllegalArgumentException.class, () -> legacy.updateQuestion(session, updated, original));
+        assertEquals(refs, repository.data.getFirst().getSources());
+        assertEquals(1, repository.writes);
+    }
+
+    @Test
+    void unavailableCatalogCannotApproveUnverifiedDrafts() {
+        var legacy = new QuestionAdminService(repository, auth);
+        assertThrows(IllegalStateException.class, () -> legacy.addDraft(session, "Q", options, 1,
+                Difficulty.EASY, TopicId.REVIEWS, refs));
+        assertEquals(0, repository.writes);
+    }
+}

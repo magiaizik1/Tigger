@@ -3,12 +3,26 @@ package Model;
 import java.util.List;
 import java.util.Objects;
 
+import Model.Bonus.LearningContracts.SourceRef;
+import Model.Bonus.TopicCatalog;
+import Model.Bonus.TopicId;
+
 /** Authorized, serialized question-bank operations. */
 public final class QuestionAdminService {
     private final QuestionRepository repository;
     private final AdminAuthService authService;
+    private final TopicCatalog catalog;
 
+    /** Legacy callers can continue managing their original, unclassified bank. */
     public QuestionAdminService(QuestionRepository repository, AdminAuthService authService) {
+        this.repository = Objects.requireNonNull(repository);
+        this.authService = Objects.requireNonNull(authService);
+        this.catalog = null;
+    }
+
+    /** Supply the verified course catalog when enabling topic-aware management. */
+    public QuestionAdminService(QuestionRepository repository, AdminAuthService authService, TopicCatalog catalog) {
+        this.catalog = Objects.requireNonNull(catalog);
         this.repository = Objects.requireNonNull(repository);
         this.authService = Objects.requireNonNull(authService);
     }
@@ -21,6 +35,7 @@ public final class QuestionAdminService {
     public synchronized void addQuestion(AdminSession session, Question question) {
         requireAuthorized(session);
         validate(question);
+        validateWrite(null, question);
         repository.insertQuestion(question);
     }
 
@@ -45,6 +60,7 @@ public final class QuestionAdminService {
         requireAuthorized(session);
         validate(expected);
         validate(replacement);
+        validateWrite(expected, replacement);
         repository.replaceQuestion(expected, replacement);
     }
 
@@ -61,6 +77,7 @@ public final class QuestionAdminService {
         requireAuthorized(session);
         validate(expected);
         validate(replacement);
+        validateWrite(expected, replacement);
         repository.replaceQuestion(expected, replacement, Objects.requireNonNull(preview));
     }
 
@@ -80,7 +97,39 @@ public final class QuestionAdminService {
     public synchronized void addDraft(AdminSession session, String text, List<String> options,
                                       int correctIndex, Difficulty difficulty) {
         requireAuthorized(session);
+        if (catalog != null) throw new IllegalArgumentException("A topic and verified sources are required.");
         repository.insertDraft(text, options, correctIndex, difficulty);
+    }
+
+    public synchronized void addDraft(AdminSession session, String text, List<String> options,
+                                      int correctIndex, Difficulty difficulty, TopicId topic,
+                                      List<SourceRef> sources) {
+        requireAuthorized(session);
+        List<SourceRef> verified = verifiedSources(topic, sources);
+        repository.insertDraft(text, options, correctIndex, difficulty, topic, verified);
+    }
+
+    private void validateWrite(Question expected, Question replacement) {
+        // A legacy form cannot silently strip a sourced question of its references.
+        if (catalog == null && replacement.getTopic() == TopicId.UNCLASSIFIED
+                && (expected == null || expected.getTopic() == TopicId.UNCLASSIFIED)) {
+            return;
+        }
+        verifiedSources(replacement.getTopic(), replacement.getSources());
+    }
+
+    private List<SourceRef> verifiedSources(TopicId topic, List<SourceRef> sources) {
+        if (topic == null || topic == TopicId.UNCLASSIFIED || sources == null || sources.isEmpty()) {
+            throw new IllegalArgumentException("A topic and verified sources are required.");
+        }
+        if (catalog == null) {
+            throw new IllegalStateException("The verified course catalog is unavailable.");
+        }
+        List<SourceRef> snapshot = List.copyOf(sources);
+        if (!catalog.selectableTopics().contains(topic) || !catalog.sources(topic).containsAll(snapshot)) {
+            throw new IllegalArgumentException("The selected sources do not match the course topic.");
+        }
+        return snapshot;
     }
 
     private void requireAuthorized(AdminSession session) {
