@@ -157,7 +157,14 @@ public final class QuestionAdminController {
         catch (IllegalArgumentException ex) { adminView.showError(ex.getMessage()); return; }
         QuestionBankImpact.Preview preview = confirmImpact(original, question);
         if (preview == null) return;
-        runOperation(s -> service.updateQuestion(s, original, question, preview), "Question updated.");
+        var catalog = service.topicCatalog();
+        if (catalog.isEmpty()) {
+            runOperation(s -> service.updateQuestion(s, original, question, preview), "Question updated.");
+            return;
+        }
+        adminView.chooseEvidence(catalog.get()).ifPresent(evidence ->
+                runOperation(s -> service.updateWithSources(s, original, question, preview,
+                        evidence.topic(), evidence.sources()), "Question updated."));
     }
     public void handleDeleteQuestion(int questionId) {
         if (!SwingUtilities.isEventDispatchThread()) {
@@ -201,7 +208,19 @@ public final class QuestionAdminController {
     }
     public void refreshQuestions() { runOperation(null, null); }
     public void handleAddDraft(String text, List<String> options, int correctIndex, Difficulty difficulty) {
-        runOperation(s -> service.addDraft(s, text, options, correctIndex, difficulty), "Question added.");
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> handleAddDraft(text, options, correctIndex, difficulty));
+            return;
+        }
+        var catalog = service.topicCatalog();
+        if (catalog.isEmpty()) {
+            runOperation(s -> service.addDraft(s, text, options, correctIndex, difficulty), "Question added.");
+            return;
+        }
+        if (!canPreviewChange()) return;
+        adminView.chooseEvidence(catalog.get()).ifPresent(evidence ->
+                runOperation(s -> service.addDraft(s, text, options, correctIndex, difficulty,
+                        evidence.topic(), evidence.sources()), "Question added."));
     }
 
     @FunctionalInterface private interface Mutation { void apply(AdminSession s); }

@@ -25,6 +25,8 @@ import Model.Difficulty;
 import Model.FileQuestionRepository;
 import Model.Question;
 import Model.QuestionAdminService;
+import Model.Bonus.CourseCorpus;
+import Model.Bonus.TopicId;
 import Model.QuestionService;
 import Model.StorageException;
 
@@ -323,7 +325,7 @@ class DefaultQuestionRepositoryIntegrationTest {
                     .orElseThrow();
 
             QuestionAdminService service =
-                    new QuestionAdminService(repository, auth);
+                    new QuestionAdminService(repository, auth, CourseCorpus.loadBundled().catalog());
 
             try {
 
@@ -353,6 +355,7 @@ class DefaultQuestionRepositoryIntegrationTest {
                                 Integer.toString(updatedId),
                                 Integer.toString(addedId)));
 
+                var catalog = service.topicCatalog().orElseThrow();
                 service.addQuestion(
                         session,
                         new Question(
@@ -360,7 +363,8 @@ class DefaultQuestionRepositoryIntegrationTest {
                                 "New integration question",
                                 List.of("A", "B", "C", "D"),
                                 1,
-                                Difficulty.EASY));
+                                Difficulty.EASY, TopicId.REVIEWS,
+                                List.of(catalog.sources(TopicId.REVIEWS).getFirst())));
 
                 require(
                         repository.loadAll().size() == initialCount + 1,
@@ -374,7 +378,8 @@ class DefaultQuestionRepositoryIntegrationTest {
                                 List.of("First", "Second",
                                         "Third", "Fourth"),
                                 2,
-                                Difficulty.HARD));
+                                Difficulty.HARD, TopicId.WHITE_BLACK_TESTING,
+                                List.of(catalog.sources(TopicId.WHITE_BLACK_TESTING).getFirst())));
 
                 require(
                         repository.loadAll().size() == initialCount + 1,
@@ -436,6 +441,11 @@ class DefaultQuestionRepositoryIntegrationTest {
                             List.of("First", "Second",
                                     "Third", "Fourth")),
                     "Updated answer options were not persisted.");
+
+            var sources = CourseCorpus.loadBundled().catalog().sources(TopicId.WHITE_BLACK_TESTING);
+            require(updated.getTopic() == TopicId.WHITE_BLACK_TESTING
+                            && updated.getSources().equals(List.of(sources.getFirst())),
+                    "Updated topic and sources must survive a restart.");
 
             Question added = questions.stream()
                     .filter(question -> question.getId() == addedId)
