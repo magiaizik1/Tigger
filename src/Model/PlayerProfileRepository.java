@@ -38,10 +38,25 @@ public final class PlayerProfileRepository {
     private final ReentrantLock localLock;
 
     public PlayerProfileRepository(Path directory, Clock clock) {
-        this.directory = Objects.requireNonNull(directory).toAbsolutePath().normalize();
+    	this.directory = canonicalDirectory(directory);
         this.clock = Objects.requireNonNull(clock);
         this.catalog = CourseCorpus.loadBundled().catalog();
         this.localLock = LOCKS.computeIfAbsent(this.directory, ignored -> new ReentrantLock());
+    }
+    private static Path canonicalDirectory(Path directory) {
+        Path absolute = Objects.requireNonNull(directory).toAbsolutePath();
+
+        try {
+            if (!Files.isDirectory(absolute)) {
+                Files.createDirectories(absolute);
+            }
+
+            return absolute.toRealPath();
+
+        } catch (IOException e) {
+            throw new StorageException(
+                    "Could not resolve player profile directory.", e);
+        }
     }
 
     public Profile create(String name, String avatarId, String tokenStyle) {
@@ -82,10 +97,14 @@ public final class PlayerProfileRepository {
         Objects.requireNonNull(profile);
         validate(profile);
         locked(() -> {
-            if (!Files.exists(file(profile.profileId()))) {
-                throw new IllegalArgumentException("Profile not found.");
-            }
-            write(profile);
+        	Path existing = file(profile.profileId());
+
+        	if (!Files.exists(existing)) {
+        	    throw new IllegalArgumentException("Profile not found.");
+        	}
+
+        	read(existing);
+        	write(profile);
             return null;
         });
     }

@@ -55,6 +55,13 @@ public final class ExtraContracts {
             if (lastAnswer != null && lastAnswer.questionId() != question.id()) {
                 throw new IllegalArgumentException("Answer must match the current question.");
             }
+            int previouslyAnswered = finished ? total : questionNumber - 1;
+            int currentCorrect = lastAnswer != null && lastAnswer.correct() ? 1 : 0;
+
+            if (correct < currentCorrect || correct > previouslyAnswered + currentCorrect) {
+                throw new IllegalArgumentException(
+                        "Correct answer count does not match answered questions.");
+            }
         }
     }
 
@@ -96,6 +103,10 @@ public final class ExtraContracts {
                     || (finished ? ranking.size() != profileIds.size() : !ranking.isEmpty())) {
                 throw new IllegalArgumentException("Invalid tournament match.");
             }
+            if (finished && profileIds.size() == 2 && gameId == null) {
+                throw new IllegalArgumentException(
+                        "A completed two-player match requires a game ID.");
+            }
             if (roomCode != null) requireText(roomCode, "Room code");
         }
     }
@@ -108,6 +119,10 @@ public final class ExtraContracts {
             Objects.requireNonNull(status);
             Objects.requireNonNull(difficulty);
             Objects.requireNonNull(mode);
+            if (mode == GameMode.ONLINE && hostProfileId == null) {
+                throw new IllegalArgumentException(
+                        "An online tournament requires a host profile ID.");
+            }
             entrants = List.copyOf(entrants);
             matches = List.copyOf(matches);
             finalRanking = unique(finalRanking, "Final ranking");
@@ -118,7 +133,9 @@ public final class ExtraContracts {
                     || !entrantIds.containsAll(finalRanking)
                     || (status == TournamentStatus.FINISHED
                         ? finalRanking.size() != entrants.size() : !finalRanking.isEmpty())
-                    || matches.stream().anyMatch(match -> !entrantIds.containsAll(match.profileIds()))) {
+                    || matches.stream().anyMatch(match -> !entrantIds.containsAll(match.profileIds()))
+                    || (status == TournamentStatus.FINISHED
+                        && matches.stream().anyMatch(match -> !match.finished()))) {
                 throw new IllegalArgumentException("Invalid tournament state.");
             }
         }
