@@ -52,9 +52,11 @@ public final class RoomEventStream implements AutoCloseable {
                     return snapshot;
                 synchronized (signal) {
                     ensureOpen();
-                    if (signal.generation != observed) continue;
                     long remaining = deadline - System.nanoTime();
                     if (remaining <= 0) break;
+                    if (Thread.currentThread().isInterrupted())
+                        throw new IllegalStateException("Polling interrupted.");
+                    if (signal.generation != observed) continue;
                     try {
                         signal.wait(remaining / 1_000_000, (int) (remaining % 1_000_000));
                     } catch (InterruptedException interrupted) {

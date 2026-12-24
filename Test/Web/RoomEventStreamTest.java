@@ -51,6 +51,20 @@ class RoomEventStreamTest {
             assertThrows(IllegalStateException.class, () -> stream.awaitChange("ABC123","token",1,-1,Duration.ZERO));
         } finally { stream.close(); worker.shutdownNow(); }
     }
+    @Test void notificationsDuringEveryReadCannotExtendDeadline() throws Exception {
+        AtomicReference<RoomEventStream> reference = new AtomicReference<>();
+        try (RoomEventStream stream = new RoomEventStream((code, token) -> {
+            reference.get().notifyChange(code);
+            return frame(1);
+        })) {
+            reference.set(stream);
+            ExecutorService worker = Executors.newSingleThreadExecutor();
+            try {
+                var poll = worker.submit(() -> stream.awaitChange("ABC123", "token", 1, -1, Duration.ofMillis(30)));
+                assertEquals(1, poll.get(1, TimeUnit.SECONDS).roomVersion());
+            } finally { worker.shutdownNow(); }
+        }
+    }
     @Test void timeoutRevalidatesAuthorization() throws Exception {
         var authorized = new java.util.concurrent.atomic.AtomicBoolean(true);
         var read = new CountDownLatch(1);

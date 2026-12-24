@@ -16,6 +16,8 @@ class WebLauncherTest {
             assertTrue(fixture.server.isRunning());
             launcher.stop();
             assertFalse(fixture.server.isRunning());
+            launcher.stop();
+            assertThrows(IllegalStateException.class, () -> launcher.start(new InetSocketAddress("127.0.0.1", 0)));
         }
     }
     @Test void invalidPortIsRejected(){

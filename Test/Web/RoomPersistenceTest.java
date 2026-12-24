@@ -40,7 +40,8 @@ class RoomPersistenceTest {
         room.setReady(owner.profileId(),true,Instant.EPOCH);room.setReady(guest.profileId(),true,Instant.EPOCH);
         GameEngine engine=factory.create(room.sessionSpecForStart(owner.profileId()),123L);
         room.start(owner.profileId(),engine,Instant.EPOCH);persistence.save(room);
-        OnlineRoom restored=persistence.loadRooms().getFirst();
+        OnlineRoom restored = new RoomPersistence(directory.resolve("rooms"),
+                new SavedGameRepository(directory.resolve("journals")), factory()).loadRooms().getFirst();
         assertEquals(engine.snapshot().gameId(),restored.snapshotFor(owner.profileId()).game().gameId());
         assertEquals(owner.profileId(),auth.requireRoomMember(restored,ownerToken));
         assertEquals(guest.profileId(),auth.requireRoomMember(restored,guestToken));
@@ -70,7 +71,9 @@ class RoomPersistenceTest {
         assertTrue(resume.accepted());
         RoomPersistence failing=new RoomPersistence(manifests,journals,factory,()->{throw new StorageException("Publication failed.");});
         assertThrows(StorageException.class,()->failing.save(room));
-        OnlineRoom restored=persistence.loadRooms().getFirst();
+        SavedGameRepository reopenedJournals = new SavedGameRepository(directory.resolve("journals"));
+        assertEquals(oldVersion, reopenedJournals.load(engine.snapshot().gameId()).orElseThrow().entries().size());
+        OnlineRoom restored = new RoomPersistence(manifests, reopenedJournals, factory()).loadRooms().getFirst();
         assertEquals(oldVersion,restored.engine().snapshot().version());
         assertTrue(restored.engine().snapshot().paused());
     }

@@ -55,50 +55,84 @@ public final class RoomPersistence {
                 // version, so a publication failure cannot invalidate an earlier save.
                 preservePrevious(data.code());
                 versioned(data.gameId(), data.gameVersion()).save(journal);
-                journals.save(journal);
                 write(data);
+                // The manifest is the commit point. A failed publication cannot
+                // advance replay. A replay-copy failure leaves the authoritative
+                // versioned save intact and is retried when restoring.
+                journals.save(journal);
+                cleanObsoleteVersions(data);
             }
         }
     }
 
-    public synchronized List<OnlineRoom> loadRooms() {
+    public synchronized List<OnlineRoom> loadRooms() { return loadRooms(512); }
+
+    public synchronized List<OnlineRoom> loadRooms(int limit) {
+        if (limit < 0) throw new IllegalArgumentException("Invalid room limit.");
         List<OnlineRoom> result = new ArrayList<>();
         try {
             Files.createDirectories(dir);
+            List<Manifest> manifests = new ArrayList<>();
             try (DirectoryStream<Path> files = Files.newDirectoryStream(dir, "*.room")) {
                 for (Path file : files) {
-                    try {
-                        Manifest data = read(file);
-                        GameJournal journal = loadJournal(data);
-                        if (journal.entries().size() != data.gameVersion() || !journal.gameId().equals(data.gameId()))
-                            throw new IOException("Unmatched journal version.");
-                        GameEngine engine = factory.restore(journal);
-                        GameSnapshot snapshot = engine.snapshot();
-                        if (!snapshot.gameId().equals(data.gameId()) || snapshot.version() != data.gameVersion())
-                            throw new IOException("Unmatched restored state.");
-                        SessionSpec spec = journal.spec();
-                        LobbySpec lobby = new LobbySpec(spec.difficulty(), spec.players().size(),
-                                spec.players().stream().filter(p -> p.kind() == PlayerKind.BOT).toList());
-                        OnlineRoom room = OnlineRoom.restore(data.code(), data.owner(), lobby, engine, data.hashes(),
-                                data.ready(), data.votes(), data.roomVersion(), data.activity());
-                        // Players are disconnected after a restart. Freeze active time
-                        // before exposing the room; no learning/history listeners are attached.
-                        if (!snapshot.paused() && !snapshot.abandoned() && snapshot.phase() != TurnPhase.GAME_FINISHED) {
-                            Result paused = engine.dispatch(new Command(UUID.randomUUID(), snapshot.version(), null,
-                                    CommandType.PAUSE, null, null));
-                            if (!paused.accepted()) throw new IOException("Could not pause restored room.");
-                            room.acceptEngineResult(paused, data.activity());
-                        }
-                        result.add(room);
-                    } catch (IOException | RuntimeException invalid) {
+                    try { manifests.add(read(file)); }
+                    catch (IOException | RuntimeException invalid) {
                         LOG.log(System.Logger.Level.WARNING, "Skipped invalid saved room manifest.");
                     }
+                }
+            }
+            manifests.sort(Comparator.comparing(Manifest::activity).reversed().thenComparing(Manifest::code));
+            for (Manifest data : manifests) {
+                if (result.size() >= limit) break;
+                try { result.add(restore(data)); }
+                catch (IOException | RuntimeException invalid) {
+                    LOG.log(System.Logger.Level.WARNING, "Skipped invalid saved room manifest.");
                 }
             }
             return List.copyOf(result);
         } catch (IOException e) {
             throw new StorageException("Could not read saved rooms.", e);
         }
+    }
+
+    /** Load one archived room, without opening other games. */
+    public synchronized Optional<OnlineRoom> loadRoom(String code) {
+        try { return Optional.of(restore(read(file(code)))); }
+        catch (NoSuchFileException missing) { return Optional.empty(); }
+        catch (IOException | RuntimeException failure) {
+            throw new StorageException("Could not restore saved room.", failure);
+        }
+    }
+
+    private OnlineRoom restore(Manifest data) throws IOException {
+        GameJournal journal = loadJournal(data);
+        if (journal.entries().size() != data.gameVersion() || !journal.gameId().equals(data.gameId()))
+            throw new IOException("Unmatched journal version.");
+        GameEngine engine = factory.restore(journal);
+        GameSnapshot snapshot = engine.snapshot();
+        if (!snapshot.gameId().equals(data.gameId()) || snapshot.version() != data.gameVersion())
+            throw new IOException("Unmatched restored state.");
+        SessionSpec spec = journal.spec();
+        LobbySpec lobby = new LobbySpec(spec.difficulty(), spec.players().size(),
+                spec.players().stream().filter(p -> p.kind() == PlayerKind.BOT).toList());
+        OnlineRoom room = OnlineRoom.restore(data.code(), data.owner(), lobby, engine, data.hashes(),
+                data.ready(), data.votes(), data.roomVersion(), data.activity());
+        if (!snapshot.paused() && !snapshot.abandoned() && snapshot.phase() != TurnPhase.GAME_FINISHED) {
+            Result paused = engine.dispatch(new Command(UUID.randomUUID(), snapshot.version(), null,
+                    CommandType.PAUSE, null, null));
+            if (!paused.accepted()) throw new IOException("Could not pause restored room.");
+            room.acceptEngineResult(paused, data.activity());
+        }
+        // The manifest is authoritative. Rebuild its replay copy if an earlier
+        // process stopped between publishing the manifest and updating replay.
+        try {
+            var replay = journals.load(data.gameId());
+            if (replay.isEmpty() || replay.get().entries().size() != data.gameVersion()) journals.save(journal);
+            cleanObsoleteVersions(data);
+        } catch (RuntimeException failure) {
+            LOG.log(System.Logger.Level.WARNING, "Could not synchronize replay copy of saved room.");
+        }
+        return room;
     }
 
     /** Explicit deletion is distinct from removing a live room or expiring a lobby. */
@@ -122,6 +156,33 @@ public final class RoomPersistence {
         if (journal.entries().size() != data.gameVersion())
             throw new IOException("Unmatched journal version.");
         return journal;
+    }
+
+    private void cleanObsoleteVersions(Manifest current) {
+        Path base = dir.resolve("journal-versions").resolve(current.gameId().toString());
+        Set<Long> referenced = new HashSet<>();
+        try (DirectoryStream<Path> manifests = Files.newDirectoryStream(dir, "*.room")) {
+            for (Path path : manifests) {
+                Manifest data = read(path);
+                if (data.gameId().equals(current.gameId())) referenced.add(data.gameVersion());
+            }
+            if (!Files.isDirectory(base)) return;
+            try (DirectoryStream<Path> versions = Files.newDirectoryStream(base)) {
+                for (Path path : versions) {
+                    if (!Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) continue;
+                    long version;
+                    try { version = Long.parseLong(path.getFileName().toString()); }
+                    catch (NumberFormatException invalid) { continue; }
+                    if (referenced.contains(version)) continue;
+                    versioned(current.gameId(), version).delete(current.gameId());
+                    try { Files.deleteIfExists(path); }
+                    catch (DirectoryNotEmptyException ignored) { /* Preserve unexpected contents. */ }
+                }
+            }
+        } catch (IOException | RuntimeException failure) {
+            // Corrupt metadata is preserved and cleanup fails closed.
+            LOG.log(System.Logger.Level.WARNING, "Could not clean obsolete room journal versions.");
+        }
     }
 
     private void preservePrevious(String code) {

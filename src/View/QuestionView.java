@@ -82,6 +82,8 @@ public final class QuestionView extends JPanel {
     private UUID answeredEventId;
     private UUID questionOccurrence;
     private boolean highContrast;
+    private boolean keyboardHints = true;
+    private Boolean feedbackCorrect;
     private Consumer<UUID> tutorAction;
     private Function<TopicId, String> topicLabeler = topic -> topic.name().replace('_', ' ');
 
@@ -245,6 +247,7 @@ public final class QuestionView extends JPanel {
         clearContinue();
         prompt.setText(text);
         feedback.setText(" ");
+        feedbackCorrect = null;
         for (int index = 0; index < answers.length; index++) {
             AnswerButton button = answers[index];
             button.setAnswer(options.get(index));
@@ -317,7 +320,7 @@ public final class QuestionView extends JPanel {
     private void updateTopicLabel() {
         topicLabel.setText(bonusQuestion == null ? "" : "Topic: " + topicLabeler.apply(bonusQuestion.topic()));
         topicLabel.setVisible(bonusQuestion != null);
-        shortcutHint.setVisible(bonusQuestion != null && answeredEventId == null);
+        shortcutHint.setVisible(keyboardHints && bonusQuestion != null && answeredEventId == null);
         content.revalidate();
         revalidate();
         repaint();
@@ -339,6 +342,7 @@ public final class QuestionView extends JPanel {
             correctOption = -1;
             selectedOption = -1;
             feedback.setText(" ");
+            feedbackCorrect = null;
             for (AnswerButton answer : answers) answer.setFeedbackMark("", null);
         }
         bonusQuestion = null;
@@ -354,6 +358,7 @@ public final class QuestionView extends JPanel {
 
     public void showFeedback(boolean correct) {
         disableAnswers();
+        feedbackCorrect = correct;
         feedback.setText(correct ? "Correct answer" : "Incorrect answer");
         feedback.setForeground(correct ? CORRECT_TEXT : INCORRECT_TEXT);
         if (correctOption >= 0) {
@@ -379,12 +384,27 @@ public final class QuestionView extends JPanel {
         refreshContrast();
     }
 
+    public void setKeyboardHints(boolean enabled) {
+        keyboardHints = enabled;
+        updateTopicLabel();
+    }
+
     private void refreshContrast() {
-        if (!highContrast) return;
-        feedback.setForeground(Color.WHITE);
-        for (AnswerButton button : answers) {
-            button.setBackground(Color.BLACK);
-            button.setForeground(Color.WHITE);
+        feedback.setForeground(highContrast ? Color.WHITE : feedbackCorrect == null ? MUTED
+                : feedbackCorrect ? CORRECT_TEXT : INCORRECT_TEXT);
+        for (int index = 0; index < answers.length; index++) {
+            AnswerButton button = answers[index];
+            Color background = button.isEnabled() ? BACKGROUND : DISABLED_BUTTON;
+            Color foreground = button.isEnabled() ? TEXT : MUTED;
+            if (feedbackCorrect != null && index == correctOption) {
+                background = CORRECT_BACKGROUND;
+                foreground = CORRECT_TEXT;
+            } else if (Boolean.FALSE.equals(feedbackCorrect) && index == selectedOption) {
+                background = INCORRECT_BACKGROUND;
+                foreground = INCORRECT_TEXT;
+            }
+            button.setBackground(highContrast ? Color.BLACK : background);
+            button.setForeground(highContrast ? Color.WHITE : foreground);
         }
     }
 

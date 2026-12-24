@@ -97,6 +97,18 @@ class RoomAuthenticatorTest {
         assertThrowsExactly(SecurityException.class, () -> auth.requireRoomMember(room, "wrong"));
     }
 
+    @Test void failedCredentialAttemptsAreIndependentBetweenRooms() {
+        OnlineRoom first = room("ABC123", human(PlayerColor.RED), auth.newToken());
+        String secondToken = auth.newToken();
+        PlayerSpec owner = human(PlayerColor.BLUE);
+        OnlineRoom second = room("XYZ789", owner, secondToken);
+        for (int i = 0; i < 8; i++)
+            assertThrowsExactly(SecurityException.class, () -> auth.requireRoomMember(first, "wrong"));
+        assertThrows(RoomAuthenticator.RateLimitException.class, () -> auth.requireRoomMember(first, "wrong"));
+        assertThrowsExactly(SecurityException.class, () -> auth.requireRoomMember(second, "wrong"));
+        assertEquals(owner.profileId(), auth.requireRoomMember(second, secondToken));
+    }
+
     @Test void joinAttemptsAreBoundedIndependentlyByClient() {
         for (int i = 0; i < 8; i++) auth.checkJoinAttempt("client-one");
         assertThrows(RoomAuthenticator.RateLimitException.class, () -> auth.checkJoinAttempt("client-one"));

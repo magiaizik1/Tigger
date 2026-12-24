@@ -28,8 +28,8 @@ a { color: #ffd17e; overflow-wrap: anywhere; }
     background: #172238;
 }
 .brand { display: grid; line-height: 1.15; }
-.brand strong { font-size: clamp(1.7rem,4vw,2.3rem); color: var(--gold); font-weight: 850; letter-spacing: .08em; }
-.brand span { font-size: .85rem; color: var(--muted); }
+.brand strong { font-size: 1.7em; overflow-wrap: anywhere; color: var(--gold); font-weight: 850; letter-spacing: .08em; }
+.brand span { font-size: .85em; color: var(--muted); }
 nav { display: flex; flex-wrap: wrap; gap: .45rem; }
 nav button[aria-current="page"] { background: var(--gold); color: #172238; border-color: var(--gold); }
 nav button[aria-current="page"]:hover { background: #ffe1aa; color: #111827; }
@@ -81,3 +81,10 @@ textarea { resize: vertical; width: 100%; }
 .app[data-high-contrast=true] #access-close { background: #000; color: #fff; border-color: #fff; }
 .app[data-high-contrast=true] .site-header button[aria-current=page] { background: #fff; color: #000; }
 .app[data-high-contrast=true] .brand strong,.app[data-high-contrast=true] .brand span { color: #fff; }
+
+.skip-link { position: absolute; top: .5rem; left: .5rem; z-index: 20; transform: translateY(-200%); background: #111827; color: #fff; padding: .6em; border: 2px solid var(--gold); }
+.skip-link:focus { transform: none; }
+.brand, nav, nav button, .game-toolbar button { min-width: 0; max-width: 100%; }
+.app[data-high-contrast=true] :is(button,a,input,select,textarea,[tabindex]):focus-visible { outline-color: #fff; }
+.app[data-high-contrast=true] button:not(:disabled):hover { text-decoration: underline; }
+.app[data-high-contrast=true] button:disabled { opacity: 1; border-style: dashed; color: #bbb; }

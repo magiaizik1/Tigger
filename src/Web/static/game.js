@@ -10,26 +10,68 @@ const terminal = snapshot => snapshot.abandoned || snapshot.phase === 'GAME_FINI
 let activeGame;
 const validVersion = value => Number.isSafeInteger(value) && value >= 0;
 const strings = list => Array.isArray(list) && list.every(item => typeof item === 'string');
-const objects = list => Array.isArray(list) && list.every(item => item && typeof item === 'object' && !Array.isArray(item));
+const record = value => value != null && typeof value === 'object' && !Array.isArray(value);
+const objects = list => Array.isArray(list) && list.every(record);
+const nonempty = value => typeof value === 'string' && value.trim().length > 0;
+const colorValue = value => ['RED','BLUE','GREEN','YELLOW'].includes(value);
+const difficultyValue = value => ['EASY','MEDIUM','HARD'].includes(value);
+const tokenState = value => ['CASTLE','COMMON_PATH','HOME_PATH','FINISHED'].includes(value);
+const onPath = value => ['COMMON_PATH','HOME_PATH'].includes(value);
+const unit = value => Number.isFinite(value) && value >= 0 && value <= 1;
+const index = value => Number.isSafeInteger(value) && value >= 0;
+const answerIndex = value => index(value) && value < 4;
+const position = value => record(value) && nonempty(value.pathId) && index(value.squareIndex);
+const validAnswer = value => record(value) && index(value.questionId) && value.questionId > 0
+    && answerIndex(value.selectedIndex) && answerIndex(value.correctIndex)
+    && value.correct === (value.selectedIndex === value.correctIndex) && Number.isSafeInteger(value.movementDelta);
+const validCell = value => record(value) && nonempty(value.pathId) && index(value.index)
+    && ['NORMAL','START','SAFE','ARROW','QUESTION','SURPRISE','HOME'].includes(value.type)
+    && (value.owner == null || colorValue(value.owner))
+    && (value.type === 'QUESTION' ? difficultyValue(value.questionDifficulty) : value.questionDifficulty == null)
+    && [value.x,value.y,value.w,value.h].every(unit) && value.w > 0 && value.h > 0
+    && value.x + value.w <= 1.000000001 && value.y + value.h <= 1.000000001;
+const validToken = value => record(value) && index(value.tokenId) && colorValue(value.owner)
+    && tokenState(value.state) && unit(value.x) && unit(value.y)
+    && (onPath(value.state) ? nonempty(value.pathId) && index(value.index) : value.pathId == null && value.index == null);
+const validMove = value => record(value) && index(value.tokenId) && tokenState(value.destinationState)
+    && Array.isArray(value.path) && value.path.every(position)
+    && (onPath(value.destinationState) ? position(value.destination) : value.destination == null);
+const validQuestion = value => record(value) && index(value.id) && value.id > 0 && nonempty(value.topic)
+    && difficultyValue(value.difficulty) && nonempty(value.text) && strings(value.options)
+    && value.options.length === 4 && value.options.every(nonempty);
+const validPending = value => record(value) && nonempty(value.eventId) && colorValue(value.actor)
+    && typeof value.requiresAck === 'boolean'
+    && (value.type == null ? value.requiresAck : ['QUESTION','OPPONENT_SELECTION','OPPONENT_ROLL','OPPONENT_TOKEN_SELECTION','SPECIAL_TURN'].includes(value.type))
+    && (value.question == null ? value.type !== 'QUESTION' || value.requiresAck : value.type === 'QUESTION' && validQuestion(value.question))
+    && Array.isArray(value.opponents) && value.opponents.every(colorValue)
+    && Array.isArray(value.eligibleTokenIds) && value.eligibleTokenIds.every(index);
+const validEvents = values => objects(values) && values.every(value => nonempty(value.eventId)
+    && ['TURN_CHANGED','DICE','MOVE','CAPTURE','QUESTION_SHOWN','ANSWERED','SURPRISE','FINISH_TOKEN','GAME_FINISHED','PAUSED','RESUMED','ABANDONED','NOTICE'].includes(value.kind)
+    && (value.actor == null || colorValue(value.actor)) && (value.tokenId == null || index(value.tokenId))
+    && (value.questionId == null || index(value.questionId) && value.questionId > 0)
+    && typeof value.message === 'string' && (value.kind === 'ANSWERED' ? validAnswer(value.answer)
+        && (value.questionId == null || value.questionId === value.answer.questionId) : value.answer == null));
+const validRoll = value => record(value) && index(value.regular) && value.regular >= 1 && value.regular <= 6
+    && ['NORMAL','SPECIAL'].includes(value.kind) && index(value.commonSteps) && index(value.homeSteps)
+    && (value.multiplier == null ? value.kind !== 'SPECIAL' : index(value.multiplier) && value.multiplier >= 1 && value.multiplier <= 6);
 function validGame(value) {
-    return value && typeof value.gameId === 'string' && value.gameId && validVersion(value.version)
-        && ['EASY','MEDIUM','HARD'].includes(value.difficulty) && typeof value.phase === 'string'
-        && objects(value.players) && value.players.every(p => typeof p.name === 'string' && typeof p.color === 'string')
-        && objects(value.cells) && objects(value.tokens) && objects(value.legalMoves)
-        && value.legalMoves.every(m => Number.isInteger(m.tokenId))
-        && strings(value.allowedCommands) && strings(value.ranking)
-        && typeof value.paused === 'boolean' && typeof value.abandoned === 'boolean'
-        && validVersion(value.elapsedMillis) && (value.lastAnswer == null) === (value.lastAnswerEventId == null)
-        && (value.pending == null || (typeof value.pending.eventId === 'string'
-            && typeof value.pending.requiresAck === 'boolean' && typeof value.pending.actor === 'string'
-            && strings(value.pending.opponents) && Array.isArray(value.pending.eligibleTokenIds)
-            && (value.pending.question == null || (Number.isInteger(value.pending.question.id)
-                && typeof value.pending.question.text === 'string' && strings(value.pending.question.options)
-                && value.pending.question.options.length === 4))));
+    return record(value) && nonempty(value.gameId) && validVersion(value.version)
+        && difficultyValue(value.difficulty)
+        && ['WAITING_FOR_ROLL','WAITING_FOR_SELECTION','RESOLVING','WAITING_FOR_EVENT','GAME_FINISHED'].includes(value.phase)
+        && (value.activePlayer == null || colorValue(value.activePlayer))
+        && objects(value.players) && value.players.every(p => nonempty(p.name) && colorValue(p.color)
+            && ['HUMAN','BOT'].includes(p.kind))
+        && objects(value.cells) && value.cells.every(validCell) && objects(value.tokens) && value.tokens.every(validToken)
+        && objects(value.legalMoves) && value.legalMoves.every(validMove)
+        && strings(value.allowedCommands) && value.allowedCommands.every(c=>['ROLL','SPECIAL_ROLL','SELECT_TOKEN','ANSWER','SELECT_OPPONENT','OPPONENT_ROLL','SELECT_OPPONENT_TOKEN','ACK','PAUSE','RESUME','ABANDON'].includes(c))
+        && Array.isArray(value.ranking) && value.ranking.every(colorValue)
+        && typeof value.paused === 'boolean' && typeof value.abandoned === 'boolean' && validVersion(value.elapsedMillis)
+        && (value.lastAnswer == null ? value.lastAnswerEventId == null : nonempty(value.lastAnswerEventId) && validAnswer(value.lastAnswer))
+        && (value.roll == null || validRoll(value.roll)) && (value.pending == null || validPending(value.pending));
 }
 function validRoom(value, code) {
-    return value && value.code === code && validVersion(value.roomVersion) && value.started === true
-        && validGame(value.game) && strings(value.pauseVotes) && objects(value.recentEvents);
+    return record(value) && value.code === code && validVersion(value.roomVersion) && value.started === true
+        && validGame(value.game) && Array.isArray(value.pauseVotes) && value.pauseVotes.every(colorValue) && validEvents(value.recentEvents);
 }
 
 function element(doc, tag, text, className) {
@@ -73,7 +115,11 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
     let tutorLife;
     let feedbackEventId = null;
     let activeQuestionOccurrence = null;
+    let activeQuestionId = null;
+    let activeQuestionActor = null;
+    let previousAnswerEvent = null;
     let lastBoardVersion = -1;
+    let pendingFocusKey = null;
     const code = roomReceipt.code, token = roomReceipt.token, color = roomReceipt.color;
     const base = '/api/rooms/' + code;
     const frame = element(doc, 'section', undefined, 'game-screen');
@@ -83,7 +129,7 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
     const timer = element(doc, 'span', '', 'game-timer');
     const feedback = element(doc, 'p', '', 'game-notice'); feedback.setAttribute('aria-live', 'polite');
     const setup = element(doc, 'div', undefined, 'game-toolbar');
-    const reconnect = button(doc, 'Reconnect', () => roomAction('reconnect'), false, 'reconnect'); reconnect.hidden = true;
+    const reconnect = button(doc, 'Reconnect', () => roomAction('reconnect'), false, 'reconnect');
     const save = button(doc, 'Save game', () => roomAction('save'), false, 'save');
     const pause = button(doc, 'Pause', () => roomAction('pause', {pause:!game.paused && !room.pauseVotes?.includes(color)}), false, 'pause');
     const leave = button(doc, 'Leave game', async () => {
@@ -113,16 +159,29 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
         return alive() && connected && !waiting && !terminal(game) && !game.paused
             && actor === color && game.allowedCommands.includes(type);
     }
-    function acceptGame(next, events = []) {
-        if (!validGame(next) || !objects(events) || next.gameId !== game.gameId || next.version < game.version) return false;
+    function acceptGame(next, events = [], recovery = false) {
+        if (!validGame(next) || !validEvents(events) || next.gameId !== game.gameId || !recovery && next.version < game.version) return false;
+        const previous = game;
         game = next;
+        if (recovery) { lastBoardVersion = -1; activeQuestionOccurrence = null; activeQuestionId = null; activeQuestionActor = null; questionPanelId = null; }
+        try { draw(); }
+        catch {
+            game = previous; lastBoardVersion = -1; questionPanelId = null;
+            try { draw(); } catch { /* Keep the last valid version even if the renderer fails. */ }
+            return false;
+        }
         onAccessibleSnapshot(game, events);
-        draw(); return true;
+        return true;
     }
-    function acceptRoom(next, events = next?.recentEvents ?? []) {
-        if (!validRoom(next, code) || !objects(events) || next.roomVersion < room.roomVersion || next.game.gameId !== game.gameId) return false;
-        if (next.game.version < game.version) return false;
-        room = next; return acceptGame(next.game, events);
+    function acceptRoom(next, events = next?.recentEvents ?? [], recovery = false) {
+        if (!validRoom(next, code) || !validEvents(events) || !recovery && next.roomVersion < room.roomVersion || next.game.gameId !== game.gameId) return false;
+        if (!recovery && next.game.version < game.version) return false;
+        const previous = room;
+        room = next;
+        if (acceptGame(next.game, events, recovery)) return true;
+        room = previous;
+        try { draw(); } catch { /* Preserve validated state. */ }
+        return false;
     }
     async function roomAction(action, data = {}, close = false) {
         if (waiting || !alive()) return;
@@ -131,9 +190,18 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
             const response = await api.request(base + '/' + action, 'POST', data, token, {signal:life.signal});
             if (!alive()) return;
             if (close) { if (terminal(game)) storageRemove(SEAT_KEY); destroy(); options.onLeave?.(); return; }
-            if (response) acceptRoom(response);
-            if (action === 'save') say('Game saved.');
-            if (action === 'reconnect') { connected = true; startPoll(); say('Reconnected.'); }
+            if (action === 'reconnect') {
+                // Only a fresh authenticated reconnect response may reset version cursors.
+                polling?.abort();
+                if (!acceptRoom(response, response?.recentEvents, true)) throw new Error('Invalid reconnection response.');
+                stopAccessibleFeedback();
+                applyAccessProfile(root, profile, game.gameId);
+                onAccessibleSnapshot(game, room.recentEvents);
+                connected = true; startPoll(); say('Reconnected.');
+            } else {
+                if (response) acceptRoom(response);
+                if (action === 'save') say('Game saved.');
+            }
         } catch(error) { if (alive()) say(error.message || 'Request failed.'); }
         finally { if (alive()) {waiting = false; draw();} }
     }
@@ -158,6 +226,8 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
         if (!alive()) return;
         const focus = doc.activeElement;
         const key = frame.contains(focus) ? focus?.dataset.focusKey : null;
+        if (key) pendingFocusKey = key;
+        else if (focus?.isConnected && focus !== doc.body) pendingFocusKey = null;
         const actorColor = game.pending?.actor ?? game.activePlayer;
         const player = game.players.find(p => p.color === actorColor);
         const seconds = Math.floor(game.elapsedMillis/1000);
@@ -171,7 +241,8 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
         leave.disabled = waiting;
         pause.disabled = waiting || !connected || terminal(game);
         pause.textContent = room.pauseVotes?.includes(color) ? 'Vote to resume' : game.paused ? 'Ready to resume' : 'Vote to pause';
-        reconnect.hidden = connected; reconnect.disabled = waiting;
+        reconnect.textContent = connected ? 'Resynchronize' : 'Reconnect';
+        reconnect.disabled = waiting;
         actions.replaceChildren();
         if (terminal(game)) {
             const ranking = element(doc,'ol');
@@ -213,19 +284,28 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
             modules.board.renderDice(dice,game.roll,profile.reducedMotion);
         } else if (!modules && moduleError) board.textContent = 'Board components could not be loaded.';
         if (modules) drawQuestion();
-        if (key && !focus?.isConnected) {
-            [...frame.querySelectorAll('[data-focus-key]')].find(node=>node.dataset.focusKey===key && !node.disabled)?.focus();
+        if (pendingFocusKey && (!focus?.isConnected || focus === doc.body || focus?.disabled)) {
+            const target = [...frame.querySelectorAll('[data-focus-key]')].find(node=>node.dataset.focusKey===pendingFocusKey && !node.disabled);
+            if (target) { target.focus(); pendingFocusKey = null; }
         }
     }
     function drawQuestion() {
         const question=game.pending?.question;
         const answered=game.lastAnswer;
-        if (question && !game.pending.requiresAck) {
+        if (question && !game.pending.requiresAck && activeQuestionOccurrence !== game.pending.eventId) {
             activeQuestionOccurrence = game.pending.eventId;
+            activeQuestionId = question.id;
+            activeQuestionActor = game.pending.actor;
+            previousAnswerEvent = game.lastAnswerEventId;
             feedbackEventId = null;
         }
+        // An ANSWERED event has a different identity from its question occurrence.
+        // Match the observed occurrence, actor and question, rather than accepting
+        // an arbitrary ACK carrying historical feedback. After an unobserved
+        // restore, fail closed until an authoritative occurrence can be supplied.
         const matchingAnswer = game.pending?.requiresAck && answered && game.lastAnswerEventId
-            && (game.pending.type==='QUESTION' || game.pending.eventId===activeQuestionOccurrence);
+            && game.pending.eventId === activeQuestionOccurrence && game.pending.actor === activeQuestionActor
+            && answered.questionId === activeQuestionId && game.lastAnswerEventId !== previousAnswerEvent;
         if (matchingAnswer) feedbackEventId = game.lastAnswerEventId;
         else feedbackEventId = null;
         const isFeedback = matchingAnswer && feedbackEventId;
@@ -235,7 +315,7 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
             learning.replaceChildren(); questionPanelId = key;
             if (isFeedback) {
                 const currentEvent = game.lastAnswerEventId;
-                const ownsAnswer = game.pending?.actor === color || room.recentEvents?.some(e=>e.eventId===currentEvent && e.actor===color);
+                const ownsAnswer = game.pending?.actor === color && activeQuestionActor === color;
                 modules.learning.renderAnswerFeedback(learning,answered,ownsAnswer ? ()=>showTutor(currentEvent) : undefined);
             } else if (question) modules.learning.renderQuestion(learning,question,index=>dispatch('ANSWER',index),profile);
         }
@@ -243,7 +323,8 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
     }
     function closeTutor(){if(tutorLife){tutorLife.abort();tutorLife=undefined;report.replaceChildren();}}
     function showTutor(eventId) {
-        if (!game.lastAnswer || game.lastAnswerEventId!==eventId || !game.pending?.requiresAck || feedbackEventId!==eventId) return;
+        if (!game.lastAnswer || game.lastAnswerEventId!==eventId || !game.pending?.requiresAck || feedbackEventId!==eventId
+            || game.pending.eventId!==activeQuestionOccurrence || game.pending.actor!==color) return;
         closeTutor();
         const current=new AbortController(); tutorLife=current;
         const panel=element(doc,'section',undefined,'tutor-panel'); report.replaceChildren(panel);
@@ -265,14 +346,14 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
         polling?.abort(); polling=new AbortController();
         const current=polling;
         life.signal.addEventListener('abort',()=>current.abort(),{once:true});
-        api.pollRoom(code,token,room.roomVersion,game.version,next=>acceptRoom(next),current.signal)
+        api.pollRoom(code,token,room.roomVersion,game.version,next=>alive() && !current.signal.aborted && polling===current && acceptRoom(next),current.signal)
             .catch(error=>{if(alive()&&!current.signal.aborted){connected=false;say(error.message||'Connection lost.');draw();}});
     }
     function destroy() {
         closeTutor();life.abort();polling?.abort();stopAccessibleFeedback();
         if(activeGame===handle)activeGame=undefined;frame.remove();
     }
-    const handle={root,dispatch,acceptRoom,destroy,setAccessProfile(next){profile=next;lastBoardVersion=-1;questionPanelId=null;
+    const handle={root,dispatch,acceptRoom,destroy,setAccessProfile(next){profile=next;lastBoardVersion=-1;
         applyAccessProfile(root,profile,game.gameId);draw();}};
     activeGame=handle;
     Promise.all([import('./board.js'),import('./learning.js')]).then(([board,learning])=>{
@@ -305,19 +386,20 @@ async function startApp(shell) {
         shell.style.setProperty('--shell-text-size',String(access.textPercent)+'%');
         settings?.();accessHost.replaceChildren();
         settings=mountAccessibility(accessHost,access,next=>{
-            if(!saveAccessProfile(next,profile?.profile?.profileId??null)){say('Could not save accessibility settings.');return;}
+            if(!saveAccessProfile(next,profile?.profile?.profileId??null)){say('Could not save accessibility settings.');return false;}
             access=next;
             shell.dataset.highContrast=String(access.highContrast);
             shell.style.setProperty('--shell-text-size',String(access.textPercent)+'%');
             if(screen?.setAccessProfile)screen.setAccessProfile(access);
             else applyAccessProfile(root,access);
             closeSettings();
+            return true;
         });
     }
     function game(receipt){
         stop(); gameReceipt=receipt;
         screen=mountGame(root,receipt,api,access,{onLeave:()=>{gameReceipt=null;show('lobby');},
-            onPractice:()=>show('practice')});
+            onPractice:topics=>show('practice', topics)});
     }
     async function selectProfile(receipt){
         if(!receipt?.token)return;
@@ -329,7 +411,7 @@ async function startApp(shell) {
             access=loadAccessProfile(verified.profileId);refreshAccess();show('lobby');
         }catch(error){if(selection===profileEpoch && navigation===navEpoch)say(error.message);}
     }
-    async function show(name){
+    async function show(name, recommendedTopics = []){
         if(gameReceipt&&name!=='game'&&!globalThis.confirm('Return to the menu? You can reconnect from the lobby.'))return;
         const epoch=++navEpoch;profileEpoch++;stop();gameReceipt=null;root.replaceChildren();say('');
         shell.querySelectorAll('[data-screen]').forEach(node=>{if(node.dataset.screen===name)node.setAttribute('aria-current','page');else node.removeAttribute('aria-current');});
@@ -342,17 +424,24 @@ async function startApp(shell) {
             extras??=await import('./extras.js');
             if(epoch!==navEpoch)return;
             if(name==='profile')screen=extras.mountProfile(root,profileApi,selectProfile);
-            else if(name==='practice')screen=extras.mountPractice(root,profileApi,
-                (sessionId,request)=>profileApi.request('/api/practice/'+sessionId+'/tutor','POST',request),()=>show('report'));
+            else if(name==='practice') {
+                const topics=Array.isArray(recommendedTopics) ? [...new Set(recommendedTopics)].filter(nonempty).slice(0,3) : [];
+                screen=extras.mountPractice(root,profileApi,
+                    (sessionId,request)=>profileApi.request('/api/practice/'+sessionId+'/tutor','POST',request),
+                    ()=>show('report'), {recommendedTopics:topics});
+            }
             else if(name==='tutorial')screen=extras.mountTutorial(root,profileApi,()=>show('lobby'));
-            else if(name==='tournament')screen=extras.mountTournament(root,profileApi,receipt=>{
-                if(receipt?.room?.started)game(receipt);
+            else if(name==='tournament')screen=extras.mountTournament(root,profileApi,async receipt=>{
+                if (receipt?.code && !receipt.token) {
+                    await show('lobby');
+                    if (navEpoch===epoch+1) say('Match room created. Share this code with the participants: '+receipt.code);
+                } else if(receipt?.room?.started)game(receipt);
                 else{show('lobby');screen?.acceptReceipt?.(receipt);}
             });
             else if(name==='report'){
                 const learning=await import('./learning.js');
                 const report=await profileApi.request('/api/profile/report');
-                if(epoch===navEpoch)learning.renderLearningReport(root,report,()=>show('practice'));
+                if(epoch===navEpoch)learning.renderLearningReport(root,report,topics=>show('practice', topics));
             }
         }catch(error){if(epoch===navEpoch)say('Unable to open this screen. '+(error.message??''));}
     }

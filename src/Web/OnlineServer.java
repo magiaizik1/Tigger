@@ -38,7 +38,14 @@ public final class OnlineServer implements AutoCloseable {
     private final QuestionRepository questions;
     private final EngineFactory factory;
     private final ReplayService replays;
-    private final Map<UUID, TutorialController> tutorials = new ConcurrentHashMap<>();
+    private final Map<UUID, OwnedTutorial> tutorials = new ConcurrentHashMap<>();
+    private static final long SESSION_IDLE_NANOS = Duration.ofMinutes(30).toNanos();
+    private final Map<UUID, Long> lastActivity = new ConcurrentHashMap<>();
+    private final ScheduledExecutorService deadlines = Executors.newScheduledThreadPool(2, task -> {
+        Thread thread = new Thread(task, "tigger-http-deadlines");
+        thread.setDaemon(true);
+        return thread;
+    });
     private final Map<UUID, OwnedPractice> practices = new ConcurrentHashMap<>();
     private final Map<UUID, UUID> currentPractice = new ConcurrentHashMap<>();
     private final Object[] sessionLocks = new Object[64];
@@ -57,12 +64,18 @@ public final class OnlineServer implements AutoCloseable {
     public record Pause(boolean pause) {}
     public record RegisterProfile(String name, String avatarId, String tokenStyle) {}
     public record PracticeStart(List<TopicId> topics, Difficulty difficulty, int count) {}
-    public record PracticeAnswer(int answerIndex) {}
-    public record TutorialStepRequest(Command command, String navigation) {}
+    public record PracticeAnswer(int answerIndex, int questionNumber) {
+        public PracticeAnswer(int answerIndex) { this(answerIndex, -1); }
+    }
+    public record PracticeNext(UUID answeredEventId) {}
+    public record TutorialStepRequest(Command command, String navigation, UUID tutorialId) {
+        public TutorialStepRequest(Command command, String navigation) { this(command, navigation, null); }
+    }
     public record TournamentStart(Difficulty difficulty) {}
     public record TournamentJoin(String inviteCode) {}
     public record Empty() {}
     private record OwnedPractice(UUID owner, PracticeSession session) {}
+    private record OwnedTutorial(UUID id, TutorialController controller) {}
 
     public OnlineServer(OnlineRoomService rooms, RoomEventStream stream, OnlineJsonCodec codec,
                         WebProfileSessionService profiles, TopicCatalog catalog, TutorService tutor,
@@ -75,6 +88,7 @@ public final class OnlineServer implements AutoCloseable {
         this.learning=Objects.requireNonNull(learning); this.achievements=Objects.requireNonNull(achievements);
         this.tournaments=Objects.requireNonNull(tournaments); this.questions=Objects.requireNonNull(questions);
         this.factory=Objects.requireNonNull(factory); this.replays=Objects.requireNonNull(replays);
+        deadlines.scheduleWithFixedDelay(this::expireSessions, 1, 1, TimeUnit.MINUTES);
     }
 
     public synchronized URI start(InetSocketAddress address) {
@@ -102,12 +116,18 @@ public final class OnlineServer implements AutoCloseable {
     public synchronized void stop(){
         if(closed)return;
         closed=true;
-        stream.close();
-        if(server!=null)server.stop(0);
-        if(workers!=null)workers.shutdownNow();
-        rooms.close();
-        tutorials.clear();practices.clear();currentPractice.clear();
-        server=null;workers=null;uri=null;
+        deadlines.shutdownNow();
+        try {
+            stream.close();
+            if (server != null) server.stop(0);
+        } finally {
+            if (workers != null) workers.shutdownNow();
+            try { rooms.close(); }
+            finally {
+                tutorials.clear(); practices.clear(); currentPractice.clear(); lastActivity.clear();
+                server = null; workers = null; uri = null;
+            }
+        }
     }
     @Override public void close(){stop();}
 
@@ -190,7 +210,7 @@ public final class OnlineServer implements AutoCloseable {
             case "start" -> {body(x,Empty.class);yield rooms.start(code,token);}
             case "commands" -> rooms.dispatch(code,token,body(x,Command.class));
             case "pause" -> rooms.votePause(code,token,body(x,Pause.class).pause());
-            case "reconnect" -> {body(x,Empty.class);yield rooms.reconnect(code,token);}
+            case "reconnect" -> {limit(x,"room-reconnect");body(x,Empty.class);yield rooms.reconnect(code,token);}
             case "save" -> {body(x,Empty.class);yield rooms.save(code,token);}
             case "leave" -> {body(x,Empty.class);rooms.leave(code,token);yield null;}
             case "tutor" -> {
@@ -213,6 +233,11 @@ public final class OnlineServer implements AutoCloseable {
             requireMethod(method,"PUT");return profiles.update(token,body(x,Profile.class));
         }
         if(p.length!=4)throw new HttpFailure(404,"NOT_FOUND");
+        if (p[3].equals("session")) {
+            requireMethod(method, "DELETE");
+            profiles.revoke(token);
+            return null;
+        }
         requireMethod(method,"GET");
         return switch(p[3]){
             case "achievements" -> achievements.list(profile.profileId());
@@ -221,63 +246,124 @@ public final class OnlineServer implements AutoCloseable {
         };
     }
 
-    private Object practiceRoute(HttpExchange x,String[] p,String method)throws IOException {
-        UUID owner=profile(x).profileId();
-        if(p.length==3){
-            requireMethod(method,"POST");limit(x,"practice");PracticeStart r=body(x,PracticeStart.class);
-            catalog.validatePreferences(r.topics());
-            PracticeSession session=new PracticeSession(owner,r.topics(),r.difficulty(),r.count(),questions,
-                    new Random(),learning,achievements);
-            PracticeSnapshot snapshot=session.snapshot();
-            synchronized(sessionLock(owner)){
-                UUID old=currentPractice.put(owner,snapshot.sessionId());
-                if(old!=null)practices.remove(old);
-                practices.put(snapshot.sessionId(),new OwnedPractice(owner,session));
+    private void expireSessions() {
+        long now = System.nanoTime();
+        for (var entry : lastActivity.entrySet()) {
+            UUID owner = entry.getKey();
+            synchronized (sessionLock(owner)) {
+                Long touched = lastActivity.get(owner);
+                if (touched == null || now - touched < SESSION_IDLE_NANOS) continue;
+                UUID practiceId = currentPractice.remove(owner);
+                if (practiceId != null) practices.remove(practiceId);
+                tutorials.remove(owner);
+                lastActivity.remove(owner);
             }
-            return snapshot;
-        }
-        synchronized(sessionLock(owner)) {
-            OwnedPractice owned=practices.get(UUID.fromString(p[3]));
-        if(owned==null||!owner.equals(owned.owner()))throw new SecurityException("Practice ownership required.");
-        PracticeSession session=owned.session();
-        synchronized(session){
-            if(p.length==4){requireMethod(method,"GET");return session.snapshot();}
-            if(p.length!=5)throw new HttpFailure(404,"NOT_FOUND");
-            requireMethod(method,"POST");
-            return switch(p[4]){
-                case "answer" -> session.submit(body(x,PracticeAnswer.class).answerIndex());
-                case "next" -> {body(x,Empty.class);yield session.next();}
-                case "tutor" -> {
-                    limit(x,"practice-tutor");TutorRequest request=body(x,TutorRequest.class);
-                    Question answered=session.answeredQuestion(request.eventId()).orElseThrow(SecurityException::new);
-                    yield tutor.ask(owner,answered,request);
-                }
-                default -> throw new HttpFailure(404,"NOT_FOUND");
-            };
-        }
         }
     }
 
-    private Object tutorialRoute(HttpExchange x,String[] p,String method)throws IOException{
-        if(p.length!=4)throw new HttpFailure(404,"NOT_FOUND");requireMethod(method,"POST");
-        UUID id=profile(x).profileId();
-        if(p[3].equals("start")){
-            body(x,Empty.class);TutorialController controller=new TutorialController(factory);
-            TutorialState state=controller.start();
-            synchronized(sessionLock(id)){tutorials.put(id,controller);}
-            return Map.of("state",state,"demoSnapshot",controller.demoSnapshot());
+    private Object practiceRoute(HttpExchange x, String[] p, String method) throws IOException {
+        UUID owner = profile(x).profileId();
+        if (p.length == 3) {
+            requireMethod(method, "POST");
+            limit(x, "practice");
+            PracticeStart request = body(x, PracticeStart.class);
+            catalog.validatePreferences(request.topics());
+            PracticeSession session = new PracticeSession(owner, request.topics(), request.difficulty(), request.count(),
+                    questions, new Random(), learning, achievements);
+            PracticeSnapshot snapshot = session.snapshot();
+            synchronized (sessionLock(owner)) {
+                UUID old = currentPractice.put(owner, snapshot.sessionId());
+                if (old != null) practices.remove(old);
+                practices.put(snapshot.sessionId(), new OwnedPractice(owner, session));
+                lastActivity.put(owner, System.nanoTime());
+            }
+            return snapshot;
         }
-        if(!p[3].equals("step"))throw new HttpFailure(404,"NOT_FOUND");
-        TutorialController controller=tutorials.get(id);if(controller==null)throw new NoSuchElementException();
-        TutorialStepRequest request=body(x,TutorialStepRequest.class);
-        synchronized(sessionLock(id)){
-            if(tutorials.get(id)!=controller)throw new IllegalStateException("Tutorial replaced.");
+        if (p.length != 4 && p.length != 5) throw new HttpFailure(404, "NOT_FOUND");
+        UUID id = UUID.fromString(p[3]);
+        if (p.length == 4) {
+            requireMethod(method, "GET");
+            synchronized (sessionLock(owner)) { return currentSession(owner, id).snapshot(); }
+        }
+        requireMethod(method, "POST");
+        // Read and validate input before taking the per-profile lock.
+        switch (p[4]) {
+            case "answer": {
+                PracticeAnswer request = body(x, PracticeAnswer.class);
+                synchronized (sessionLock(owner)) {
+                    PracticeSession session = currentSession(owner, id);
+                    PracticeSnapshot state = session.snapshot();
+                    if (state.finished() || state.lastAnswer() != null || state.questionNumber() != request.questionNumber())
+                        throw new IllegalStateException("Practice question has changed.");
+                    return session.submit(request.answerIndex());
+                }
+            }
+            case "next": {
+                PracticeNext request = body(x, PracticeNext.class);
+                synchronized (sessionLock(owner)) {
+                    PracticeSession session = currentSession(owner, id);
+                    UUID answered = session.snapshot().lastAnswerEventId();
+                    if (answered == null || !answered.equals(request.answeredEventId()))
+                        throw new IllegalStateException("Practice answer has changed.");
+                    return session.next();
+                }
+            }
+            case "tutor": {
+                limit(x, "practice-tutor");
+                TutorRequest request = body(x, TutorRequest.class);
+                Question answered;
+                PracticeSession session;
+                synchronized (sessionLock(owner)) {
+                    session = currentSession(owner, id);
+                    answered = session.answeredQuestion(request.eventId()).orElseThrow(SecurityException::new);
+                }
+                TutorReply reply = tutor.ask(owner, answered, request);
+                synchronized (sessionLock(owner)) {
+                    if (currentSession(owner, id) != session) throw new IllegalStateException("Practice replaced.");
+                }
+                return reply;
+            }
+            default: throw new HttpFailure(404, "NOT_FOUND");
+        }
+    }
+
+    private PracticeSession currentSession(UUID owner, UUID id) {
+        OwnedPractice owned = practices.get(id);
+        if (owned == null || !owner.equals(owned.owner()) || !id.equals(currentPractice.get(owner)))
+            throw new SecurityException("Practice ownership required.");
+        lastActivity.put(owner, System.nanoTime());
+        return owned.session();
+    }
+
+    private Object tutorialRoute(HttpExchange x, String[] p, String method) throws IOException {
+        if (p.length != 4) throw new HttpFailure(404, "NOT_FOUND");
+        requireMethod(method, "POST");
+        UUID owner = profile(x).profileId();
+        if (p[3].equals("start")) {
+            body(x, Empty.class);
+            TutorialController controller = new TutorialController(factory);
+            TutorialState state = controller.start();
+            OwnedTutorial instance = new OwnedTutorial(UUID.randomUUID(), controller);
+            synchronized (sessionLock(owner)) {
+                tutorials.put(owner, instance);
+                lastActivity.put(owner, System.nanoTime());
+            }
+            return Map.of("tutorialId", instance.id(), "state", state, "demoSnapshot", controller.demoSnapshot());
+        }
+        if (!p[3].equals("step")) throw new HttpFailure(404, "NOT_FOUND");
+        TutorialStepRequest request = body(x, TutorialStepRequest.class);
+        synchronized (sessionLock(owner)) {
+            OwnedTutorial instance = tutorials.get(owner);
+            if (instance == null || !instance.id().equals(request.tutorialId()))
+                throw new IllegalStateException("Tutorial replaced.");
+            lastActivity.put(owner, System.nanoTime());
+            TutorialController controller = instance.controller();
             TutorialState state;
-            if(request.command()!=null && request.navigation()==null)state=controller.advance(request.command());
-            else if(request.command()==null && "BACK".equals(request.navigation()))state=controller.back();
-            else if(request.command()==null && "SKIP".equals(request.navigation()))state=controller.skip();
+            if (request.command() != null && request.navigation() == null) state = controller.advance(request.command());
+            else if (request.command() == null && "BACK".equals(request.navigation())) state = controller.back();
+            else if (request.command() == null && "SKIP".equals(request.navigation())) state = controller.skip();
             else throw new IllegalArgumentException();
-            return Map.of("state",state,"demoSnapshot",controller.demoSnapshot());
+            return Map.of("tutorialId", instance.id(), "state", state, "demoSnapshot", controller.demoSnapshot());
         }
     }
 
@@ -320,7 +406,10 @@ public final class OnlineServer implements AutoCloseable {
     private <T>T body(HttpExchange x,Class<T> type)throws IOException{
         String content=x.getRequestHeaders().getFirst("Content-Type");
         if(content==null||!content.toLowerCase(Locale.ROOT).matches("application/json(?:\\s*;.*)?"))throw new HttpFailure(400,"INVALID_INPUT");
-        byte[] bytes=x.getRequestBody().readNBytes(MAX_BODY+1);
+        ScheduledFuture<?> timeout = deadlines.schedule(x::close, 10, TimeUnit.SECONDS);
+        byte[] bytes;
+        try { bytes = x.getRequestBody().readNBytes(MAX_BODY + 1); }
+        finally { timeout.cancel(false); }
         if(bytes.length>MAX_BODY)throw new HttpFailure(400,"INVALID_INPUT");
         try {
             String text=StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)

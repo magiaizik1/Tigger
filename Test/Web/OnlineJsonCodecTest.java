@@ -53,4 +53,17 @@ class OnlineJsonCodecTest {
         assertThrows(IllegalArgumentException.class, () -> codec.encode("<".repeat(200_000)));
         assertThrows(IllegalArgumentException.class, () -> codec.encode(String.valueOf((char)0xd800)));
     }
+    @Test void unsupportedTypeInvalidUnicodeAndExactSizeBoundaries() {
+        assertThrows(IllegalArgumentException.class, () -> codec.decode("{}", Object.class));
+        assertThrows(IllegalArgumentException.class, () -> codec.decode("\"" + (char) 0xd800 + "\"", String.class));
+        String maximum = "x".repeat(1_048_574);
+        assertEquals(maximum, codec.decode(codec.encode(maximum), String.class));
+        assertThrows(IllegalArgumentException.class, () -> codec.encode(maximum + "x"));
+        var snapshot = new GameSnapshot(UUID.randomUUID(), 1, Difficulty.EASY, List.of(), List.of(), List.of(),
+                PlayerColor.RED, TurnPhase.WAITING_FOR_ROLL, null, List.of(), Set.of(CommandType.ROLL),
+                null, null, null, List.of(), false, false, 0, "", Instant.EPOCH);
+        String json = codec.encode(snapshot).replace("[\"ROLL\"]", "[\"ROLL\",\"ROLL\"]");
+        assertThrows(IllegalArgumentException.class, () -> codec.decode(json, GameSnapshot.class));
+    }
+
 }

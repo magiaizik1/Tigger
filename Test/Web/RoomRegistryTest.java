@@ -94,6 +94,16 @@ class RoomRegistryTest {
         assertTrue(registry.contains(recent));
     }
 
+    @Test void profileCapacityCanBeRecoveredAfterRemovingRoom() {
+        RoomRegistry registry = new RoomRegistry(new SecureRandom(), clock, List::of);
+        PlayerSpec owner = owner();
+        List<OnlineRoom> rooms = new ArrayList<>();
+        for (int i = 0; i < 16; i++) rooms.add(registry.create(owner, LOBBY, HASH));
+        assertThrows(IllegalStateException.class, () -> registry.create(owner, LOBBY, HASH));
+        registry.remove(rooms.getFirst().code());
+        assertNotNull(registry.create(owner, LOBBY, HASH));
+    }
+
     @Test void invalidUnstartedRestoreDoesNotOverwriteLiveRoom() {
         PlayerSpec savedOwner = owner();
         OnlineRoom invalid = new OnlineRoom("AAAAAAAA", savedOwner, LOBBY, HASH, clock.instant());

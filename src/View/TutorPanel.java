@@ -23,7 +23,7 @@ public final class TutorPanel extends JPanel {
     private final JButton send = new JButton("Send");
     private final JButton retry = new JButton("Retry");
     private final JButton close = new JButton("Close");
-    private final JLabel status = new JLabel(" ");
+    private final JTextArea status = new JTextArea(" ");
     private final JProgressBar progress = new JProgressBar();
     private UUID conversationId;
     private UUID eventId;
@@ -93,7 +93,12 @@ public final class TutorPanel extends JPanel {
 
         status.setName("tutorStatus");
         status.setForeground(GameGuidePanel.TEXT);
-        status.putClientProperty("html.disable", Boolean.TRUE);
+        status.setEditable(false);
+        status.setFocusable(false);
+        status.setOpaque(false);
+        status.setLineWrap(true);
+        status.setWrapStyleWord(true);
+        status.setRows(3);
         status.getAccessibleContext().setAccessibleName("Tutor status");
         progress.setName("tutorProgress");
         progress.getAccessibleContext().setAccessibleName("Waiting for tutor reply");
@@ -102,7 +107,7 @@ public final class TutorPanel extends JPanel {
         feedback.add(status, BorderLayout.CENTER);
         feedback.add(progress, BorderLayout.SOUTH);
 
-        JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
+        JPanel actions = new JPanel(new GridLayout(0, 1, 4, 4));
         actions.setOpaque(false);
         actions.add(retry);
         actions.add(close);
@@ -131,6 +136,10 @@ public final class TutorPanel extends JPanel {
     }
 
     public void setBusy(UUID requestId, boolean value) {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> setBusy(requestId, value));
+            return;
+        }
         if (requestId != null && requestId.equals(pendingRequestId)) updateBusy(value);
     }
 
@@ -190,6 +199,10 @@ public final class TutorPanel extends JPanel {
     }
 
     public void appendReply(UUID requestId, TutorReply reply) {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> appendReply(requestId, reply));
+            return;
+        }
         Objects.requireNonNull(reply);
         if (requestId == null || !requestId.equals(pendingRequestId)) return;
         if (!reply.conversationId().equals(conversationId) || pendingMessage == null) return;
@@ -229,6 +242,10 @@ public final class TutorPanel extends JPanel {
     }
 
     public void showRequestError(UUID requestId, String message) {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> showRequestError(requestId, message));
+            return;
+        }
         if (requestId == null || !requestId.equals(pendingRequestId) || pendingMessage == null) return;
         retryMessage = pendingMessage;
         pendingMessage = null;

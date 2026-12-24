@@ -53,6 +53,8 @@ public final class SoundService implements AutoCloseable {
     private boolean narrationActive;
     private boolean draining;
     private CompletableFuture<Void> idle = CompletableFuture.completedFuture(null);
+    private static final long DEVICE_TIMEOUT_SECONDS = 2;
+    private boolean releaseFailed;
     private long generation;
     private Cue pending;
     private Cue playing;
@@ -77,7 +79,7 @@ public final class SoundService implements AutoCloseable {
         boolean retry = enabled && !this.enabled && !available;
         this.enabled = enabled;
         if (!enabled) cancelPending();
-        else if (retry) {
+        else if (retry && !draining) {
             statusMessage = "Retrying sound on next playback.";
             available = true;
         }
@@ -120,11 +122,13 @@ public final class SoundService implements AutoCloseable {
         if (!draining) {
             draining = true;
             idle = new CompletableFuture<>();
+            releaseFailed = false;
             executor.execute(this::drain);
         }
     }
 
-    /** Completes only after the playback worker has released its device. */
+    /** Normal completion means the worker has released its device. Exceptional completion
+     * indicates an unconfirmed release or timeout; the native worker is not reused until it returns. */
     public synchronized java.util.concurrent.CompletionStage<Void> whenIdle() { return idle.minimalCompletionStage(); }
 
     public synchronized void stop() {
@@ -147,6 +151,20 @@ public final class SoundService implements AutoCloseable {
         notifyAll();
     }
 
+    private void watchIdle(CompletableFuture<Void> operation, long ticket) {
+        CompletableFuture.delayedExecutor(DEVICE_TIMEOUT_SECONDS, TimeUnit.SECONDS).execute(() -> {
+            synchronized (this) {
+                if (operation != idle || operation.isDone() || playingTicket != ticket) return;
+                available = false;
+                pending = null;
+                releaseFailed = true;
+                statusMessage = UNAVAILABLE;
+                operation.completeExceptionally(new java.util.concurrent.TimeoutException("Audio device did not release."));
+                notifyAll();
+            }
+        });
+    }
+
     private void drain() {
         for (;;) {
             Cue cue;
@@ -154,7 +172,8 @@ public final class SoundService implements AutoCloseable {
             synchronized (this) {
                 if (closed || !enabled || !available || narrationActive || pending == null) {
                     draining = false;
-                    idle.complete(null);
+                    if (releaseFailed) idle.completeExceptionally(new IllegalStateException("Audio device release was not confirmed."));
+                    else idle.complete(null);
                     return;
                 }
                 cue = pending;
@@ -162,6 +181,7 @@ public final class SoundService implements AutoCloseable {
                 ticket = generation;
                 playing = cue;
                 playingTicket = ticket;
+                watchIdle(idle, ticket);
             }
             try { playCue(cue, ticket); }
             finally { synchronized (this) { playing = null; } }
@@ -169,13 +189,13 @@ public final class SoundService implements AutoCloseable {
     }
 
     private void playCue(Cue cue, long ticket) {
-        try (Playback playback = factory.open(cue, samples(cue))) {
+        Playback playback = null;
+        try {
+            playback = factory.open(cue, samples(cue));
             synchronized (this) {
                 if (!current(ticket)) return;
             }
             playback.start();
-            // No lock is held during device operations. Cancellation wakes the worker,
-            // which stops and releases the clip before opening a subsequent one.
             long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(cue.durationMillis() + 30);
             synchronized (this) {
                 while (current(ticket)) {
@@ -189,6 +209,18 @@ public final class SoundService implements AutoCloseable {
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();
             reportFailure(ticket);
+        } finally {
+            if (playback != null) {
+                try { playback.close(); }
+                catch (RuntimeException failure) {
+                    synchronized (this) {
+                        releaseFailed = true;
+                        available = false;
+                        pending = null;
+                        if (!closed) statusMessage = UNAVAILABLE;
+                    }
+                }
+            }
         }
     }
 

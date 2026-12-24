@@ -90,7 +90,8 @@ class WebProfileSessionServiceTest {
     }
 
     @Test void concurrentInstancesDoNotLoseRegistrations() throws Exception {
-        WebProfileSessionService other = new WebProfileSessionService(profiles, auth, store);
+        WebProfileSessionService other = new WebProfileSessionService(
+                new PlayerProfileRepository(directory.resolve("profiles"), Clock.systemUTC()), auth, store);
         ExecutorService executor = Executors.newFixedThreadPool(2);
         CountDownLatch gate = new CountDownLatch(1);
         try {
@@ -118,4 +119,23 @@ class WebProfileSessionServiceTest {
         assertTrue(profiles.listLocal().isEmpty());
         assertFalse(Files.exists(store));
     }
+    @Test void failedPublicationRollsBackOnlyNewProfile() {
+        var original = service.register("Original", "default", "default");
+        var failing = new WebProfileSessionService(profiles, auth, store, () -> {
+            throw new StorageException("Injected publication failure.");
+        });
+        assertThrows(StorageException.class, () -> failing.register("Second", "default", "default"));
+        assertEquals(List.of(original.profile()), profiles.listLocal());
+        assertEquals(original.profile(), service.requireProfile(original.token()));
+    }
+
+    @Test void revokedBearerCannotBeUsedByNewInstance() {
+        var original = service.register("Original", "default", "default");
+        service.revoke(original.token());
+        var restarted = new WebProfileSessionService(
+                new PlayerProfileRepository(directory.resolve("profiles"), Clock.systemUTC()), auth, store);
+        assertThrows(SecurityException.class, () -> restarted.requireProfile(original.token()));
+        assertEquals(List.of(original.profile()), profiles.listLocal());
+    }
+
 }

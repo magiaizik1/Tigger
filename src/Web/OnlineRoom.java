@@ -112,6 +112,22 @@ public final class OnlineRoom {
         changed(now);
     }
 
+    /** Claim the initially reserved owner seat through an authenticated match participant.
+     * Only the service may call this one-time operation, before a room starts. */
+    synchronized void claimReservedOwner(PlayerSpec player, String tokenHash, Instant now) {
+        requireLobby();
+        Seat reserved = human(ownerProfile);
+        if (!ownerProfile.equals(player.profileId()) || reserved.connected()
+                || player.color() != reserved.player().color())
+            throw new SecurityException("Reserved match owner required.");
+        if (seats.values().stream().anyMatch(seat -> tokenHash.equals(seat.tokenHash())))
+            throw new IllegalArgumentException("Seat credential already exists.");
+        Seat claimed = new Seat(player.profileId(), player, tokenHash, true, now);
+        seats.put(ownerProfile, claimed);
+        ready.remove(ownerProfile);
+        changed(now);
+    }
+
     synchronized void updateLobby(UUID actor, LobbySpec updated, Instant now) {
         requireOwner(actor);
         requireLobby();

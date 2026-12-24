@@ -34,6 +34,7 @@ public final class WebProfileSessionService {
     private final RoomAuthenticator auth;
     private final Path sessionStore;
     private final ReentrantLock localLock;
+    private final Runnable beforePublish;
     private Map<String, UUID> hashedTokens = Map.of();
 
     public record ProfileReceipt(Profile profile, String token) {
@@ -46,6 +47,11 @@ public final class WebProfileSessionService {
     }
 
     public WebProfileSessionService(PlayerProfileRepository repo, RoomAuthenticator auth, Path sessionStore) {
+        this(repo, auth, sessionStore, () -> {});
+    }
+
+    WebProfileSessionService(PlayerProfileRepository repo, RoomAuthenticator auth, Path sessionStore, Runnable beforePublish) {
+        this.beforePublish = Objects.requireNonNull(beforePublish);
         this.repo = Objects.requireNonNull(repo);
         this.auth = Objects.requireNonNull(auth);
         this.sessionStore = canonicalStore(sessionStore);
@@ -97,6 +103,20 @@ public final class WebProfileSessionService {
             repo.update(profile);
             return repo.find(current.profileId()).orElseThrow(
                     () -> new StorageException("Updated profile could not be read."));
+        });
+    }
+
+    /** Revoke only an authenticated bearer. Profile and learning history are preserved.
+     * Lost credentials cannot be recovered by a name or profile ID; no recovery
+     * identity provider is part of the current standalone protocol. */
+    public void revoke(String token) {
+        locked(() -> {
+            authenticatedProfile(token);
+            Map<String, UUID> candidate = new LinkedHashMap<>(hashedTokens);
+            candidate.remove(auth.hash(token));
+            write(candidate);
+            hashedTokens = Map.copyOf(candidate);
+            return null;
         });
     }
 
@@ -170,6 +190,7 @@ public final class WebProfileSessionService {
             try (FileChannel data = FileChannel.open(temp, StandardOpenOption.WRITE)) {
                 data.force(true);
             }
+            beforePublish.run();
             Files.move(temp, sessionStore, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } finally {
             try { Files.deleteIfExists(temp); }

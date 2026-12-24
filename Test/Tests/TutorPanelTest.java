@@ -210,4 +210,20 @@ class TutorPanelTest {
             assertTrue(transcript(panel).getText().contains("Current response."));
         });
     }
+    @Test void characterLimitMessageAt500And501() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            TutorPanel panel = new TutorPanel();
+            panel.setRequestAction((id, request) -> {});
+            panel.open(UUID.randomUUID(), QUESTION);
+            JTextField input = component(panel, "tutorPrompt", JTextField.class);
+            JTextArea status = component(panel, "tutorStatus", JTextArea.class);
+            JButton send = component(panel, "tutorSend", JButton.class);
+            input.setText("x".repeat(500));
+            assertTrue(send.isEnabled());
+            input.setText("x".repeat(501));
+            assertFalse(send.isEnabled());
+            assertEquals("Maximum 500 characters.", status.getText());
+        });
+    }
+
 }

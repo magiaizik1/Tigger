@@ -71,7 +71,7 @@ class OnlineServerTest {
             var cmd=new Command(UUID.randomUUID(),room.game().version(),PlayerColor.BLUE,CommandType.ROLL,null,null);
             var rejected=send(address,path+"/commands","POST",codec.encode(cmd),receipt.token());
             assertEquals(403,rejected.statusCode());
-            assertFalse(rejected.body().contains("snapshot"));
+            assertEquals("{\"errorCode\":\"UNAUTHORIZED\",\"message\":\"Authorization required.\",\"snapshot\":null}", rejected.body());
         }
     }
     private static PlayerSpec player(Profile p,PlayerColor color){

@@ -24,18 +24,26 @@ public final class RoomRegistry {
     private static final int CODE_LENGTH = 8;
     private static final int MAX_COLLISION_RETRIES = 128;
     private static final int MAX_ACTIVE_ROOMS = 512;
+    private static final int MAX_OWNED_ROOMS = 16;
+    private static final Duration ARCHIVE_IDLE = Duration.ofHours(24);
 
     private final ConcurrentMap<String, OnlineRoom> rooms = new ConcurrentHashMap<>();
     private final SecureRandom random;
     private final Clock clock;
     private final RoomAuthenticator internalAuth;
     private final Supplier<List<OnlineRoom>> savedRooms;
+    private final RoomPersistence persistence;
 
     public RoomRegistry(SecureRandom random, RoomPersistence persistence) {
-        this(random, Clock.systemUTC(), Objects.requireNonNull(persistence)::loadRooms);
+        this(random, Clock.systemUTC(), Objects.requireNonNull(persistence)::loadRooms, persistence);
     }
 
     RoomRegistry(SecureRandom random, Clock clock, Supplier<List<OnlineRoom>> savedRooms) {
+        this(random, clock, savedRooms, null);
+    }
+
+    private RoomRegistry(SecureRandom random, Clock clock, Supplier<List<OnlineRoom>> savedRooms, RoomPersistence persistence) {
+        this.persistence = persistence;
         this.random = Objects.requireNonNull(random);
         this.clock = Objects.requireNonNull(clock);
         this.internalAuth = new RoomAuthenticator(random, clock);
@@ -56,6 +64,8 @@ public final class RoomRegistry {
         if (rooms.size() >= MAX_ACTIVE_ROOMS) throw new IllegalStateException("Room capacity reached.");
         Objects.requireNonNull(owner);
         Objects.requireNonNull(lobby);
+        if (listOwned(owner.profileId()).size() >= MAX_OWNED_ROOMS)
+            throw new IllegalStateException("Profile room capacity reached.");
         if (owner.kind() != PlayerKind.HUMAN) throw new IllegalArgumentException("Owner must be human.");
         Instant now = clock.instant();
         for (int attempt = 0; attempt < MAX_COLLISION_RETRIES; attempt++) {
@@ -93,7 +103,11 @@ public final class RoomRegistry {
      * rotate a credential.
      */
     public synchronized void restoreSavedRooms() {
-        for (OnlineRoom room : new ArrayList<>(savedRooms.get())) {
+        List<OnlineRoom> candidates = new ArrayList<>(persistence == null ? savedRooms.get()
+                : persistence.loadRooms(Math.max(0, MAX_ACTIVE_ROOMS - rooms.size())));
+        candidates.removeIf(Objects::isNull);
+        candidates.sort(java.util.Comparator.comparing(OnlineRoom::lastActivity).reversed().thenComparing(OnlineRoom::code));
+        for (OnlineRoom room : candidates) {
             if (room == null || !room.started() || !room.code().equals(normalizedCode(room.code()))
                     || !room.isMember(room.ownerProfile())) continue;
             if (rooms.size() >= MAX_ACTIVE_ROOMS) break;
@@ -103,7 +117,8 @@ public final class RoomRegistry {
 
     /**
      * Expire idle lobbies and terminal games with no connected human.
-     * Nonterminal started games remain available for reconnect.
+     * Nonterminal started games are archived after a day without humans only
+     * after durable save succeeds, and can be recovered with the original credential.
      * Call periodically from the server, not from a polling request.
      */
     public int expireEmptyRooms(Duration idle) {
@@ -114,16 +129,34 @@ public final class RoomRegistry {
         for (OnlineRoom room : rooms.values()) {
             synchronized (room) {
                 if (room.lastActivity().isAfter(cutoff)) continue;
-                if (room.started()) {
-                    var game = room.engine().snapshot();
-                    if (!game.abandoned() && game.phase() != Model.TurnPhase.GAME_FINISHED) continue;
-                }
                 boolean occupied = room.seats().stream()
                         .anyMatch(seat -> seat.player().kind() == PlayerKind.HUMAN && seat.connected());
-                if (!occupied && rooms.remove(room.code(), room)) removed++;
+                if (occupied) continue;
+                if (room.started()) {
+                    var game = room.engine().snapshot();
+                    if (!game.abandoned() && game.phase() != Model.TurnPhase.GAME_FINISHED) {
+                        if (persistence == null || room.lastActivity().isAfter(clock.instant().minus(ARCHIVE_IDLE))) continue;
+                        try { persistence.save(room); }
+                        catch (RuntimeException failure) { continue; } // Never discard an unsaved room.
+                    }
+                }
+                if (rooms.remove(room.code(), room)) removed++;
             }
         }
         return removed;
+    }
+
+    /** Authenticate an archived room before allocating a live slot. */
+    synchronized OnlineRoom recover(String code, String token, RoomAuthenticator auth) {
+        Optional<OnlineRoom> existing = find(code);
+        if (existing.isPresent()) return existing.get();
+        if (persistence == null || normalizedCode(code) == null) throw new java.util.NoSuchElementException("Room not found.");
+        if (rooms.size() >= MAX_ACTIVE_ROOMS) throw new IllegalStateException("Room capacity reached.");
+        OnlineRoom restored = persistence.loadRoom(normalizedCode(code))
+                .orElseThrow(() -> new java.util.NoSuchElementException("Room not found."));
+        auth.requireRoomMember(restored, token);
+        rooms.putIfAbsent(restored.code(), restored);
+        return rooms.get(restored.code());
     }
 
     /**

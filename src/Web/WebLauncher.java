@@ -15,6 +15,7 @@ public final class WebLauncher implements AutoCloseable {
     private OnlineServer server;
     private ExecutorService io;
     private final int defaultPort;
+    private boolean closed;
 
     public WebLauncher() { this(8080); }
     public WebLauncher(int port) {
@@ -27,12 +28,16 @@ public final class WebLauncher implements AutoCloseable {
 
     public synchronized URI start(InetSocketAddress address) {
         Objects.requireNonNull(address);
+        if (closed) throw new IllegalStateException("Launcher has been closed.");
         InetAddress bind=address.getAddress();
         if(bind==null || !(bind.isLoopbackAddress()||bind.isSiteLocalAddress()))
             throw new IllegalArgumentException("Bind to localhost or a private LAN address.");
         if(server!=null && server.isRunning())return server.baseUri();
         try{if(server==null)compose();return server.start(address);}
-        catch(RuntimeException failure){stop();throw failure;}
+        catch(RuntimeException failure){
+            try { stop(); } catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
+            throw failure;
+        }
     }
 
     private void compose(){
@@ -68,9 +73,29 @@ public final class WebLauncher implements AutoCloseable {
     }
 
     public synchronized void stop(){
-        if(server!=null){server.stop();server=null;}
-        if(io!=null){io.shutdown();try{if(!io.awaitTermination(5,TimeUnit.SECONDS)){io.shutdownNow();System.getLogger(getClass().getName()).log(System.Logger.Level.WARNING,"Storage shutdown timed out; pending work may not have completed.");}}
-            catch(InterruptedException e){io.shutdownNow();Thread.currentThread().interrupt();}finally{io=null;}}
+        if (closed) return;
+        closed = true;
+        OnlineServer current = server;
+        server = null;
+        try {
+            if (current != null) current.stop();
+        } finally {
+            ExecutorService storage = io;
+            io = null;
+            if (storage != null) {
+                storage.shutdown();
+                try {
+                    if (!storage.awaitTermination(5, TimeUnit.SECONDS)) {
+                        storage.shutdownNow();
+                        System.getLogger(getClass().getName()).log(System.Logger.Level.WARNING,
+                                "Storage shutdown timed out; pending work may not have completed.");
+                    }
+                } catch (InterruptedException e) {
+                    storage.shutdownNow();
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }
     }
     @Override public void close(){stop();}
 

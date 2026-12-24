@@ -223,15 +223,50 @@ class SoundServiceTest {
         return playback;
     }
     @Test void routineTurnCueDoesNotInterruptCapture() throws Exception {
-        BlockingQueue<FakePlayback> opened = new LinkedBlockingQueue<>();
-        try (SoundService service = service(opened)) {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger opens = new AtomicInteger();
+        try (SoundService service = new SoundService((cue, samples) -> {
+            opens.incrementAndGet();
+            entered.countDown();
+            try { if (!release.await(TIMEOUT, TimeUnit.SECONDS)) throw new IllegalStateException("test timeout"); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IllegalStateException(e); }
+            return new FakePlayback(cue);
+        })) {
             service.setEnabled(true);
             service.play(EventKind.CAPTURE);
-            FakePlayback capture = next(opened);
-            assertTrue(capture.started.await(TIMEOUT, TimeUnit.SECONDS));
+            assertTrue(entered.await(TIMEOUT, TimeUnit.SECONDS));
             service.play(EventKind.TURN_CHANGED);
-            assertTrue(capture.closed.await(TIMEOUT, TimeUnit.SECONDS));
-            assertNull(opened.poll(150, TimeUnit.MILLISECONDS));
-        }
+            release.countDown();
+            service.whenIdle().toCompletableFuture().get(TIMEOUT, TimeUnit.SECONDS);
+            assertEquals(1, opens.get());
+        } finally { release.countDown(); }
+    }
+
+    @Test void idleCompletionRequiresReleaseAndReleaseFailureIsExceptional() throws Exception {
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch releasing = new CountDownLatch(1);
+        CountDownLatch finishRelease = new CountDownLatch(1);
+        try (SoundService service = new SoundService((cue, pcm) -> new SoundService.Playback() {
+            public void start() { started.countDown(); }
+            public void close() {
+                releasing.countDown();
+                try { if (!finishRelease.await(TIMEOUT, TimeUnit.SECONDS)) throw new IllegalStateException("test timeout"); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IllegalStateException(e); }
+                throw new IllegalStateException("device release failed");
+            }
+        })) {
+            service.setEnabled(true);
+            service.play(EventKind.CAPTURE);
+            assertTrue(started.await(TIMEOUT, TimeUnit.SECONDS));
+            var completion = service.whenIdle().toCompletableFuture();
+            service.stop();
+            assertTrue(releasing.await(TIMEOUT, TimeUnit.SECONDS));
+            assertFalse(completion.isDone());
+            finishRelease.countDown();
+            assertThrows(java.util.concurrent.ExecutionException.class,
+                    () -> completion.get(TIMEOUT, TimeUnit.SECONDS));
+            assertFalse(service.isAvailable());
+        } finally { finishRelease.countDown(); }
     }
 }

@@ -79,10 +79,15 @@ public final class AccessibilityCoordinator {
         for (JComponent component : ordinary) {
             appearances.get(component).apply(component, value);
             if (component instanceof DiceAnimationPanel dice) dice.setReducedMotion(value.reducedMotion());
-            if (component instanceof QuestionView question) question.setHighContrast(value.highContrast());
+            if (component instanceof QuestionView question) {
+                question.setKeyboardHints(value.keyboardHints());
+            }
             if (component instanceof LearningReportPanel report)
                 report.setVisualRefresh(() -> applyQuestionScale(report));
         }
+        // Restore question-state colors after the generic baseline restoration.
+        for (JComponent component : ordinary)
+            if (component instanceof QuestionView question) question.setHighContrast(value.highContrast());
         root.revalidate();
         root.repaint();
     }
@@ -382,14 +387,19 @@ public final class AccessibilityCoordinator {
     private static final class ServiceAudio implements Audio {
         private final SpeechService speech;
         private final SoundService sound;
-        private final java.util.concurrent.atomic.AtomicLong speechEpoch = new java.util.concurrent.atomic.AtomicLong();
-        private volatile boolean narrationEnabled;
+        private long speechEpoch;
+        private boolean narrationEnabled;
+        private java.util.concurrent.CompletableFuture<Void> submissions =
+                java.util.concurrent.CompletableFuture.completedFuture(null);
         ServiceAudio(SpeechService speech, SoundService sound) {
             this.speech = Objects.requireNonNull(speech);
             this.sound = Objects.requireNonNull(sound);
         }
-        @Override public void configure(AccessProfile value) {
-            if (narrationEnabled && !value.narration()) speechEpoch.incrementAndGet();
+        @Override public synchronized void configure(AccessProfile value) {
+            if (narrationEnabled && !value.narration()) {
+                speechEpoch++;
+                submissions = java.util.concurrent.CompletableFuture.completedFuture(null);
+            }
             narrationEnabled = value.narration();
             speech.setEnabled(value.narration());
             sound.setEnabled(value.sound());
@@ -398,18 +408,36 @@ public final class AccessibilityCoordinator {
             sound.setNarrationActive(value.narration() && speech.isAvailable());
         }
         @Override public boolean narrationAvailable() { return speech.isAvailable(); }
-        @Override public void speak(String text, boolean replace) {
-            long ticket = replace ? speechEpoch.incrementAndGet() : speechEpoch.get();
-            var idle = sound.whenIdle().toCompletableFuture();
-            Runnable announce = () -> {
-                if (!narrationEnabled || ticket != speechEpoch.get()) return;
-                if (replace) speech.replaceWith(text); else speech.speak(text);
-            };
-            if (idle.isDone()) announce.run(); else idle.thenRunAsync(announce);
+        @Override public synchronized void speak(String text, boolean replace) {
+            if (!narrationEnabled) return;
+            if (replace) {
+                speechEpoch++;
+                submissions = java.util.concurrent.CompletableFuture.completedFuture(null);
+                speech.stop();
+            }
+            long ticket = speechEpoch;
+            // A broken native audio driver must not keep narration waiting forever.
+            // Timeout applies only to the handoff, not the sound service's idle state.
+            var idle = sound.whenIdle().toCompletableFuture()
+                    .completeOnTimeout(null, 2, java.util.concurrent.TimeUnit.SECONDS)
+                    .handle((ignored, failure) -> (Void) null);
+            // Appended requests retain order; a replacement invalidates the old chain.
+            submissions = submissions.handle((ignored, failure) -> (Void) null)
+                    .thenCompose(ignored -> idle)
+                    .thenRunAsync(() -> submit(ticket, text, replace));
+        }
+        private synchronized void submit(long ticket, String text, boolean replace) {
+            if (!narrationEnabled || ticket != speechEpoch) return;
+            if (replace) speech.replaceWith(text); else speech.speak(text);
         }
         @Override public void play(EventKind kind, Boolean correct) {
             if (correct == null) sound.play(kind); else sound.play(kind, correct);
         }
-        @Override public void stop() { speechEpoch.incrementAndGet(); speech.stop(); sound.stop(); }
+        @Override public synchronized void stop() {
+            speechEpoch++;
+            submissions = java.util.concurrent.CompletableFuture.completedFuture(null);
+            speech.stop();
+            sound.stop();
+        }
     }
 }

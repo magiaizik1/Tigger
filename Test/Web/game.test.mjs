@@ -160,3 +160,30 @@ test('a delayed command response cannot replace a newer poll',async()=>{
     assert.match(root.textContent,/Roni/);
     assert.equal(await dispatchCommand('ROLL'),false);
 });
+
+test('malformed nested DTOs cannot advance the current version', async()=>{
+    mount();
+    for (const fields of [
+        {cells:[{pathId:'COMMON', index:0, type:'NORMAL', x:0,y:0,w:2,h:0.1}]},
+        {tokens:[{tokenId:1,owner:'RED',state:'COMMON_PATH',x:0.1,y:0.1}]},
+        {lastAnswer:{questionId:1,selectedIndex:9,correctIndex:0,correct:false,movementDelta:-1},lastAnswerEventId:'event'},
+        {pending:{eventId:'pending',actor:'RED',type:'QUESTION',requiresAck:false,opponents:[],eligibleTokenIds:[null]}},
+    ]) assert.equal(poll.callback(room(99,{game:game(99,fields)})), false);
+    assert.equal(poll.callback(room(99,{recentEvents:[{kind:'ANSWERED',eventId:'invalid'}]})), false);
+    assert.equal(poll.callback(room(2)), true);
+    await dispatchCommand('ROLL');
+    assert.equal(calls[0].body.expectedVersion,2);
+});
+test('pending command rejects duplicate submission and restores focus', async()=>{
+    mount(); let resolve;
+    const roll=descendants(root).find(node=>node.dataset.focusKey==='ROLL');
+    roll.focus();
+    response=()=>new Promise(r=>{resolve=r;});
+    const command=dispatchCommand('ROLL');
+    assert.equal(await dispatchCommand('ROLL'),false);
+    assert.equal(calls.length,1);
+    resolve({accepted:true,snapshot:game(2),events:[]});
+    await command;
+    assert.equal(root.ownerDocument.activeElement.dataset.focusKey,'ROLL');
+    assert.equal(root.ownerDocument.activeElement.isConnected,true);
+});

@@ -406,8 +406,49 @@ class QuestionViewTest {
             view.showQuestion(question, second);
             view.showAnswerFeedback(new AnswerDto(1, 0, 0, true, 1), UUID.randomUUID(), first);
             assertFalse(findButton(view, "Ask Tutor").isVisible());
+            assertTrue(findButton(view, "A").isEnabled());
+            assertEquals(" ", ((JLabel) named(view, "question.feedback")).getText());
             view.showAnswerFeedback(new AnswerDto(1, 0, 0, true, 1), UUID.randomUUID(), second);
             assertTrue(findButton(view, "Ask Tutor").isVisible());
         });
     }
+    @Test void highContrastToggleRestoresCurrentFeedbackColors() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            QuestionView view = new QuestionView(i -> {});
+            UUID occurrence = UUID.randomUUID();
+            view.showQuestion(bonusQuestion(1), occurrence);
+            // Use named controls rather than UI implementation colors.
+            JButton answer = (JButton) named(view, "question.answer.0");
+            java.awt.Color normal = answer.getBackground();
+            view.setHighContrast(true);
+            assertEquals(java.awt.Color.BLACK, answer.getBackground());
+            view.setHighContrast(false);
+            assertEquals(normal, answer.getBackground());
+            view.showAnswerFeedback(new AnswerDto(1, 0, 1, false, -1), UUID.randomUUID(), occurrence);
+            java.awt.Color incorrect = answer.getBackground();
+            java.awt.Color correct = ((JButton) named(view, "question.answer.1")).getBackground();
+            view.setHighContrast(true);
+            view.setHighContrast(false);
+            assertEquals(incorrect, answer.getBackground());
+            assertEquals(correct, ((JButton) named(view, "question.answer.1")).getBackground());
+        });
+    }
+
+    @Test void incorrectFeedbackAndContinueFitNarrowDoubledText() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            QuestionView view = new QuestionView(i -> {});
+            view.setTutorAction(id -> {});
+            UUID occurrence = UUID.randomUUID();
+            view.showQuestion(bonusQuestion(1), occurrence);
+            scaleFonts(view);
+            view.showAnswerFeedback(new AnswerDto(1, 0, 1, false, -1), UUID.randomUUID(), occurrence);
+            view.showContinue(() -> {});
+            layoutAt(view, 320, 420);
+            JLabel feedback = (JLabel) named(view, "question.feedback");
+            assertTrue(feedback.getWidth() >= feedback.getFontMetrics(feedback.getFont()).stringWidth(feedback.getText()));
+            assertTrue(findButton(view, "Ask Tutor").getWidth() >= findButton(view, "Ask Tutor").getPreferredSize().width);
+            assertTrue(findButton(view, "Continue").getWidth() >= findButton(view, "Continue").getPreferredSize().width);
+        });
+    }
+
 }
