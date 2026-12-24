@@ -3,9 +3,7 @@ package Model;
 import java.util.List;
 import java.util.Objects;
 
-import Model.Bonus.LearningContracts.SourceRef;
-import Model.Bonus.TopicCatalog;
-import Model.Bonus.TopicId;
+import Model.LearningContracts.SourceRef;
 
 /** Authorized, serialized question-bank operations. */
 public final class QuestionAdminService {

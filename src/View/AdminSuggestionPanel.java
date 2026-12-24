@@ -1,10 +1,10 @@
-package View.Bonus;
+package View;
 
 import Model.Difficulty;
-import Model.Bonus.LearningContracts.QuestionDraft;
-import Model.Bonus.QuestionSuggestionService.Coverage;
-import Model.Bonus.TopicCatalog;
-import Model.Bonus.TopicId;
+import Model.LearningContracts.QuestionDraft;
+import Model.QuestionSuggestionService.Coverage;
+import Model.TopicCatalog;
+import Model.TopicId;
 import javax.swing.*;
 import java.awt.*;
 import java.util.List;
@@ -69,15 +69,22 @@ public final class AdminSuggestionPanel extends JPanel {
             if (i >= 0 && i < suggestions.size()) accept.accept(suggestions.get(i));
         });
         topic.addActionListener(e -> clearDrafts("Request suggestions for the selected topic."));
-        difficulty.addActionListener(e -> clearDrafts("Request suggestions for the selected difficulty."));
+        difficulty.addActionListener(e -> {
+            clearCoverage();
+            clearDrafts("Request suggestions for the selected difficulty.");
+        });
         reset();
     }
 
     public void setSuggestAction(BiConsumer<TopicId, Difficulty> action) { request = action; }
     public void setUseDraftAction(Consumer<QuestionDraft> action) { accept = action; }
 
-    public void reset() {
+    private void clearCoverage() {
         coverage.setText("Request suggestions to view topic coverage and anonymous results.");
+    }
+
+    public void reset() {
+        clearCoverage();
         clearDrafts("Select a difficulty and request a draft. Nothing is saved until you click Add.");
         setLoading(false);
     }

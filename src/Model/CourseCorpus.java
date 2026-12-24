@@ -1,9 +1,4 @@
-package Model.Bonus;
-
-import Model.Question;
-import Model.Difficulty;
-import Model.StorageException;
-import Model.Bonus.LearningContracts.*;
+package Model;
 
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -11,6 +6,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.stream.Collectors;
+
+import Model.LearningContracts.*;
 
 /**
  * Immutable offline course material. Each passage row contains an ID, topic,

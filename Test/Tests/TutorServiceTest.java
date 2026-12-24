@@ -9,8 +9,10 @@ import java.util.*;
 import java.util.concurrent.Executors;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
-import Model.Bonus.*;
-import Model.Bonus.LearningContracts.TutorRequest;
+
+import Model.OfflineTutorProvider;
+import Model.TutorService;
+import Model.LearningContracts.TutorRequest;
 
 class TutorServiceTest {
     @TempDir Path dir;

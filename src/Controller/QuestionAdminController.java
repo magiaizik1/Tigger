@@ -1,10 +1,8 @@
 package Controller;
 
 import Model.*;
-import Model.Bonus.QuestionSuggestionService;
-import Model.Bonus.LearningContracts.SourceRef;
-import Model.Bonus.TopicId;
-import View.Bonus.AdminSuggestionPanel;
+import Model.LearningContracts.SourceRef;
+import View.AdminSuggestionPanel;
 import View.AdminLoginView;
 import View.QuestionAdminView;
 import javax.swing.SwingUtilities;

@@ -1,6 +1,6 @@
 package Tests;
 
-import static Model.Bonus.TopicId.*;
+import static Model.TopicId.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.nio.file.Path;
@@ -15,11 +15,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import Model.Bonus.LearningAnalyticsService;
-import Model.Bonus.LearningContracts.AnswerAttempt;
-import Model.Bonus.LearningContracts.TopicStats;
-import Model.Bonus.TopicId;
 import Model.Difficulty;
+import Model.LearningAnalyticsService;
+import Model.TopicId;
+import Model.LearningContracts.AnswerAttempt;
+import Model.LearningContracts.TopicStats;
 
 class LearningAnalyticsServiceTest {
     @TempDir Path directory;

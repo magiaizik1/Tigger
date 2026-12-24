@@ -13,7 +13,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class QuestionAdminViewTest {
     @Test void changingTopicClearsOldPagesAndCancelReturnsNoEvidence() throws Exception {
-        var catalog = Model.Bonus.CourseCorpus.loadBundled().catalog();
+        var catalog = Model.CourseCorpus.loadBundled().catalog();
         SwingUtilities.invokeAndWait(() -> {
             class Editor extends QuestionAdminView {
                 boolean accept;

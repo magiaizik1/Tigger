@@ -1,4 +1,4 @@
-package Model.Bonus;
+package Model;
 
 import java.time.Clock;
 import java.time.Instant;

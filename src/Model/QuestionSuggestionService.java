@@ -1,7 +1,6 @@
-package Model.Bonus;
+package Model;
 
-import Model.*;
-import Model.Bonus.LearningContracts.*;
+import Model.LearningContracts.*;
 import java.util.*;
 
 /** Read-only recommendations. Only the existing admin CRUD service may save a draft. */

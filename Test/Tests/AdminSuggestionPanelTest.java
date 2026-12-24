@@ -2,9 +2,7 @@ package Tests;
 
 import Controller.QuestionAdminController;
 import Model.*;
-import Model.Bonus.*;
 import View.*;
-import View.Bonus.AdminSuggestionPanel;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.*;
@@ -56,6 +54,25 @@ class AdminSuggestionPanelTest {
     @AfterEach void close() throws Exception {
         release.countDown();
         edt(controller::handleLogout);
+    }
+
+    @Test void changingDifficultyClearsPreviousCoverageUntilNextRequest() throws Exception {
+        edt(() -> button(panel, "Suggest a question").doClick(0));
+        await(() -> button(panel, "Use draft").isEnabled());
+        edt(() -> {
+            var coverage = find(panel, JTextArea.class, area ->
+                    "Anonymous topic coverage".equals(area.getAccessibleContext().getAccessibleName()));
+            var difficulty = find(panel, JComboBox.class, box -> box.getSelectedItem() instanceof Difficulty);
+            assertTrue(coverage.getText().contains("Topic coverage and results"));
+            difficulty.setSelectedItem(Difficulty.HARD);
+            assertEquals("Request suggestions to view topic coverage and anonymous results.", coverage.getText());
+            assertFalse(button(panel, "Use draft").isEnabled());
+            button(panel, "Suggest a question").doClick(0);
+        });
+        await(() -> button(panel, "Suggest a question").isEnabled());
+        edt(() -> assertTrue(find(panel, JTextArea.class, area ->
+                "Anonymous topic coverage".equals(area.getAccessibleContext().getAccessibleName()))
+                .getText().contains("Topic coverage and results")));
     }
 
     @Test void useFillsNewFormAndOnlyExplicitAddWrites() throws Exception {

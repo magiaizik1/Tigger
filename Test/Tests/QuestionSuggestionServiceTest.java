@@ -1,8 +1,7 @@
 package Tests;
 
 import Model.*;
-import Model.Bonus.*;
-import Model.Bonus.LearningContracts.*;
+import Model.LearningContracts.*;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.*;
