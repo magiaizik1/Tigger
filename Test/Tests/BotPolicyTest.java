@@ -125,6 +125,65 @@ class BotPolicyTest {
     }
 
     @Test
+    void finishedBotMayAcknowledgeItsPendingFeedbackInThreePlayerGame() {
+        PendingDto gate = new PendingDto(EVENT, null, BOT, null, List.of(), List.of(), true);
+        GameSnapshot state = finishedBotSnapshot(TurnPhase.WAITING_FOR_EVENT, OTHER,
+                Set.of(CommandType.ACK, CommandType.ROLL, CommandType.SELECT_TOKEN), gate, false, false);
+        List<Command> legal = BotPolicy.legalCommands(state, BOT);
+        assertEquals(1, legal.size());
+        verify(legal.getFirst(), CommandType.ACK, null, null);
+        verify(new EasyBotPolicy().choose(state, BOT, new Random(1)), CommandType.ACK, null, null);
+        verify(new TacticalBotPolicy(BotLevel.MEDIUM).choose(state, BOT, new Random(1)), CommandType.ACK, null, null);
+        verify(new TacticalBotPolicy(BotLevel.HARD).choose(state, BOT, new Random(1)), CommandType.ACK, null, null);
+        assertTrue(BotPolicy.legalCommands(state, OTHER).isEmpty());
+    }
+
+    @Test
+    void finishedBotCannotActAfterAckOrWhenAckNotAuthorized() {
+        PendingDto gate = new PendingDto(EVENT, null, BOT, null, List.of(), List.of(), true);
+        assertTrue(BotPolicy.legalCommands(finishedBotSnapshot(TurnPhase.WAITING_FOR_EVENT, BOT,
+                Set.of(CommandType.ROLL), gate, false, false), BOT).isEmpty());
+        for (TurnPhase phase : List.of(TurnPhase.WAITING_FOR_ROLL, TurnPhase.WAITING_FOR_SELECTION)) {
+            assertTrue(BotPolicy.legalCommands(finishedBotSnapshot(phase, BOT,
+                    Set.of(CommandType.ROLL, CommandType.SPECIAL_ROLL, CommandType.SELECT_TOKEN),
+                    null, false, false), BOT).isEmpty());
+        }
+        PendingDto question = new PendingDto(EVENT, PendingEventType.QUESTION, BOT,
+                new QuestionDto(7, TopicId.REQUIREMENTS, Difficulty.EASY,
+                        "Question?", List.of("A", "B", "C", "D")), List.of(), List.of(), false);
+        assertTrue(BotPolicy.legalCommands(finishedBotSnapshot(TurnPhase.WAITING_FOR_EVENT, BOT,
+                Set.of(CommandType.ANSWER, CommandType.ACK), question, false, false), BOT).isEmpty());
+    }
+
+    @Test
+    void finishedBotCannotAckForAnotherActorOrDuringPausedOrTerminalGame() {
+        PendingDto otherGate = new PendingDto(EVENT, null, OTHER, null, List.of(), List.of(), true);
+        assertTrue(BotPolicy.legalCommands(finishedBotSnapshot(TurnPhase.WAITING_FOR_EVENT, BOT,
+                Set.of(CommandType.ACK), otherGate, false, false), BOT).isEmpty());
+        PendingDto gate = new PendingDto(EVENT, null, BOT, null, List.of(), List.of(), true);
+        assertTrue(BotPolicy.legalCommands(finishedBotSnapshot(TurnPhase.WAITING_FOR_EVENT, BOT,
+                Set.of(CommandType.ACK), gate, true, false), BOT).isEmpty());
+        assertTrue(BotPolicy.legalCommands(finishedBotSnapshot(TurnPhase.WAITING_FOR_EVENT, BOT,
+                Set.of(CommandType.ACK), gate, false, true), BOT).isEmpty());
+        assertTrue(BotPolicy.legalCommands(finishedBotSnapshot(TurnPhase.GAME_FINISHED, BOT,
+                Set.of(CommandType.ACK), gate, false, false), BOT).isEmpty());
+    }
+
+    private static GameSnapshot finishedBotSnapshot(TurnPhase phase, PlayerColor active,
+                                                    Set<CommandType> allowed, PendingDto pending,
+                                                    boolean paused, boolean abandoned) {
+        List<PlayerDto> players = List.of(new PlayerDto(id(1), "Computer", BOT, PlayerKind.BOT,
+                "avatar-r", "style-r", 4), PLAYERS.get(1), PLAYERS.get(2));
+        List<TokenDto> tokens = new ArrayList<>();
+        for (int i = 0; i < 4; i++)
+            tokens.add(new TokenDto(10+i, BOT, TokenState.FINISHED, null, null, .1+i*.05, .2));
+        tokens.addAll(TOKENS.stream().filter(t -> t.owner() != BOT).toList());
+        return new GameSnapshot(GAME, VERSION, Difficulty.HARD, players, List.of(), tokens,
+                active, phase, null, List.of(), allowed, pending, null, null, List.of(BOT),
+                paused, abandoned, 0, null, START);
+    }
+
+    @Test
     void questionContainsExactlyFourUnbiasedAnswerProposals() {
         QuestionDto question = new QuestionDto(7, TopicId.DESIGN_PATTERNS, Difficulty.HARD,
                 "Which pattern?", List.of("One", "Two", "Three", "Four"));

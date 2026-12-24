@@ -52,7 +52,9 @@ import java.util.UUID;
  * The caller chooses the directory (desktop saves and online room storage
  * must use separate directories). File names are canonical UUIDs. Writes
  * use a temporary file in that directory and an atomic replacement; a failed
- * write never replaces an existing valid save with an incomplete one.
+ * write never replaces an existing valid save with an incomplete one. All
+ * repository instances in the same JVM serialize modifications of the same
+ * canonical save path. A terminal save may only be retried identically.
  *
  * A checksum detects accidental file corruption, not malicious tampering.
  * The replay engine must independently reconstruct and verify every state
@@ -69,6 +71,17 @@ public final class SavedGameRepository {
     private static final int MAX_QUESTIONS = 10_000;
     private static final int MAX_SOURCES_PER_QUESTION = 1_000;
     private static final int MAX_COMMANDS = 500_000;
+    // Shared, bounded locks avoid a permanent map entry for every saved game.
+    // Resolve the real directory before selecting a lock, so path aliases use
+    // the same stripe. Reads remain lock-free across instances and atomic.
+    private static final Object[] WRITE_LOCKS = new Object[64];
+    static {
+        for (int i = 0; i < WRITE_LOCKS.length; i++) WRITE_LOCKS[i] = new Object();
+    }
+
+    private static Object writeLock(Path canonicalPath) {
+        return WRITE_LOCKS[Math.floorMod(canonicalPath.hashCode(), WRITE_LOCKS.length)];
+    }
 
     private final Path directory;
     private final int formatVersion = 1;
@@ -101,27 +114,52 @@ public final class SavedGameRepository {
         synchronized (journal) {
             snapshot = journal.copyThrough(journal.entries().size());
         }
-        Path destination = pathFor(snapshot.gameId());
-        Path temporary = null;
         try {
             Files.createDirectories(directory);
-            requireRegularIfPresent(destination);
-            temporary = Files.createTempFile(directory, snapshot.gameId() + ".", ".tmp");
+            Path destination = directory.toRealPath().resolve(snapshot.gameId() + EXTENSION);
+            synchronized (writeLock(destination)) {
+                saveLocked(destination, snapshot);
+            }
+        } catch (IOException | RuntimeException failure) {
+            throw new StorageException("Unable to save game " + snapshot.gameId(), failure);
+        }
+    }
+
+    /** Compare and replace under one shared lock; no check-then-write race. */
+    private void saveLocked(Path destination, GameJournal snapshot) throws IOException {
+        boolean terminal = false;
+        try {
+            // Fail closed if the previous file is corrupt: its terminal
+            // status cannot be trusted, and the last data must be retained.
+            terminal = readFile(destination, snapshot.gameId()).isFinished();
+        } catch (NoSuchFileException absent) {
+            // A new game has no saved state yet.
+        }
+        if (terminal && !snapshot.isFinished()) {
+            throw new IOException("A completed or abandoned game cannot be replaced by a resumable save");
+        }
+
+        Path temporary = Files.createTempFile(destination.getParent(), snapshot.gameId() + ".", ".tmp");
+        try {
             writeFile(temporary, snapshot);
+            if (terminal) {
+                // Compare the entire deterministic file, not just the command
+                // count or final digest. A different terminal history (or
+                // different frozen inputs) is not an idempotent retry.
+                if (Files.mismatch(destination, temporary) != -1) {
+                    throw new IOException("A terminal game can only be saved again with identical contents");
+                }
+                return;  // Preserve the original file, including its timestamp.
+            }
             // No non-atomic fallback: on an unsupported filesystem the old save
             // remains intact and the caller receives an actionable error.
             Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE,
                     StandardCopyOption.REPLACE_EXISTING);
-            temporary = null;
-        } catch (IOException | IllegalArgumentException failure) {
-            throw new StorageException("Unable to save game " + snapshot.gameId(), failure);
         } finally {
-            if (temporary != null) {
-                try {
-                    Files.deleteIfExists(temporary);
-                } catch (IOException cleanupFailure) {
-                    LOG.log(System.Logger.Level.WARNING, "Unable to remove incomplete save", cleanupFailure);
-                }
+            try {
+                Files.deleteIfExists(temporary);
+            } catch (IOException cleanupFailure) {
+                LOG.log(System.Logger.Level.WARNING, "Unable to remove incomplete save", cleanupFailure);
             }
         }
     }
@@ -178,10 +216,15 @@ public final class SavedGameRepository {
 
     /** Deletes only this game's regular save file, not any history or DB. */
     public synchronized void delete(UUID gameId) {
-        Path path = pathFor(gameId);
+        Objects.requireNonNull(gameId, "Game ID is required");
         try {
-            requireRegularIfPresent(path);
-            Files.deleteIfExists(path);
+            Path path = directory.toRealPath().resolve(gameId + EXTENSION);
+            synchronized (writeLock(path)) {
+                requireRegularIfPresent(path);
+                Files.deleteIfExists(path);
+            }
+        } catch (NoSuchFileException absent) {
+            // Deleting an absent save or directory is idempotent.
         } catch (IOException failure) {
             throw new StorageException("Unable to delete saved game " + gameId, failure);
         }

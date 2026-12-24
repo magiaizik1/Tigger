@@ -137,6 +137,95 @@ class SavedGameRepositoryTest {
     }
 
     @Test
+    void completedSaveRejectsStalePrefixAndDifferentTerminalJournalButAllowsIdenticalRetries() throws IOException {
+        var writer = repository();
+        var other = repository();
+        GameJournal completed = journal(GAME, START);
+        record(completed, CommandType.ROLL, PlayerColor.RED, null, null, 10);
+        GameJournal stale = completed.copyThrough(1);
+        completed.append(new Entry(new Command(id(999), 1, PlayerColor.RED,
+                CommandType.SELECT_TOKEN, 12, null), 20, DIGEST), true);
+        writer.save(completed);
+        byte[] original = Files.readAllBytes(onlySave());
+
+        assertThrows(StorageException.class, () -> writer.save(stale));
+        assertThrows(StorageException.class, () -> other.save(stale));
+        // Same game ID and terminal version are not sufficient to prove an identical retry.
+        GameJournal conflictingTerminal = stale.copyThrough(1);
+        conflictingTerminal.append(new Entry(new Command(id(998), 1, PlayerColor.RED,
+                CommandType.SELECT_TOKEN, 13, null), 20, DIGEST), true);
+        assertThrows(StorageException.class, () -> other.save(conflictingTerminal));
+        other.save(other.load(GAME).orElseThrow());
+        writer.save(completed);
+        assertArrayEquals(original, Files.readAllBytes(onlySave()));
+        equivalent(completed, other.load(GAME).orElseThrow());
+        assertTrue(other.list().getFirst().finished());
+        try (var files = Files.list(temporary.resolve("saves"))) {
+            assertEquals(1, files.count(), "A rejected write or identical retry must leave no temporary files");
+        }
+    }
+
+    @Test
+    void abandonedSaveCannotBeReopenedByOlderWriter() throws IOException {
+        var writer = repository();
+        var other = repository();
+        GameJournal abandoned = journal(GAME, START);
+        record(abandoned, CommandType.ROLL, PlayerColor.RED, null, null, 10);
+        GameJournal stale = abandoned.copyThrough(1);
+        record(abandoned, CommandType.ABANDON, null, null, null, 20);
+        writer.save(abandoned);
+        byte[] bytes = Files.readAllBytes(onlySave());
+        assertThrows(StorageException.class, () -> other.save(stale));
+        other.save(abandoned);
+        assertArrayEquals(bytes, Files.readAllBytes(onlySave()));
+        var loaded = writer.load(GAME).orElseThrow();
+        assertTrue(loaded.isFinished());
+        assertEquals(CommandType.ABANDON, loaded.entries().getLast().command().type());
+        assertTrue(writer.list().getFirst().finished());
+    }
+
+    @Test
+    void concurrentRepositoryInstancesCannotReplaceTerminalSaveWithUnfinishedVersion() throws Exception {
+        var writer = repository();
+        var staleWriter = repository();
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            for (int i = 0; i < 12; i++) {
+                UUID gameId = id(500 + i);
+                GameJournal completed = journal(gameId, START);
+                record(completed, CommandType.ROLL, PlayerColor.RED, null, null, 10);
+                GameJournal stale = completed.copyThrough(1);
+                if (i % 2 == 0) {
+                    completed.append(new Entry(new Command(id(999), 1, PlayerColor.RED,
+                            CommandType.SELECT_TOKEN, 12, null), 20, DIGEST), true);
+                } else {
+                    record(completed, CommandType.ABANDON, null, null, null, 20);
+                }
+                CountDownLatch start = new CountDownLatch(1);
+                var terminalWrite = executor.submit(() -> {
+                    start.await();
+                    writer.save(completed);
+                    return null;
+                });
+                var staleWrite = executor.submit(() -> {
+                    start.await();
+                    try {
+                        staleWriter.save(stale);
+                    } catch (StorageException rejected) {
+                        // A stale write after the terminal write must be rejected.
+                        assertTrue(staleWriter.load(gameId).orElseThrow().isFinished());
+                    }
+                    return null;
+                });
+                start.countDown();
+                terminalWrite.get(10, TimeUnit.SECONDS);
+                staleWrite.get(10, TimeUnit.SECONDS);
+                equivalent(completed, staleWriter.load(gameId).orElseThrow());
+                assertTrue(staleWriter.load(gameId).orElseThrow().isFinished());
+            }
+        }
+    }
+
+    @Test
     void savingAgainAtomicallyReplacesTheOldVersionWithoutDuplicatingEntries() throws IOException {
         SavedGameRepository repository = repository();
         GameJournal journal = journal(GAME, START);

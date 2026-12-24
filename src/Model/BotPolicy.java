@@ -42,7 +42,8 @@ public interface BotPolicy {
      * Only the engine's allowedCommands, legalMoves, and pending input choices
      * authorize proposals. Phase/seat checks are additional safeguards.
      * Global pause/resume/abandon controls are never automated by a bot.
-     * Inactive, human, unknown and finished seats receive an empty list.
+     * Inactive, human and unknown seats receive an empty list. A finished
+     * computer seat may only acknowledge its own authorized pending feedback.
      *
      * Candidate order is deterministic and duplicate choices are eliminated;
      * command UUIDs are independent of strategy randomness. Callers choose one
@@ -54,18 +55,28 @@ public interface BotPolicy {
 
         if (snapshot.paused() || snapshot.abandoned()
                 || snapshot.phase() == TurnPhase.GAME_FINISHED
-                || snapshot.activePlayer() == null
-                || snapshot.players().stream().noneMatch(player ->
-                        player.color() == bot && player.kind() == PlayerKind.BOT
-                                && player.finishedTokens() < Player.TOKEN_COUNT)) {
+                || snapshot.activePlayer() == null) {
             return List.of();
         }
+
+        var seat = snapshot.players().stream()
+                .filter(player -> player.color() == bot && player.kind() == PlayerKind.BOT)
+                .findFirst().orElse(null);
+        if (seat == null) return List.of();
 
         PendingDto pending = snapshot.pending();
         PlayerColor actor = pending == null ? snapshot.activePlayer() : pending.actor();
         if (actor != bot) return List.of();
 
         List<Command> commands = new ArrayList<>();
+        // Finishing the fourth token does not necessarily finish the whole
+        // session. Feedback can still require the finishing player's ACK.
+        if (seat.finishedTokens() >= Player.TOKEN_COUNT) {
+            if (pending != null && pending.requiresAck()) {
+                add(snapshot, bot, commands, CommandType.ACK, null, null);
+            }
+            return List.copyOf(commands);
+        }
         if (pending != null) {
             if (pending.requiresAck()) {
                 // Even when another input has been prepared, its feedback
