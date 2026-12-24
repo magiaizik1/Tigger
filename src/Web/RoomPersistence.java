@@ -1,0 +1,168 @@
+package Web;
+
+import Model.*;
+import Model.BonusContracts.*;
+import Web.OnlineRoomService.LobbySpec;
+import java.io.*;
+import java.nio.channels.FileChannel;
+import java.nio.file.*;
+import java.time.Instant;
+import java.util.*;
+
+/** Stores a private room manifest paired with a verified game journal. */
+public final class RoomPersistence {
+    private static final int MAGIC = 0x5447524D;
+    private static final int VERSION = 1;
+    private static final System.Logger LOG = System.getLogger(RoomPersistence.class.getName());
+    private final Path dir;
+    private final SavedGameRepository journals;
+    private final EngineFactory factory;
+
+    public RoomPersistence(Path dir, SavedGameRepository journals, EngineFactory factory) {
+        this.dir = Objects.requireNonNull(dir).toAbsolutePath().normalize();
+        this.journals = Objects.requireNonNull(journals);
+        this.factory = Objects.requireNonNull(factory);
+    }
+
+    public void save(OnlineRoom room) {
+        Objects.requireNonNull(room);
+        synchronized (room) {
+            GameEngine engine = Objects.requireNonNull(room.engine(), "Game has not started.");
+            GameJournal journal = null;
+            GameSnapshot snapshot = null;
+            for (int attempt = 0; attempt < 8; attempt++) {
+                GameJournal source = engine.journal();
+                synchronized (source) { journal = source.copyThrough(source.entries().size()); }
+                snapshot = engine.snapshot();
+                if (snapshot.gameId().equals(journal.gameId()) && snapshot.version() == journal.entries().size()) break;
+                journal = null;
+            }
+            if (journal == null) throw new StorageException("Game is changing; try saving again.");
+            Map<UUID, String> hashes = new LinkedHashMap<>();
+            for (OnlineRoom.Seat seat : room.seats()) if (seat.player().kind() == PlayerKind.HUMAN)
+                hashes.put(seat.profileId(), seat.tokenHash());
+            Manifest data = new Manifest(room.code(), room.ownerProfile(), journal.gameId(),
+                    snapshot.version(), room.roomVersion(), room.lastActivity(), hashes, room.readyProfiles(), room.pauseProfiles());
+            synchronized (this) {
+                // A manifest is published only after the matching journal is durable.
+                // An interrupted pair is rejected on restore, never partially resumed.
+                journals.save(journal);
+                write(data);
+            }
+        }
+    }
+
+    public synchronized List<OnlineRoom> loadRooms() {
+        List<OnlineRoom> result = new ArrayList<>();
+        try {
+            Files.createDirectories(dir);
+            try (DirectoryStream<Path> files = Files.newDirectoryStream(dir, "*.room")) {
+                for (Path file : files) {
+                    try {
+                        Manifest data = read(file);
+                        GameJournal journal = journals.load(data.gameId()).orElseThrow(() -> new IOException("Missing journal."));
+                        if (journal.entries().size() != data.gameVersion() || !journal.gameId().equals(data.gameId()))
+                            throw new IOException("Unmatched journal version.");
+                        GameEngine engine = factory.restore(journal);
+                        GameSnapshot snapshot = engine.snapshot();
+                        if (!snapshot.gameId().equals(data.gameId()) || snapshot.version() != data.gameVersion())
+                            throw new IOException("Unmatched restored state.");
+                        SessionSpec spec = journal.spec();
+                        LobbySpec lobby = new LobbySpec(spec.difficulty(), spec.players().size(),
+                                spec.players().stream().filter(p -> p.kind() == PlayerKind.BOT).toList());
+                        OnlineRoom room = OnlineRoom.restore(data.code(), data.owner(), lobby, engine, data.hashes(),
+                                data.ready(), data.votes(), data.roomVersion(), data.activity());
+                        // Players are disconnected after a restart. Freeze active time
+                        // before exposing the room; no learning/history listeners are attached.
+                        if (!snapshot.paused() && !snapshot.abandoned() && snapshot.phase() != TurnPhase.GAME_FINISHED) {
+                            Result paused = engine.dispatch(new Command(UUID.randomUUID(), snapshot.version(), null,
+                                    CommandType.PAUSE, null, null));
+                            if (!paused.accepted()) throw new IOException("Could not pause restored room.");
+                            room.acceptEngineResult(paused, data.activity());
+                        }
+                        result.add(room);
+                    } catch (IOException | RuntimeException invalid) {
+                        LOG.log(System.Logger.Level.WARNING, "Skipped invalid saved room manifest.");
+                    }
+                }
+            }
+            return List.copyOf(result);
+        } catch (IOException e) {
+            throw new StorageException("Could not read saved rooms.", e);
+        }
+    }
+
+    /** Explicit deletion is distinct from removing a live room or expiring a lobby. */
+    public synchronized void delete(String code) {
+        Path file = file(code);
+        try {
+            Files.deleteIfExists(file);
+        } catch (IOException e) { throw new StorageException("Could not delete room manifest.", e); }
+        // The journal remains available for replay/history and is managed separately.
+    }
+
+    private void write(Manifest value) {
+        Path temp = null;
+        try {
+            Files.createDirectories(dir);
+            temp = Files.createTempFile(dir, ".room-", ".tmp");
+            try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(temp)))) {
+                out.writeInt(MAGIC); out.writeInt(VERSION); out.writeUTF(value.code());
+                out.writeUTF(value.owner().toString()); out.writeUTF(value.gameId().toString());
+                out.writeLong(value.gameVersion()); out.writeLong(value.roomVersion()); out.writeUTF(value.activity().toString());
+                out.writeInt(value.hashes().size());
+                for (var seat : value.hashes().entrySet()) { out.writeUTF(seat.getKey().toString()); out.writeUTF(seat.getValue()); }
+                writeIds(out, value.ready()); writeIds(out, value.votes());
+            }
+            try (FileChannel data = FileChannel.open(temp, StandardOpenOption.WRITE)) { data.force(true); }
+            Files.move(temp, file(value.code()), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException e) {
+            throw new StorageException("Could not save room manifest.", e);
+        } finally {
+            if (temp != null) try { Files.deleteIfExists(temp); }
+            catch (IOException cleanup) { LOG.log(System.Logger.Level.WARNING, "Could not clean room temporary file."); }
+        }
+    }
+
+    private Manifest read(Path path) throws IOException {
+        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || Files.size(path) > 16384)
+            throw new IOException("Invalid room file.");
+        try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(path)))) {
+            if (in.readInt() != MAGIC || in.readInt() != VERSION) throw new IOException("Invalid room version.");
+            String code = in.readUTF();
+            if (!path.equals(file(code))) throw new IOException("Room code mismatch.");
+            UUID owner = UUID.fromString(in.readUTF()), gameId = UUID.fromString(in.readUTF());
+            long gameVersion = in.readLong(), roomVersion = in.readLong();
+            Instant activity = Instant.parse(in.readUTF());
+            Map<UUID,String> hashes = new LinkedHashMap<>();
+            for (int i = 0, count = count(in); i < count; i++) {
+                UUID id = UUID.fromString(in.readUTF()); String hash = in.readUTF();
+                if (!hash.matches("[0-9a-f]{64}") || hashes.putIfAbsent(id, hash) != null)
+                    throw new IOException("Invalid seat credential.");
+            }
+            Set<UUID> ready = readIds(in), votes = readIds(in);
+            if (in.read() != -1 || gameVersion < 0 || roomVersion < 0 || !hashes.containsKey(owner))
+                throw new IOException("Invalid room manifest.");
+            return new Manifest(code, owner, gameId, gameVersion, roomVersion, activity, Map.copyOf(hashes), ready, votes);
+        }
+    }
+
+    private static int count(DataInputStream in) throws IOException {
+        int count = in.readInt(); if (count < 0 || count > 4) throw new IOException("Invalid seat count."); return count;
+    }
+    private static void writeIds(DataOutputStream out, Set<UUID> ids) throws IOException {
+        out.writeInt(ids.size()); for (UUID id : ids) out.writeUTF(id.toString());
+    }
+    private static Set<UUID> readIds(DataInputStream in) throws IOException {
+        Set<UUID> ids = new HashSet<>();
+        for (int i = 0, count = count(in); i < count; i++) if (!ids.add(UUID.fromString(in.readUTF())))
+            throw new IOException("Duplicate seat.");
+        return Set.copyOf(ids);
+    }
+    private Path file(String code) {
+        if (code == null || !code.matches("[A-Z0-9]{6,8}")) throw new IllegalArgumentException("Invalid room code.");
+        return dir.resolve(code + ".room");
+    }
+    private record Manifest(String code, UUID owner, UUID gameId, long gameVersion, long roomVersion,
+                            Instant activity, Map<UUID,String> hashes, Set<UUID> ready, Set<UUID> votes) {}
+}
