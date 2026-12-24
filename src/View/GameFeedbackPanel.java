@@ -1,0 +1,180 @@
+package View;
+
+import Model.AccessProfile;
+import Model.BonusContracts.*;
+import Model.PlayerColor;
+import Model.TurnPhase;
+
+import javax.swing.*;
+import java.awt.*;
+import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.UUID;
+
+/** Read-only feedback, final rankings and storage status for a session. */
+public final class GameFeedbackPanel extends JPanel {
+    private final JLabel status = label("Waiting for game", 20, Font.BOLD);
+    private final JLabel duration = label("Active time: 00:00", 14, Font.PLAIN);
+    private final JLabel saveStatus = label(" ", 13, Font.PLAIN);
+    private final JPanel ranking = new JPanel();
+    private final JButton replay = new JButton("Replay");
+    private final JButton report = new JButton("Learning report");
+    private final JButton back = new JButton("Return");
+    private GameSnapshot current;
+    private Runnable replayAction, reportAction, returnAction;
+    private boolean saved, saving;
+    private AccessProfile profile = AccessProfile.defaults();
+
+    public GameFeedbackPanel() {
+        super(new BorderLayout(8, 8));
+        setBackground(GameGuidePanel.BACKGROUND);
+        setBorder(BorderFactory.createEmptyBorder(10, 12, 10, 12));
+        getAccessibleContext().setAccessibleName("Game feedback and ranking");
+        JPanel header = new JPanel();
+        header.setOpaque(false);
+        header.setLayout(new BoxLayout(header, BoxLayout.Y_AXIS));
+        header.add(status);
+        header.add(duration);
+        header.add(saveStatus);
+        add(header, BorderLayout.NORTH);
+        ranking.setOpaque(false);
+        ranking.setLayout(new BoxLayout(ranking, BoxLayout.Y_AXIS));
+        JScrollPane scroll = new JScrollPane(ranking);
+        scroll.setBorder(BorderFactory.createEmptyBorder());
+        scroll.getViewport().setBackground(GameGuidePanel.BACKGROUND);
+        add(scroll, BorderLayout.CENTER);
+        JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEADING, 6, 4));
+        actions.setOpaque(false);
+        for (JButton button : List.of(replay, report, back)) {
+            NavigationButtonStyle.apply(button);
+            actions.add(button);
+        }
+        replay.addActionListener(e -> { if (replay.isEnabled() && replayAction != null) replayAction.run(); });
+        report.addActionListener(e -> { if (report.isEnabled() && reportAction != null) reportAction.run(); });
+        back.addActionListener(e -> { if (back.isEnabled() && returnAction != null) returnAction.run(); });
+        add(actions, BorderLayout.SOUTH);
+        updateActions();
+    }
+
+    public void render(GameSnapshot snapshot, List<GameEvent> events) {
+        Objects.requireNonNull(snapshot, "Snapshot is required");
+        List<GameEvent> copy = List.copyOf(events);
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> render(snapshot, copy)); return;
+        }
+        boolean newGame = current == null || !current.gameId().equals(snapshot.gameId());
+        if (!newGame && snapshot.version() < current.version()) return;
+        if (newGame) { saved = saving = false; saveStatus.setText(" "); }
+        current = snapshot;
+        duration.setText("Active time: " + time(snapshot.elapsedMillis()) + "  •  " + snapshot.difficulty());
+        if (snapshot.phase() == TurnPhase.GAME_FINISHED && !snapshot.ranking().isEmpty()) {
+            status.setText("Congratulations! Winner: " + playerName(snapshot.ranking().getFirst()));
+        } else if (snapshot.abandoned()) {
+            status.setText("Game ended — replay only");
+        } else if (snapshot.paused()) {
+            status.setText("Game paused");
+        } else {
+            GameEvent last = copy.isEmpty() ? null : copy.getLast();
+            if (last != null && last.kind() == EventKind.ANSWERED && last.answer() != null)
+                status.setText(last.answer().correct() ? "Correct answer! Well done!" : "Incorrect answer — keep learning.");
+            else if (last != null && !last.message().isBlank()) status.setText(last.message());
+            else if (snapshot.notice() != null && !snapshot.notice().isBlank()) status.setText(snapshot.notice());
+            else status.setText(snapshot.activePlayer() == null ? "Waiting for game" : "Turn: " + playerName(snapshot.activePlayer()));
+        }
+        status.setToolTipText(status.getText());
+        renderRanking();
+        updateActions();
+        revalidate(); repaint();
+    }
+
+    private void renderRanking() {
+        ranking.removeAll();
+        if (current == null) return;
+        List<PlayerColor> places = current.ranking();
+        for (PlayerColor color : places) {
+            int place = places.indexOf(color) + 1;
+            addRow(place + ". " + playerName(color), place == 1 && terminal());
+        }
+        for (PlayerDto player : current.players()) {
+            if (!places.contains(player.color())) {
+                addRow(playerName(player.color()) + "  ·  " + player.finishedTokens() + "/4 tokens finished", false);
+            }
+        }
+    }
+
+    private void addRow(String text, boolean winner) {
+        JLabel row = label(text, winner ? 20 : 15, winner ? Font.BOLD : Font.PLAIN);
+        row.setFont(row.getFont().deriveFont(row.getFont().getSize2D() * profile.textPercent() / 100f));
+        row.setForeground(winner ? GameGuidePanel.GOLD : GameGuidePanel.TEXT);
+        row.setBorder(BorderFactory.createEmptyBorder(7, 8, 7, 8));
+        row.setToolTipText(text);
+        ranking.add(row);
+    }
+
+    private String playerName(PlayerColor color) {
+        // Color is a seat identity, not a visual-only distinction.
+        return current.players().stream().filter(p -> p.color() == color)
+                .map(p -> p.name() + " (" + color.name() + ")").findFirst().orElse(color.name());
+    }
+
+    public void setAccessProfile(AccessProfile value) {
+        Objects.requireNonNull(value);
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> setAccessProfile(value)); return;
+        }
+        profile = value;
+        status.setFont(status.getFont().deriveFont(20f * value.textPercent() / 100));
+        duration.setFont(duration.getFont().deriveFont(14f * value.textPercent() / 100));
+        saveStatus.setFont(saveStatus.getFont().deriveFont(13f * value.textPercent() / 100));
+        for (JButton button : List.of(replay, report, back))
+            button.setFont(button.getFont().deriveFont(14f * value.textPercent() / 100));
+        // Feedback and the winner celebration are deliberately static, including reduced motion.
+        status.setForeground(value.highContrast() ? Color.WHITE : GameGuidePanel.GOLD);
+        renderRanking();
+        revalidate(); repaint();
+    }
+
+    public void setReplayAction(Runnable action) { replayAction = action; updateActions(); }
+    public void setReportAction(Runnable action) { reportAction = action; updateActions(); }
+    public void setReturnAction(Runnable action) { returnAction = action; updateActions(); }
+
+    public void showSavePending(UUID gameId) { updateSave(gameId, "Saving game...", false, true); }
+    public void showSaveSuccess(UUID gameId) { updateSave(gameId, "Game saved.", true, false); }
+    public void showSaveError(UUID gameId, String message) {
+        updateSave(gameId, "Game not saved: " + Objects.requireNonNull(message), false, false);
+    }
+
+    private void updateSave(UUID id, String message, boolean success, boolean pending) {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> updateSave(id, message, success, pending)); return;
+        }
+        if (current == null || !current.gameId().equals(id)) return;
+        saved = success; saving = pending;
+        saveStatus.setText(message); saveStatus.setToolTipText(message);
+        updateActions();
+    }
+
+    private boolean terminal() {
+        return current != null && (current.abandoned() || current.phase() == TurnPhase.GAME_FINISHED);
+    }
+
+    private void updateActions() {
+        replay.setEnabled(terminal() && saved && !saving && replayAction != null);
+        report.setEnabled(current != null && reportAction != null);
+        back.setEnabled(!saving && returnAction != null);
+    }
+
+    private static String time(long millis) {
+        long seconds = millis / 1000;
+        return String.format(Locale.ROOT, "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60);
+    }
+
+    private static JLabel label(String text, int size, int style) {
+        JLabel result = new JLabel(text);
+        result.putClientProperty("html.disable", Boolean.TRUE);
+        result.setFont(new Font(Font.SANS_SERIF, style, size));
+        result.setForeground(GameGuidePanel.TEXT);
+        return result;
+    }
+}
