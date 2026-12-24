@@ -33,11 +33,14 @@ class AdaptiveQuestionSelectorTest {
         var bank = List.of(q(1, EASY, REQUIREMENTS), q(2, EASY, REVIEWS), q(3, EASY, UI_DESIGN),
                 q(4, EASY, DESIGN_PATTERNS), q(5, EASY, REQUIREMENTS), q(6, HARD, REQUIREMENTS));
         var player = player(A, TOPICS.subList(0, count));
-        var first = selector();
-        var replay = selector();
+        var seeds = new Random(35);
         int[] hits = new int[4];
         int draws = 4000;
         for (int i = 0; i < draws; i++) {
+            // Sample independent games, since repeated previews are the same draw.
+            long seed = seeds.nextLong();
+            var first = new AdaptiveQuestionSelector(new Random(seed), Map.of());
+            var replay = new AdaptiveQuestionSelector(new Random(seed), Map.of());
             var chosen = first.choose(bank, EASY, player, List.of()).orElseThrow();
             assertEquals(EASY, chosen.getDifficulty());
             assertEquals(chosen.getId(), replay.choose(bank.reversed(), EASY, player, List.of()).orElseThrow().getId());
@@ -82,19 +85,68 @@ class AdaptiveQuestionSelectorTest {
         assertEquals(2, s.choose(bank, HARD, player(B, List.of()), List.of()).orElseThrow().getId());
     }
 
-    @Test void frozenStatsAndCurrentTotalsGuideWeaknessSelection() {
+    @Test void frozenStatsAndSessionAttemptsGuideWeaknessSelection() {
         var initial = new ArrayList<>(List.of(new TopicStats(REVIEWS, 20, 0), new TopicStats(UI_DESIGN, 20, 20)));
-        var s = new AdaptiveQuestionSelector(new Random(19), Map.of(A, initial));
-        initial.clear();
+        var seeds = new Random(19);
         var bank = List.of(q(1, EASY, REVIEWS), q(2, EASY, UI_DESIGN));
         var learner = player(A, List.of());
         var current = List.of(new TopicStats(REVIEWS, 400, 380), new TopicStats(UI_DESIGN, 400, 20));
         int before = 0, after = 0;
         for (int i = 0; i < 500; i++) {
+            var rows = new ArrayList<>(initial);
+            var s = new AdaptiveQuestionSelector(new Random(seeds.nextLong()), Map.of(A, rows));
+            rows.clear();
             if (s.choose(bank, EASY, learner, List.of()).orElseThrow().getTopic() == REVIEWS) before++;
             if (s.choose(bank, EASY, learner, current).orElseThrow().getTopic() == UI_DESIGN) after++;
         }
         assertTrue(before > 440 && after > 440);
+    }
+
+    @Test void sessionAttemptsAreAddedToHistoryExactlyOnceEvenAfterRepeatedUpdates() {
+        var bank = List.of(q(1, EASY, REVIEWS), q(2, EASY, UI_DESIGN), q(3, EASY, REQUIREMENTS));
+        var learner = player(A, List.of());
+        var history = List.of(new TopicStats(REVIEWS, 8, 0), new TopicStats(UI_DESIGN, 3, 2));
+        var session = List.of(new TopicStats(REVIEWS, 4, 4), new TopicStats(REQUIREMENTS, 3, 1));
+        var combined = List.of(new TopicStats(REVIEWS, 12, 4), new TopicStats(UI_DESIGN, 3, 2),
+                new TopicStats(REQUIREMENTS, 3, 1));
+        var seeds = new Random(41);
+        for (int i = 0; i < 256; i++) {
+            long seed = seeds.nextLong();
+            var live = new AdaptiveQuestionSelector(new Random(seed), Map.of(A, history));
+            var reference = new AdaptiveQuestionSelector(new Random(seed), Map.of(A, combined));
+            for (int turn = 0; turn < 4; turn++) {
+                var expected = reference.choose(bank, EASY, learner, List.of()).orElseThrow();
+                var actual = live.choose(bank, EASY, learner, session).orElseThrow();
+                assertEquals(expected.getId(), actual.getId());
+                live.recordPresented(A, actual.getId());
+                reference.recordPresented(A, expected.getId());
+            }
+        }
+    }
+
+    @Test void discardedServicePreviewsDoNotChangeTheConfirmedSequence() {
+        var service = new QuestionService(new QuestionRepository() {
+            public List<Question> loadAll() { throw new AssertionError("Live repository read"); }
+            public void saveAll(List<Question> data) { fail("Unexpected write"); }
+        }, new Random(7));
+        var bank = List.of(q(1, EASY, REVIEWS), q(2, EASY, REVIEWS), q(3, EASY, UI_DESIGN),
+                q(4, HARD, REVIEWS), q(5, HARD, UI_DESIGN));
+        var learner = player(A, List.of(REVIEWS));
+        var replay = selector();
+        service.setAdaptiveSelector(selector());
+        service.setGameQuestions(bank);
+        for (int turn = 0; turn < 24; turn++) {
+            service.setActiveLearner(player(B, List.of()), List.of());
+            service.selectQuestion(HARD);
+            service.setActiveLearner(learner, List.of());
+            service.selectQuestion(EASY);
+            service.selectQuestion(HARD);
+            var chosen = service.selectQuestion(EASY).orElseThrow();
+            var expected = replay.choose(bank, EASY, learner, List.of()).orElseThrow();
+            assertEquals(expected.getId(), chosen.getId());
+            service.recordPresented(A, chosen.getId());
+            replay.recordPresented(A, expected.getId());
+        }
     }
 
     @Test void journalInputsReproduceConfirmedChoicesAcrossProfilesAndCycles() {
@@ -111,6 +163,8 @@ class AdaptiveQuestionSelectorTest {
         for (int i = 0; i < 48; i++) {
             var learner = spec.players().get(i % 2);
             var level = i % 3 == 0 ? HARD : EASY;
+            live.choose(bank, level == HARD ? EASY : HARD, learner, List.of());
+            live.choose(bank, level, learner, List.of());
             var chosen = live.choose(bank, level, learner, List.of()).orElseThrow();
             var restored = replay.choose(journal.frozenBank(), level, learner, List.of()).orElseThrow();
             assertEquals(chosen.getId(), restored.getId());

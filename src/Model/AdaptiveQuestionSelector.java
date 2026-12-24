@@ -6,28 +6,32 @@ import java.util.*;
 
 /** One seeded selector per game. Only confirmed presentations advance a player's pool. */
 public final class AdaptiveQuestionSelector {
-    private final Random random;
+    private final long gameSeed;
     private final Map<UUID, List<TopicStats>> statsAtStart;
     private final Map<UUID, Map<Integer, Integer>> presentations = new HashMap<>();
 
     public AdaptiveQuestionSelector(Random random, Map<UUID, List<TopicStats>> statsAtStart) {
-        this.random = Objects.requireNonNull(random);
+        this.gameSeed = Objects.requireNonNull(random).nextLong();
         var snapshot = new HashMap<UUID, List<TopicStats>>();
         statsAtStart.forEach((id, rows) -> snapshot.put(id, List.copyOf(rows)));
         this.statsAtStart = Map.copyOf(snapshot);
     }
 
+    /**
+     * sessionStats contains one cumulative row per topic for this game only.
+     * The frozen history is added once per selection. Neither input is mutated.
+     */
     public Optional<Question> choose(List<Question> frozenBank, Difficulty difficulty,
-                                     PlayerSpec player, List<TopicStats> currentStats) {
-        return select(frozenBank, difficulty, player, currentStats).map(Selection::question);
+                                     PlayerSpec player, List<TopicStats> sessionStats) {
+        return select(frozenBank, difficulty, player, sessionStats).map(Selection::question);
     }
 
     record Selection(Question question, boolean preferredUnavailable) {}
 
     synchronized Optional<Selection> select(List<Question> bank, Difficulty difficulty,
-                                            PlayerSpec player, List<TopicStats> currentStats) {
+                                            PlayerSpec player, List<TopicStats> sessionStats) {
         Objects.requireNonNull(difficulty);
-        Objects.requireNonNull(currentStats);
+        Objects.requireNonNull(sessionStats);
         var counts = presentations.getOrDefault(player.profileId(), Map.of());
         // Lowest presentation count starts a new cycle only after every ID at
         // this difficulty was shown. A preview never clears another level's history.
@@ -46,31 +50,54 @@ public final class AdaptiveQuestionSelector {
         }
         if (pool.isEmpty()) return Optional.empty();
 
+        // Recreate the draw from committed state. A discarded preview cannot
+        // consume randomness for this player or for another player's turn.
+        long confirmed = counts.values().stream().mapToLong(Integer::longValue).sum();
+        UUID profile = player.profileId();
+        long playerSeed = gameSeed ^ profile.getMostSignificantBits() ^ Long.rotateLeft(profile.getLeastSignificantBits(), 32);
+        var random = new SplittableRandom(playerSeed + confirmed);
+
         var legacy = pool.remove(TopicId.UNCLASSIFIED);
         var ranking = player.preferredTopics();
         var preferred = ranking.stream().filter(pool::containsKey).toList();
         boolean fallback = !ranking.isEmpty() && preferred.isEmpty();
-        if (pool.isEmpty()) return Optional.of(new Selection(pick(legacy), fallback));
+        if (pool.isEmpty()) return Optional.of(new Selection(pick(legacy, random), fallback));
 
         var other = pool.keySet().stream().filter(topic -> !ranking.contains(topic)).toList();
         TopicId topic;
         if (!preferred.isEmpty() && (other.isEmpty() || random.nextDouble() < 0.70)) {
-            topic = weighted(preferred, id -> 3 - ranking.indexOf(id));
+            topic = weighted(preferred, random, id -> 3 - ranking.indexOf(id));
         } else {
-            // Session totals supersede the frozen initial row for that topic.
-            var stats = new EnumMap<TopicId, TopicStats>(TopicId.class);
-            for (var row : statsAtStart.getOrDefault(player.profileId(), List.of())) stats.put(row.topic(), row);
-            for (var row : currentStats) stats.put(row.topic(), row);
-            topic = weighted(other, id -> {
-                var row = stats.get(id);
-                // One prior success and failure keep sparse topics in contention.
-                return row == null ? 0.5 : (row.attempts() - row.correct() + 1.0) / (row.attempts() + 2.0);
-            });
+            var history = byTopic(statsAtStart.getOrDefault(profile, List.of()));
+            var session = byTopic(sessionStats);
+            topic = weighted(other, random, id -> weakness(history.get(id), session.get(id)));
         }
-        return Optional.of(new Selection(pick(pool.get(topic)), fallback));
+        return Optional.of(new Selection(pick(pool.get(topic), random), fallback));
     }
 
-    private TopicId weighted(List<TopicId> topics, java.util.function.ToDoubleFunction<TopicId> weight) {
+    private static Map<TopicId, TopicStats> byTopic(List<TopicStats> rows) {
+        var result = new EnumMap<TopicId, TopicStats>(TopicId.class);
+        for (var row : rows) {
+            if (result.put(row.topic(), row) != null) {
+                throw new IllegalArgumentException("Duplicate statistics for " + row.topic());
+            }
+        }
+        return result;
+    }
+
+    private static double weakness(TopicStats history, TopicStats session) {
+        long attempts = history == null ? 0 : history.attempts();
+        long correct = history == null ? 0 : history.correct();
+        if (session != null) {
+            attempts += session.attempts();
+            correct += session.correct();
+        }
+        // Apply one prior success and failure to the combined counts.
+        return (attempts - correct + 1.0) / (attempts + 2.0);
+    }
+
+    private TopicId weighted(List<TopicId> topics, SplittableRandom random,
+                             java.util.function.ToDoubleFunction<TopicId> weight) {
         double draw = random.nextDouble() * topics.stream().mapToDouble(weight).sum();
         for (TopicId topic : topics) {
             draw -= weight.applyAsDouble(topic);
@@ -79,7 +106,7 @@ public final class AdaptiveQuestionSelector {
         return topics.getLast();
     }
 
-    private Question pick(List<Question> candidates) {
+    private Question pick(List<Question> candidates, SplittableRandom random) {
         // Replay does not depend on the repository's iteration order.
         candidates.sort(Comparator.comparingInt(Question::getId));
         return candidates.get(random.nextInt(candidates.size()));

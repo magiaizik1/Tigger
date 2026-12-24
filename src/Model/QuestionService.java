@@ -23,7 +23,7 @@ public final class QuestionService {
     private List<Question> gameQuestions;
     private AdaptiveQuestionSelector selector;
     private PlayerSpec learner;
-    private List<TopicStats> stats = List.of();
+    private List<TopicStats> sessionStats = List.of();
     private AdaptiveQuestionSelector.Selection pending;
     private boolean presented;
 
@@ -33,10 +33,14 @@ public final class QuestionService {
         pending = null;
     }
 
-    public synchronized void setActiveLearner(PlayerSpec player, List<TopicStats> stats) {
-        var snapshot = List.copyOf(stats);
+    /**
+     * Supply cumulative attempts since this game started, excluding the frozen
+     * history. Each call replaces the session snapshot, including on replay.
+     */
+    public synchronized void setActiveLearner(PlayerSpec player, List<TopicStats> sessionStats) {
+        var snapshot = List.copyOf(sessionStats);
         this.learner = Objects.requireNonNull(player);
-        this.stats = snapshot;
+        this.sessionStats = snapshot;
         pending = null;
     }
 
@@ -93,7 +97,7 @@ public final class QuestionService {
         this.gameQuestions = null;
         selector = null;
         learner = null;
-        stats = List.of();
+        sessionStats = List.of();
         pending = null;
     }
 
@@ -111,7 +115,7 @@ public final class QuestionService {
             if (selector != null && learner != null) {
                 if (pending == null || presented || pending.question().getDifficulty() != difficulty) {
                     pending = snapshot == null ? null
-                            : selector.select(snapshot, difficulty, learner, stats).orElse(null);
+                            : selector.select(snapshot, difficulty, learner, sessionStats).orElse(null);
                     presented = false;
                 }
                 return Optional.ofNullable(pending).map(AdaptiveQuestionSelector.Selection::question);
