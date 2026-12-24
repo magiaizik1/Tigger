@@ -1,10 +1,13 @@
 package Model;
 
+import Model.BonusContracts.PlayerSpec;
+import Model.LearningContracts.TopicStats;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Random;
+import java.util.UUID;
 
 /**
  * Selects questions by square difficulty and evaluates player answers.
@@ -17,7 +20,41 @@ public final class QuestionService {
     private final QuestionRepository repository;
     private final Random random;
 
-    private volatile List<Question> gameQuestions;
+    private List<Question> gameQuestions;
+    private AdaptiveQuestionSelector selector;
+    private PlayerSpec learner;
+    private List<TopicStats> stats = List.of();
+    private AdaptiveQuestionSelector.Selection pending;
+    private boolean presented;
+
+    /** The engine supplies a fresh seeded selector for each session. */
+    public synchronized void setAdaptiveSelector(AdaptiveQuestionSelector selector) {
+        this.selector = selector;
+        pending = null;
+    }
+
+    public synchronized void setActiveLearner(PlayerSpec player, List<TopicStats> stats) {
+        var snapshot = List.copyOf(stats);
+        this.learner = Objects.requireNonNull(player);
+        this.stats = snapshot;
+        pending = null;
+    }
+
+    /** The controller can display this alongside the current question. */
+    public synchronized Optional<String> selectionNotice() {
+        return pending != null && pending.preferredUnavailable()
+                ? Optional.of("No preferred topic is available in this round. The question difficulty is unchanged.")
+                : Optional.empty();
+    }
+
+    /** Confirm once, after the engine accepts the presentation, never during preview. */
+    public synchronized void recordPresented(UUID profileId, int questionId) {
+        if (!presented && pending != null && learner.profileId().equals(profileId)
+                && pending.question().getId() == questionId) {
+            selector.recordPresented(profileId, questionId);
+            presented = true;
+        }
+    }
 
     public QuestionService(QuestionRepository repository, Random random) {
         this.repository = Objects.requireNonNull(
@@ -42,17 +79,22 @@ public final class QuestionService {
     /**
      * Installs an immutable snapshot for the active game.
      */
-    public void setGameQuestions(List<Question> snapshot) {
+    public synchronized void setGameQuestions(List<Question> snapshot) {
         Objects.requireNonNull(snapshot, "Question snapshot is required.");
 
         this.gameQuestions = List.copyOf(snapshot);
+        pending = null;
     }
 
     /**
      * Releases the snapshot when leaving the active game.
      */
-    public void clearGameQuestions() {
+    public synchronized void clearGameQuestions() {
         this.gameQuestions = null;
+        selector = null;
+        learner = null;
+        stats = List.of();
+        pending = null;
     }
 
     /**
@@ -63,7 +105,18 @@ public final class QuestionService {
         Objects.requireNonNull(
                 difficulty, "Question difficulty is required.");
 
-        List<Question> snapshot = gameQuestions;
+        List<Question> snapshot;
+        synchronized (this) {
+            snapshot = gameQuestions;
+            if (selector != null && learner != null) {
+                if (pending == null || presented || pending.question().getDifficulty() != difficulty) {
+                    pending = snapshot == null ? null
+                            : selector.select(snapshot, difficulty, learner, stats).orElse(null);
+                    presented = false;
+                }
+                return Optional.ofNullable(pending).map(AdaptiveQuestionSelector.Selection::question);
+            }
+        }
 
         // Preserve compatibility with existing callers and tests
         // that select questions without starting a game.
