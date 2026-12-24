@@ -1,6 +1,12 @@
 package View;
 
+import Model.AccessProfile;
 import Model.Board;
+import Model.BonusContracts.CellDto;
+import Model.BonusContracts.CommandType;
+import Model.BonusContracts.GameSnapshot;
+import Model.BonusContracts.MoveDto;
+import Model.BonusContracts.TokenDto;
 import Model.Game;
 import Model.GameStateListener;
 import Model.BoardPath;
@@ -13,6 +19,9 @@ import Model.SquareType;
 import Model.Token;
 
 import javax.swing.JPanel;
+import javax.swing.AbstractAction;
+import javax.swing.JComponent;
+import javax.swing.KeyStroke;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
 
@@ -27,6 +36,9 @@ import java.awt.Point;
 import java.awt.RenderingHints;
 import java.awt.Shape;
 import java.awt.event.HierarchyEvent;
+import java.awt.event.ActionEvent;
+import java.awt.event.KeyEvent;
+import java.awt.geom.Path2D;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 
@@ -39,6 +51,8 @@ import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.function.IntConsumer;
 
@@ -57,6 +71,11 @@ import java.util.function.IntConsumer;
 public class BoardView extends JPanel implements GameStateListener {
 
     private Integer selectedTokenId;
+    private GameSnapshot dtoSnapshot;
+    private AccessProfile accessProfile = AccessProfile.defaults();
+    private Integer previewTokenId;
+    private boolean readOnly;
+
     private Set<Integer> highlightedTokenIds = Set.of();
     private Game observedGame;
     private final Model.BlockService blockService = new Model.BlockService();
@@ -85,6 +104,7 @@ public class BoardView extends JPanel implements GameStateListener {
             SwingUtilities.invokeLater(() -> onGameStateChanged(game));
             return;
         }
+        clearSnapshotMode();
         boolean gameChanged = observedGame != game;
         observedGame = game;
         board = game.getBoard();
@@ -134,6 +154,21 @@ public class BoardView extends JPanel implements GameStateListener {
     public BoardView() {
         setPreferredSize(new Dimension(640, 640));
         setBackground(BACKGROUND);
+        setFocusable(true);
+        getAccessibleContext().setAccessibleName("Game board");
+        installSnapshotKeyboardNavigation();
+
+        addMouseMotionListener(new MouseAdapter() {
+            @Override public void mouseMoved(MouseEvent event) {
+                if (dtoSnapshot != null && !readOnly && isEnabled())
+                    setMovePreview(snapshotHit(event.getPoint()));
+            }
+        });
+        addMouseListener(new MouseAdapter() {
+            @Override public void mouseExited(MouseEvent event) {
+                if (dtoSnapshot != null) setMovePreview(null);
+            }
+        });
 
         addMouseListener(new MouseAdapter() {
             @Override
@@ -159,6 +194,7 @@ public class BoardView extends JPanel implements GameStateListener {
             return;
         }
 
+        clearSnapshotMode();
         if (this.board != board) {
             selectedTokenId = null;
             observedGame = null;
@@ -213,7 +249,11 @@ public class BoardView extends JPanel implements GameStateListener {
     }
 
     private void updateActivePlayerAnimation() {
-        if (isShowing() && board != null && currentPlayer != null) {
+        boolean active = dtoSnapshot != null
+                ? dtoSnapshot.activePlayer() != null && !dtoSnapshot.paused() && !dtoSnapshot.abandoned()
+                        && dtoSnapshot.phase() != Model.TurnPhase.GAME_FINISHED
+                : board != null && currentPlayer != null;
+        if (isShowing() && active && !readOnly && !accessProfile.reducedMotion()) {
             if (!activePlayerTimer.isRunning()) {
                 activePlayerTimer.start();
             }
@@ -243,6 +283,10 @@ public class BoardView extends JPanel implements GameStateListener {
                     RenderingHints.KEY_ANTIALIASING,
                     RenderingHints.VALUE_ANTIALIAS_ON);
 
+            if (dtoSnapshot != null) {
+                paintSnapshot(g);
+                return;
+            }
             if (board == null) {
                 tokenHitAreas.clear();
                 g.setColor(GOLD);
@@ -1067,6 +1111,13 @@ public class BoardView extends JPanel implements GameStateListener {
             return;
         }
 
+        if (dtoSnapshot != null) {
+            if (readOnly) return;
+            Integer id = snapshotHit(point);
+            if (id != null && snapshotEligibleIds().contains(id)) tokenSelectionHandler.accept(id);
+            return;
+        }
+
         for (Map.Entry<Integer, Shape> entry
                 : tokenHitAreas.entrySet()) {
 
@@ -1075,6 +1126,272 @@ public class BoardView extends JPanel implements GameStateListener {
                 return;
             }
         }
+    }
+
+    // Bonus DTO rendering. The legacy Board/Token API remains available for
+    // the original controllers until they are connected to the shared engine.
+
+    /** Displays authoritative geometry. Older versions are valid during replay. */
+    public void renderSnapshot(GameSnapshot state) {
+        Objects.requireNonNull(state, "Snapshot is required");
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> renderSnapshot(state)); return;
+        }
+        if (dtoSnapshot == null || !dtoSnapshot.gameId().equals(state.gameId())
+                || dtoSnapshot.version() != state.version()) {
+            previewTokenId = null;
+            selectedTokenId = null;
+            pulsePhase = 0;
+        }
+        dtoSnapshot = state;
+        observedGame = null;
+        tokenHitAreas.clear();
+        if (previewTokenId != null && !snapshotEligibleIds().contains(previewTokenId)) previewTokenId = null;
+        describeSnapshot();
+        updateActivePlayerAnimation();
+        refreshBoard();
+    }
+
+    /** Read-only boards cannot forward token input, even if a frame contains legal moves. */
+    public void setReadOnly(boolean value) {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> setReadOnly(value)); return;
+        }
+        readOnly = value;
+        if (value) { previewTokenId = null; selectedTokenId = null; }
+        updateActivePlayerAnimation();
+        describeSnapshot();
+        repaint();
+    }
+
+    public void setMovePreview(Integer tokenId) {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> setMovePreview(tokenId)); return;
+        }
+        previewTokenId = tokenId != null && !readOnly && isEnabled() && dtoSnapshot != null
+                && snapshotEligibleIds().contains(tokenId)
+                && dtoSnapshot.legalMoves().stream().anyMatch(move -> move.tokenId() == tokenId)
+                ? tokenId : null;
+        describeSnapshot();
+        repaint();
+    }
+
+    public void setAccessProfile(AccessProfile profile) {
+        Objects.requireNonNull(profile, "Accessibility profile is required");
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> setAccessProfile(profile)); return;
+        }
+        accessProfile = profile;
+        int side = 640 * profile.boardPercent() / 100;
+        setPreferredSize(new Dimension(side, side));
+        setBackground(profile.highContrast() ? Color.BLACK : BACKGROUND);
+        updateActivePlayerAnimation();
+        refreshBoard();
+    }
+
+    private void clearSnapshotMode() {
+        dtoSnapshot = null;
+        previewTokenId = null;
+        readOnly = false;
+        getAccessibleContext().setAccessibleDescription(null);
+    }
+
+    private Set<Integer> snapshotEligibleIds() {
+        if (dtoSnapshot == null || readOnly || dtoSnapshot.paused() || dtoSnapshot.abandoned()
+                || dtoSnapshot.phase() == Model.TurnPhase.GAME_FINISHED) return Set.of();
+        Set<Integer> ids = new LinkedHashSet<>();
+        if (dtoSnapshot.allowedCommands().contains(CommandType.SELECT_TOKEN)) {
+            for (MoveDto move : dtoSnapshot.legalMoves()) ids.add(move.tokenId());
+        } else if (dtoSnapshot.allowedCommands().contains(CommandType.SELECT_OPPONENT_TOKEN)
+                && dtoSnapshot.pending() != null) {
+            ids.addAll(dtoSnapshot.pending().eligibleTokenIds());
+        }
+        return ids;
+    }
+
+    private void describeSnapshot() {
+        if (dtoSnapshot == null) return;
+        String text = readOnly ? "Read-only replay board" : "Turn: " + dtoSnapshot.activePlayer();
+        if (dtoSnapshot.paused()) text += ". Paused.";
+        if (!readOnly && !snapshotEligibleIds().isEmpty()) {
+            text += ". Legal token IDs: " + snapshotEligibleIds()
+                    + ". Use left/right arrows and Enter to choose.";
+            if (previewTokenId != null) text += " Preview token " + previewTokenId;
+        }
+        getAccessibleContext().setAccessibleDescription(text);
+        setToolTipText(text);
+    }
+
+    private void installSnapshotKeyboardNavigation() {
+        getInputMap(JComponent.WHEN_FOCUSED).put(KeyStroke.getKeyStroke(KeyEvent.VK_RIGHT, 0), "nextSnapshotToken");
+        getInputMap(JComponent.WHEN_FOCUSED).put(KeyStroke.getKeyStroke(KeyEvent.VK_LEFT, 0), "previousSnapshotToken");
+        getInputMap(JComponent.WHEN_FOCUSED).put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), "chooseSnapshotToken");
+        getInputMap(JComponent.WHEN_FOCUSED).put(KeyStroke.getKeyStroke(KeyEvent.VK_SPACE, 0), "chooseSnapshotToken");
+        getActionMap().put("nextSnapshotToken", new AbstractAction() {
+            @Override public void actionPerformed(ActionEvent event) { cycleToken(1); }
+        });
+        getActionMap().put("previousSnapshotToken", new AbstractAction() {
+            @Override public void actionPerformed(ActionEvent event) { cycleToken(-1); }
+        });
+        getActionMap().put("chooseSnapshotToken", new AbstractAction() {
+            @Override public void actionPerformed(ActionEvent event) {
+                if (dtoSnapshot != null && !readOnly && isEnabled() && tokenSelectionHandler != null
+                        && selectedTokenId != null && snapshotEligibleIds().contains(selectedTokenId))
+                    tokenSelectionHandler.accept(selectedTokenId);
+            }
+        });
+    }
+
+    private void cycleToken(int direction) {
+        if (readOnly || !isEnabled()) return;
+        List<Integer> ids = new ArrayList<>(snapshotEligibleIds());
+        if (ids.isEmpty()) return;
+        int index = selectedTokenId == null ? -1 : ids.indexOf(selectedTokenId);
+        selectedTokenId = ids.get(index < 0 ? (direction > 0 ? 0 : ids.size() - 1)
+                : Math.floorMod(index + direction, ids.size()));
+        setMovePreview(selectedTokenId);
+        repaint();
+    }
+
+    private Integer snapshotHit(Point point) {
+        return tokenHitAreas.entrySet().stream().filter(entry -> entry.getValue().contains(point))
+                .min(java.util.Comparator.<Map.Entry<Integer, Shape>>comparingDouble(entry -> {
+                    Rectangle2D bounds = entry.getValue().getBounds2D();
+                    return point.distanceSq(bounds.getCenterX(), bounds.getCenterY());
+                }).thenComparingInt(Map.Entry::getKey)).map(Map.Entry::getKey).orElse(null);
+    }
+
+    private void paintSnapshot(Graphics2D g) {
+        double side = Math.max(1, Math.min(getWidth(), getHeight()) - 20);
+        double x0 = (getWidth() - side) / 2, y0 = (getHeight() - side) / 2;
+        double grid = switch (dtoSnapshot.difficulty()) { case EASY -> 15; case MEDIUM -> 17; case HARD -> 19; };
+        double unit = side / grid;
+        tokenHitAreas.clear();
+        Map<BoardPosition, Point2D> centers = new HashMap<>();
+        Set<Integer> eligible = snapshotEligibleIds();
+        for (PlayerColor color : PlayerColor.values()) {
+            boolean easy = dtoSnapshot.difficulty() == Difficulty.EASY;
+            boolean left = easy ? color == PlayerColor.RED || color == PlayerColor.GREEN
+                    : color == PlayerColor.RED || color == PlayerColor.BLUE;
+            boolean top = easy ? color == PlayerColor.GREEN || color == PlayerColor.YELLOW
+                    : color == PlayerColor.RED || color == PlayerColor.GREEN;
+            double cx = x0 + side / 2 + (left ? -5 : 5) * unit;
+            double cy = y0 + side / 2 + (top ? -5 : 5) * unit;
+            Rectangle2D castle = new Rectangle2D.Double(cx - 2.15 * unit, cy - 2.15 * unit, 4.3 * unit, 4.3 * unit);
+            Color seat = accessibleColor(color);
+            g.setColor(new Color(seat.getRed(), seat.getGreen(), seat.getBlue(), 65)); g.fill(castle);
+            boolean active = dtoSnapshot.activePlayer() == color;
+            g.setColor(active ? GOLD : seat);
+            g.setStroke(new BasicStroke(active ? (float)(2.5 + (accessProfile.reducedMotion() ? 0 : .7 * Math.sin(pulsePhase))) : 1.5f));
+            g.draw(castle);
+            g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, Math.max(10, (int)(unit * .38))));
+            g.setColor(accessProfile.highContrast() ? Color.WHITE : INK);
+            drawCenteredText(g, color.name(), new Point2D.Double(cx, cy - 1.55 * unit));
+        }
+        for (CellDto cell : dtoSnapshot.cells()) {
+            Rectangle2D rect = new Rectangle2D.Double(x0 + cell.x() * side, y0 + cell.y() * side,
+                    cell.w() * side, cell.h() * side);
+            centers.put(new BoardPosition(cell.pathId(), cell.index()), new Point2D.Double(rect.getCenterX(), rect.getCenterY()));
+            if (dtoSnapshot.difficulty() == Difficulty.HARD && cell.pathId().startsWith("HOME_") && cell.index() == 5) continue;
+            Color fill = cell.owner() != null ? accessibleColor(cell.owner()) : switch (cell.type()) {
+                case QUESTION -> new Color(255, 224, 138);
+                case SURPRISE -> new Color(201, 181, 245);
+                default -> NORMAL_CELL;
+            };
+            g.setColor(fill); g.fill(rect);
+            g.setStroke(new BasicStroke(1));
+            g.setColor(accessProfile.highContrast() ? Color.BLACK : CELL_BORDER); g.draw(rect);
+            String mark = switch (cell.type()) {
+                case QUESTION -> "?" + cell.questionDifficulty().name().charAt(0);
+                case SAFE -> "★";
+                case SURPRISE -> "!";
+                case START -> cell.owner() == null ? "S" : cell.owner().name().substring(0,1);
+                case ARROW -> cell.owner() == null ? "→" : arrowSymbol(cell.owner(), dtoSnapshot.difficulty());
+                case HOME -> cell.owner() == null ? "" : cell.owner().name().substring(0,1);
+                default -> "";
+            };
+            if (!mark.isEmpty()) {
+                g.setColor(contrast(fill));
+                g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, Math.max(9, (int)(unit * .42))));
+                drawCenteredText(g, mark, new Point2D.Double(rect.getCenterX(), rect.getCenterY()));
+            }
+        }
+        if (dtoSnapshot.difficulty() == Difficulty.HARD) {
+            double cx = x0 + side / 2, cy = y0 + side / 2, r = 1.5 * unit;
+            PlayerColor[] order = {PlayerColor.GREEN, PlayerColor.YELLOW, PlayerColor.BLUE, PlayerColor.RED};
+            double[] xs = {cx-r,cx+r,cx+r,cx-r}, ys = {cy-r,cy-r,cy+r,cy+r};
+            for (int i = 0; i < 4; i++) {
+                Path2D triangle = new Path2D.Double();
+                triangle.moveTo(cx,cy); triangle.lineTo(xs[i],ys[i]); triangle.lineTo(xs[(i+1)%4],ys[(i+1)%4]); triangle.closePath();
+                g.setColor(accessibleColor(order[i])); g.fill(triangle); g.setColor(INK); g.draw(triangle);
+            }
+        }
+        if (previewTokenId != null && eligible.contains(previewTokenId)) {
+            dtoSnapshot.legalMoves().stream().filter(move -> move.tokenId() == previewTokenId).findFirst().ifPresent(move -> {
+                Path2D line = new Path2D.Double();
+                TokenDto moving = dtoSnapshot.tokens().stream().filter(token -> token.tokenId() == previewTokenId).findFirst().orElse(null);
+                if (moving == null) return;
+                line.moveTo(x0 + moving.x() * side, y0 + moving.y() * side);
+                for (BoardPosition position : move.path()) {
+                    Point2D center = centers.get(position);
+                    if (center != null) line.lineTo(center.getX(), center.getY());
+                }
+                g.setStroke(new BasicStroke(Math.max(3f, (float)(unit*.14)), BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                g.setColor(INK); g.draw(line);
+                g.setStroke(new BasicStroke(Math.max(1.5f, (float)(unit*.07))));
+                g.setColor(Color.WHITE); g.draw(line);
+            });
+        }
+        Map<PlayerColor, Integer> numbering = new EnumMap<>(PlayerColor.class);
+        for (TokenDto token : dtoSnapshot.tokens()) {
+            int number = numbering.merge(token.owner(), 1, Integer::sum);
+            double r = Math.max(6, unit * .31), cx = x0 + token.x() * side, cy = y0 + token.y() * side;
+            Shape shape = tokenShape(token.owner(), cx, cy, r);
+            Color color = accessibleColor(token.owner());
+            g.setColor(color); g.fill(shape);
+            g.setStroke(new BasicStroke(eligible.contains(token.tokenId()) && isEnabled() ? 3 : 1.4f));
+            g.setColor(eligible.contains(token.tokenId()) && isEnabled() ? GOLD : contrast(color)); g.draw(shape);
+            if (Objects.equals(selectedTokenId, token.tokenId()) || Objects.equals(previewTokenId, token.tokenId())) {
+                g.setColor(Color.WHITE); g.setStroke(new BasicStroke(2));
+                g.draw(new Ellipse2D.Double(cx-r-3,cy-r-3,2*r+6,2*r+6));
+            }
+            g.setColor(contrast(color));
+            g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, Math.max(8, (int)(unit*.25))));
+            drawCenteredText(g, token.owner().name().substring(0,1) + number, new Point2D.Double(cx,cy));
+            if (eligible.contains(token.tokenId()) && isEnabled() && !readOnly) tokenHitAreas.put(token.tokenId(), shape);
+        }
+    }
+
+    private Shape tokenShape(PlayerColor color, double x, double y, double r) {
+        if (accessProfile.colorMode() == AccessProfile.ColorMode.STANDARD || color == PlayerColor.RED)
+            return new Ellipse2D.Double(x-r,y-r,2*r,2*r);
+        if (color == PlayerColor.BLUE) return new Rectangle2D.Double(x-r,y-r,2*r,2*r);
+        Path2D shape = new Path2D.Double();
+        shape.moveTo(x,y-r);
+        shape.lineTo(x+r,y+(color == PlayerColor.GREEN ? r : 0));
+        if (color == PlayerColor.YELLOW) shape.lineTo(x,y+r);
+        shape.lineTo(x-r,y+(color == PlayerColor.GREEN ? r : 0));
+        shape.closePath();
+        return shape;
+    }
+
+    /** The palette matches the accessibility settings preview. */
+    private Color accessibleColor(PlayerColor color) {
+        int index = switch (color) {
+            case RED -> 0; case BLUE -> 1; case GREEN -> 2; case YELLOW -> 3;
+        };
+        int[] colors = switch (accessProfile.colorMode()) {
+            case STANDARD -> null;
+            case PROTAN -> new int[]{0xd55e00, 0x0072b2, 0x009e73, 0xf0e442};
+            case DEUTAN -> new int[]{0xe69f00, 0x0072b2, 0xcc79a7, 0x56b4e9};
+            case TRITAN -> new int[]{0xd55e00, 0x009e73, 0xcc79a7, 0xf0e442};
+            case MONOCHROME -> new int[]{0x4b4b4b, 0x858585, 0xbdbdbd, 0xf2f2f2};
+        };
+        return colors == null ? lightColor(color) : new Color(colors[index]);
+    }
+
+    private static Color contrast(Color fill) {
+        return .299*fill.getRed()+.587*fill.getGreen()+.114*fill.getBlue() > 140 ? Color.BLACK : Color.WHITE;
     }
 
     public void refreshBoard() {

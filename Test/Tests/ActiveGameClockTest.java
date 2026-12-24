@@ -65,6 +65,40 @@ class ActiveGameClockTest {
     }
 
     @Test
+    void pauseStateReflectsTransitionsWithoutAdvancingOrResumingTheClock() {
+        assertFalse(clock.isPaused());
+        advance(500);
+        clock.pause();
+        advance(8_000);
+        assertTrue(clock.isPaused());
+        assertTrue(clock.isPaused());
+        assertEquals(500, clock.elapsedMillis());
+
+        clock.resume();
+        assertFalse(clock.isPaused());
+        advance(250);
+        assertEquals(750, clock.elapsedMillis());
+        clock.finish();
+        assertFalse(clock.isPaused());
+        clock.pause();
+        assertFalse(clock.isPaused());
+    }
+
+    @Test
+    void pauseStateIsRestoredAndClearedWhenFinishing() {
+        clock.restore(1_200, true, false);
+        assertTrue(clock.isPaused());
+        advance(50_000);
+        assertEquals(1_200, clock.elapsedMillis());
+        clock.finish();
+        assertFalse(clock.isPaused());
+        clock.restore(2_300, true, true);
+        assertFalse(clock.isPaused());
+        clock.restore(3_400, false, false);
+        assertFalse(clock.isPaused());
+    }
+
+    @Test
     void repeatedPauseAndResumeAreIdempotentAcrossBreaks() {
         advance(500);
         clock.pause();
