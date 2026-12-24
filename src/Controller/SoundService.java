@@ -8,6 +8,7 @@ import javax.sound.sampled.Clip;
 import javax.sound.sampled.LineUnavailableException;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Logger;
@@ -51,8 +52,11 @@ public final class SoundService implements AutoCloseable {
     private boolean closed;
     private boolean narrationActive;
     private boolean draining;
+    private CompletableFuture<Void> idle = CompletableFuture.completedFuture(null);
     private long generation;
     private Cue pending;
+    private Cue playing;
+    private long playingTicket;
     private volatile boolean available = true;
     private volatile String statusMessage = "Sound availability is checked on first playback.";
 
@@ -107,15 +111,21 @@ public final class SoundService implements AutoCloseable {
             default -> null;
         };
         if (cue == null) return;
-        // Latest event wins; never accumulate a backlog of distracting sounds.
+        // A routine turn cue must not interrupt a more meaningful game event.
+        if (cue == Cue.TURN && (pending != null && pending != Cue.TURN
+                || playing != null && playing != Cue.TURN && playingTicket == generation)) return;
         generation++;
         pending = cue;
         notifyAll();
         if (!draining) {
             draining = true;
+            idle = new CompletableFuture<>();
             executor.execute(this::drain);
         }
     }
+
+    /** Completes only after the playback worker has released its device. */
+    public synchronized java.util.concurrent.CompletionStage<Void> whenIdle() { return idle.minimalCompletionStage(); }
 
     public synchronized void stop() {
         cancelPending();
@@ -144,13 +154,17 @@ public final class SoundService implements AutoCloseable {
             synchronized (this) {
                 if (closed || !enabled || !available || narrationActive || pending == null) {
                     draining = false;
+                    idle.complete(null);
                     return;
                 }
                 cue = pending;
                 pending = null;
                 ticket = generation;
+                playing = cue;
+                playingTicket = ticket;
             }
-            playCue(cue, ticket);
+            try { playCue(cue, ticket); }
+            finally { synchronized (this) { playing = null; } }
         }
     }
 

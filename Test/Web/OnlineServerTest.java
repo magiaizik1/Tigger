@@ -51,6 +51,29 @@ class OnlineServerTest {
             fixture.server.stop();assertFalse(fixture.server.isRunning());
         }
     }
+    @Test void botRoomStartsAndUnauthorizedActorGetsNoSnapshot() throws Exception {
+        try(Fixture fixture=new Fixture(dir)){
+            URI address=fixture.server.start(new InetSocketAddress("127.0.0.1",0));
+            var owner=fixture.register(address,"Owner");
+            var bot=new PlayerSpec(UUID.randomUUID(),"Bot",PlayerColor.BLUE,PlayerKind.BOT,
+                    BotLevel.EASY,List.of(),"default","default");
+            var create=new OnlineServer.CreateRoom(new OnlineRoomService.LobbySpec(Difficulty.EASY,2,List.of(bot)),
+                    player(owner.profile(),PlayerColor.RED));
+            var response=send(address,"/api/rooms","POST",codec.encode(create),owner.token());
+            assertEquals(200,response.statusCode());
+            var receipt=codec.decode(response.body(),OnlineRoomService.JoinReceipt.class);
+            assertEquals(Set.of(PlayerColor.RED),receipt.room().connected());
+            String path="/api/rooms/"+receipt.code();
+            assertEquals(200,send(address,path+"/ready","POST",codec.encode(new OnlineServer.Ready(true)),receipt.token()).statusCode());
+            var started=send(address,path+"/start","POST","{}",receipt.token());
+            assertEquals(200,started.statusCode());
+            var room=codec.decode(started.body(),OnlineRoomService.RoomSnapshot.class);
+            var cmd=new Command(UUID.randomUUID(),room.game().version(),PlayerColor.BLUE,CommandType.ROLL,null,null);
+            var rejected=send(address,path+"/commands","POST",codec.encode(cmd),receipt.token());
+            assertEquals(403,rejected.statusCode());
+            assertFalse(rejected.body().contains("snapshot"));
+        }
+    }
     private static PlayerSpec player(Profile p,PlayerColor color){
         return new PlayerSpec(p.profileId(),p.name(),color,PlayerKind.HUMAN,null,p.preferredTopics(),p.avatarId(),p.tokenStyle());
     }
@@ -71,15 +94,16 @@ class OnlineServerTest {
                 public void saveAll(List<Question> values){throw new UnsupportedOperationException();}
             };
             LearningAnalyticsService learning=new LearningAnalyticsService(dir.resolve("learning.sqlite"));
-            AchievementService achievements=new AchievementService(dir.resolve("achievements.sqlite"),clock);
+            AchievementService achievements=new AchievementService(dir.resolve("learning.sqlite"),clock);
             EngineFactory factory=new EngineFactory(questions,clock,System::nanoTime,learning);
             TournamentService tournaments=new TournamentService(dir.resolve("tournaments"),factory,achievements);
-            SavedGameRepository saves=new SavedGameRepository(dir.resolve("saves"));
+            SavedGameRepository saves=new SavedGameRepository(dir.resolve("room-journals"));
+            SavedGameRepository checkpoints=new SavedGameRepository(dir.resolve("checkpoints"));
             RoomPersistence persistence=new RoomPersistence(dir.resolve("rooms"),saves,factory);
             SecureRandom random=new SecureRandom();RoomAuthenticator auth=new RoomAuthenticator(random,clock);
             RoomRegistry registry=new RoomRegistry(random,persistence);
             SessionEventCoordinator coordinator=new SessionEventCoordinator(learning,achievements,
-                    new CsvGameHistoryRepository(dir.resolve("Game.csv"),ZoneOffset.UTC),saves,tournaments,io);
+                    new CsvGameHistoryRepository(dir.resolve("Game.csv"),ZoneOffset.UTC),checkpoints,tournaments,io);
             OnlineRoomService rooms=new OnlineRoomService(registry,factory,auth,coordinator,tournaments,persistence);
             RoomEventStream stream=new RoomEventStream(rooms);rooms.setEventStream(stream);
             WebProfileSessionService profiles=new WebProfileSessionService(new PlayerProfileRepository(dir.resolve("profiles"),clock),auth,dir.resolve("sessions.tsv"));

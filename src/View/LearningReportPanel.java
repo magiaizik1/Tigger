@@ -18,6 +18,7 @@ public final class LearningReportPanel extends JPanel {
     private final JTextArea recommendations = textArea();
     private final JButton practice = new JButton("Start practice");
     private LearningReport report;
+    private Runnable visualRefresh = () -> {};
     private Consumer<List<TopicId>> practiceAction;
     private Function<TopicId, String> topicLabeler = LearningReportPanel::defaultLabel;
 
@@ -106,10 +107,13 @@ public final class LearningReportPanel extends JPanel {
         summary.setCaretPosition(0);
         recommendations.setCaretPosition(0);
         refreshPractice();
+        visualRefresh.run();
         topics.revalidate();
         revalidate();
         repaint();
     }
+
+    public void setVisualRefresh(Runnable action) { visualRefresh = java.util.Objects.requireNonNull(action); }
 
     public void setPracticeAction(Consumer<List<TopicId>> action) {
         practiceAction = action;

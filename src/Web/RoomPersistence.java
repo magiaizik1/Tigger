@@ -17,8 +17,14 @@ public final class RoomPersistence {
     private final Path dir;
     private final SavedGameRepository journals;
     private final EngineFactory factory;
+    private final Runnable beforePublish;
 
     public RoomPersistence(Path dir, SavedGameRepository journals, EngineFactory factory) {
+        this(dir, journals, factory, () -> {});
+    }
+
+    RoomPersistence(Path dir, SavedGameRepository journals, EngineFactory factory, Runnable beforePublish) {
+        this.beforePublish = Objects.requireNonNull(beforePublish);
         this.dir = Objects.requireNonNull(dir).toAbsolutePath().normalize();
         this.journals = Objects.requireNonNull(journals);
         this.factory = Objects.requireNonNull(factory);
@@ -44,8 +50,11 @@ public final class RoomPersistence {
             Manifest data = new Manifest(room.code(), room.ownerProfile(), journal.gameId(),
                     snapshot.version(), room.roomVersion(), room.lastActivity(), hashes, room.readyProfiles(), room.pauseProfiles());
             synchronized (this) {
-                // A manifest is published only after the matching journal is durable.
-                // An interrupted pair is rejected on restore, never partially resumed.
+                // Preserve the journal referenced by the previous manifest before
+                // updating the replay repository. Each manifest selects an immutable
+                // version, so a publication failure cannot invalidate an earlier save.
+                preservePrevious(data.code());
+                versioned(data.gameId(), data.gameVersion()).save(journal);
                 journals.save(journal);
                 write(data);
             }
@@ -60,7 +69,7 @@ public final class RoomPersistence {
                 for (Path file : files) {
                     try {
                         Manifest data = read(file);
-                        GameJournal journal = journals.load(data.gameId()).orElseThrow(() -> new IOException("Missing journal."));
+                        GameJournal journal = loadJournal(data);
                         if (journal.entries().size() != data.gameVersion() || !journal.gameId().equals(data.gameId()))
                             throw new IOException("Unmatched journal version.");
                         GameEngine engine = factory.restore(journal);
@@ -101,6 +110,32 @@ public final class RoomPersistence {
         // The journal remains available for replay/history and is managed separately.
     }
 
+    private SavedGameRepository versioned(UUID gameId, long version) {
+        return new SavedGameRepository(dir.resolve("journal-versions")
+                .resolve(gameId.toString()).resolve(Long.toString(version)));
+    }
+
+    private GameJournal loadJournal(Manifest data) throws IOException {
+        var saved = versioned(data.gameId(), data.gameVersion()).load(data.gameId());
+        if (saved.isEmpty()) saved = journals.load(data.gameId());
+        GameJournal journal = saved.orElseThrow(() -> new IOException("Missing journal."));
+        if (journal.entries().size() != data.gameVersion())
+            throw new IOException("Unmatched journal version.");
+        return journal;
+    }
+
+    private void preservePrevious(String code) {
+        Path previous = file(code);
+        if (!Files.exists(previous)) return;
+        try {
+            Manifest old = read(previous);
+            SavedGameRepository backup = versioned(old.gameId(), old.gameVersion());
+            if (backup.load(old.gameId()).isEmpty()) backup.save(loadJournal(old));
+        } catch (IOException e) {
+            throw new StorageException("Could not preserve previous room save.", e);
+        }
+    }
+
     private void write(Manifest value) {
         Path temp = null;
         try {
@@ -115,6 +150,7 @@ public final class RoomPersistence {
                 writeIds(out, value.ready()); writeIds(out, value.votes());
             }
             try (FileChannel data = FileChannel.open(temp, StandardOpenOption.WRITE)) { data.force(true); }
+            beforePublish.run();
             Files.move(temp, file(value.code()), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException e) {
             throw new StorageException("Could not save room manifest.", e);

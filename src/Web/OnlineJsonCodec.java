@@ -34,13 +34,20 @@ public final class OnlineJsonCodec {
     }
 
     public <T> T decode(String json, Class<T> expectedType) {
-        Objects.requireNonNull(expectedType);
+        if (expectedType == null || !supportedTarget(expectedType)) throw invalid();
         if (json == null || json.length() > MAX_TEXT) throw new IllegalArgumentException("Invalid JSON size.");
         Parser parser = new Parser(json);
         Object value = parser.value(0);
+        if (value == null) throw invalid();
         parser.space();
         if (parser.position != json.length()) throw invalid();
         return expectedType.cast(convert(value, expectedType, 0));
+    }
+
+    private static boolean supportedTarget(Class<?> type) {
+        return allowed(type) || type == String.class || type == UUID.class || type == Instant.class
+                || type == Boolean.class || type == Integer.class || type == Long.class
+                || type == Double.class || type.isEnum();
     }
 
     private static boolean allowed(Class<?> type) {
@@ -88,8 +95,10 @@ public final class OnlineJsonCodec {
     }
 
     private static void quote(StringBuilder out, String text) {
+        if (text.length() > MAX_TEXT - out.length() - 2) throw invalid();
         out.append('"');
         for (int i=0;i<text.length();i++) {
+            if (out.length() >= MAX_TEXT - 1) throw invalid();
             char c=text.charAt(i);
             switch(c) {
                 case '"' -> out.append("\\\"");
@@ -107,6 +116,7 @@ public final class OnlineJsonCodec {
                     } else out.append(c);
                 }
             }
+            if (out.length() >= MAX_TEXT) throw invalid();
         }
         out.append('"');
     }
@@ -117,7 +127,10 @@ public final class OnlineJsonCodec {
         if (target instanceof ParameterizedType p) {
             if (!(value instanceof List<?> list) || p.getActualTypeArguments().length != 1) throw invalid();
             List<Object> contents = new ArrayList<>();
-            for (Object item : list) contents.add(convert(item,p.getActualTypeArguments()[0],level+1));
+            for (Object item : list) {
+                if (item == null) throw invalid();
+                contents.add(convert(item,p.getActualTypeArguments()[0],level+1));
+            }
             if (p.getRawType() == List.class) return List.copyOf(contents);
             if (p.getRawType() == Set.class) {
                 Set<Object> set = Set.copyOf(contents);

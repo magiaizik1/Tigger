@@ -99,7 +99,6 @@ public final class OnlineRoomService implements AutoCloseable {
         OnlineRoom room = room(code);
         synchronized (room) {
             UUID id = member(room, token);
-            if (seat(room, id).connected()) room.setConnected(id, true, now());
             return room.snapshotFor(id);
         }
     }
@@ -163,9 +162,16 @@ public final class OnlineRoomService implements AutoCloseable {
             UUID id = member(room, token);
             GameEngine engine = engine(room);
             if (terminal(engine.snapshot())) return room.snapshotFor(id);
+            boolean previous = room.pauseProfiles().contains(id);
             room.setPauseVote(id, pause, now());
-            if (pause && room.allHumansVotedPause() && !engine.snapshot().paused()) system(engine, CommandType.PAUSE);
-            if (!pause && room.allHumansVotedResume() && engine.snapshot().paused()) system(engine, CommandType.RESUME);
+            try {
+                if (pause && room.allHumansVotedPause() && !engine.snapshot().paused()) system(engine, CommandType.PAUSE);
+                if (!pause && room.allHumansVotedResume() && engine.snapshot().paused()) system(engine, CommandType.RESUME);
+            } catch (RuntimeException failure) {
+                room.setPauseVote(id, previous, now());
+                changed(room);
+                throw failure;
+            }
             changed(room);
             return room.snapshotFor(id);
         }
@@ -270,6 +276,9 @@ public final class OnlineRoomService implements AutoCloseable {
                 }
             }
             registry.expireEmptyRooms(java.time.Duration.ofMinutes(15));
+            for (String code : List.copyOf(matches.keySet())) {
+                if (registry.find(code).isEmpty()) { matches.remove(code); detach(code); }
+            }
         } catch (RuntimeException failure) {
             System.getLogger(OnlineRoomService.class.getName()).log(System.Logger.Level.WARNING,
                     "Room presence check could not complete.");
@@ -312,7 +321,12 @@ public final class OnlineRoomService implements AutoCloseable {
 
     private OnlineRoom room(String code) { return registry.find(code).orElseThrow(() -> new NoSuchElementException("Room not found.")); }
     private void present(OnlineRoom room) { if (!registry.contains(room)) throw new NoSuchElementException("Room not found."); }
-    private UUID member(OnlineRoom room, String token) { present(room); return auth.requireRoomMember(room, token); }
+    private UUID member(OnlineRoom room, String token) {
+        present(room);
+        UUID id = auth.requireRoomMember(room, token);
+        if (seat(room,id).connected()) room.setConnected(id,true,now());
+        return id;
+    }
     private static GameEngine engine(OnlineRoom room) {
         GameEngine engine = room.engine();
         if (engine == null) throw new IllegalStateException("Game has not started.");

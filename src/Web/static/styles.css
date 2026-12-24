@@ -31,12 +31,12 @@ a { color: #ffd17e; overflow-wrap: anywhere; }
 .brand strong { font-size: clamp(1.7rem,4vw,2.3rem); color: var(--gold); font-weight: 850; letter-spacing: .08em; }
 .brand span { font-size: .85rem; color: var(--muted); }
 nav { display: flex; flex-wrap: wrap; gap: .45rem; }
-nav button:first-child { background: var(--gold); color: #172238; border-color: var(--gold); }
-nav button:first-child:hover { background: #ffe1aa; color: #111827; }
+nav button[aria-current="page"] { background: var(--gold); color: #172238; border-color: var(--gold); }
+nav button[aria-current="page"]:hover { background: #ffe1aa; color: #111827; }
 main { max-width: 1500px; margin: 0 auto; padding: clamp(.75rem,3vw,2rem); }
 #screen, #access-settings { min-width: 0; }
 #access-settings { border: 1px solid var(--edge); border-radius: 1rem; background: var(--surface); padding: 1rem; margin-bottom: 1rem; }
-#app-message:empty, .game-notice:empty { display: none; }
+#app-message:empty, .game-notice:empty { margin: 0; }
 #app-message, .game-notice { color: var(--gold); overflow-wrap: anywhere; }
 .tigger-lobby { max-width: 62rem; margin: 1rem auto; background: var(--surface); border: 1px solid var(--edge); border-radius: 1rem; padding: clamp(1rem,4vw,2.6rem); }
 h1,h2,h3 { margin-top: .65em; line-height: 1.2; overflow-wrap: anywhere; }
@@ -72,3 +72,12 @@ textarea { resize: vertical; width: 100%; }
 @media (max-width: 900px) { .game-layout { grid-template-columns: minmax(0,1fr); } .site-header { align-items: flex-start; } }
 @media (max-width: 480px) { nav { width: 100%; } nav button { flex: 1 1 42%; } .game-toolbar button { flex: 1 1 40%; } }
 @media (prefers-reduced-motion: reduce) { *,*::before,*::after { scroll-behavior: auto!important; animation-duration: .01ms!important; transition-duration: .01ms!important; } }
+
+.site-header, #access-settings, #access-close { font-size: var(--shell-text-size,100%); }
+.app[data-high-contrast=true] .site-header,
+.app[data-high-contrast=true] #access-settings { background: #000; color: #fff; border-color: #fff; }
+.app[data-high-contrast=true] .site-header button,
+.app[data-high-contrast=true] #access-settings :is(button,select,input),
+.app[data-high-contrast=true] #access-close { background: #000; color: #fff; border-color: #fff; }
+.app[data-high-contrast=true] .site-header button[aria-current=page] { background: #fff; color: #000; }
+.app[data-high-contrast=true] .brand strong,.app[data-high-contrast=true] .brand span { color: #fff; }

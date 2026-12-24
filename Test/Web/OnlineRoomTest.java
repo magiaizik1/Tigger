@@ -27,9 +27,9 @@ class OnlineRoomTest {
         PlayerSpec owner = human(PlayerColor.RED), guest = human(PlayerColor.BLUE);
         OnlineRoom a = room(owner, 4), b = room(owner, 2);
         long before = b.roomVersion();
-        a.addHuman(guest, HASH, NOW);
-        a.addHuman(human(PlayerColor.GREEN), HASH, NOW);
-        a.addHuman(human(PlayerColor.YELLOW), HASH, NOW);
+        a.addHuman(guest, "b".repeat(64), NOW);
+        a.addHuman(human(PlayerColor.GREEN), "c".repeat(64), NOW);
+        a.addHuman(human(PlayerColor.YELLOW), "d".repeat(64), NOW);
         assertEquals(4, a.snapshotFor(owner.profileId()).players().size());
         assertTrue(a.snapshotFor(owner.profileId()).players().stream().allMatch(p -> p.name().equals("Same name")));
         assertEquals(1, b.snapshotFor(owner.profileId()).players().size());
@@ -41,7 +41,7 @@ class OnlineRoomTest {
     @Test void onlyOwnerCanStartAfterAllHumanSeatsAreReady() {
         PlayerSpec owner = human(PlayerColor.RED), guest = human(PlayerColor.BLUE), bot = bot(PlayerColor.GREEN);
         OnlineRoom room = room(owner, 3, bot);
-        room.addHuman(guest, HASH, NOW);
+        room.addHuman(guest, "b".repeat(64), NOW);
         assertThrows(SecurityException.class, () -> room.sessionSpecForStart(guest.profileId()));
         room.setReady(owner.profileId(), true, NOW);
         assertThrows(IllegalStateException.class, () -> room.sessionSpecForStart(owner.profileId()));
@@ -54,10 +54,19 @@ class OnlineRoomTest {
         assertEquals(GameMode.ONLINE, room.sessionSpecForStart(owner.profileId()).mode());
         assertThrows(SecurityException.class, () -> room.snapshotFor(bot.profileId()));
     }
+    @Test void botSeatsAreNotHumanPresenceOrReadiness() {
+        PlayerSpec owner = human(PlayerColor.RED);
+        OnlineRoom room = room(owner, 2, bot(PlayerColor.BLUE));
+        room.setReady(owner.profileId(), true, NOW);
+        var snapshot = room.snapshotFor(owner.profileId());
+        assertEquals(Set.of(PlayerColor.RED), snapshot.connected());
+        assertEquals(Set.of(PlayerColor.RED), snapshot.ready());
+        assertEquals(2, snapshot.players().size());
+    }
     @Test void conflictingBotsAndDuplicateSeatsDoNotChangeState() {
         PlayerSpec owner = human(PlayerColor.RED), guest = human(PlayerColor.BLUE);
         OnlineRoom room = room(owner, 3);
-        room.addHuman(guest, HASH, NOW);
+        room.addHuman(guest, "b".repeat(64), NOW);
         long version = room.roomVersion();
         assertThrows(IllegalArgumentException.class, () -> room.addHuman(human(PlayerColor.BLUE), HASH, NOW));
         assertThrows(IllegalArgumentException.class, () -> room.updateLobby(owner.profileId(),
@@ -72,12 +81,17 @@ class OnlineRoomTest {
         ExecutorService workers = Executors.newFixedThreadPool(2);
         CountDownLatch gate = new CountDownLatch(1);
         try {
-            Callable<Boolean> join = () -> {
+            Callable<Boolean> joinBlue = () -> {
                 gate.await();
-                try { room.addHuman(human(PlayerColor.BLUE), HASH, NOW); return true; }
-                catch (IllegalStateException | IllegalArgumentException rejected) { return false; }
+                try { room.addHuman(human(PlayerColor.BLUE), "b".repeat(64), NOW); return true; }
+                catch (IllegalStateException rejected) { return false; }
             };
-            Future<Boolean> first = workers.submit(join), second = workers.submit(join);
+            Callable<Boolean> joinGreen = () -> {
+                gate.await();
+                try { room.addHuman(human(PlayerColor.GREEN), "c".repeat(64), NOW); return true; }
+                catch (IllegalStateException rejected) { return false; }
+            };
+            Future<Boolean> first = workers.submit(joinBlue), second = workers.submit(joinGreen);
             gate.countDown();
             assertNotEquals(first.get(5, TimeUnit.SECONDS), second.get(5, TimeUnit.SECONDS));
             assertEquals(2, room.snapshotFor(owner.profileId()).players().size());

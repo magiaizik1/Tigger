@@ -48,6 +48,32 @@ class RoomPersistenceTest {
         assertTrue(restored.snapshotFor(owner.profileId()).game().paused());
         assertThrows(SecurityException.class,()->auth.requireRoomMember(restored,auth.newToken()));
     }
+    @Test void failedManifestPublicationPreservesPreviouslySavedVersion() {
+        EngineFactory factory=factory();
+        SavedGameRepository journals=new SavedGameRepository(directory.resolve("journals"));
+        Path manifests=directory.resolve("rooms");
+        RoomPersistence persistence=new RoomPersistence(manifests,journals,factory);
+        PlayerSpec owner=player(PlayerColor.RED),guest=player(PlayerColor.BLUE);
+        OnlineRoom room=new OnlineRoom("ABC123",owner,new OnlineRoomService.LobbySpec(Difficulty.EASY,2,List.of()),"a".repeat(64),Instant.EPOCH);
+        room.addHuman(guest,"b".repeat(64),Instant.EPOCH);
+        room.setReady(owner.profileId(),true,Instant.EPOCH);
+        room.setReady(guest.profileId(),true,Instant.EPOCH);
+        GameEngine engine=factory.create(room.sessionSpecForStart(owner.profileId()),123L);
+        room.start(owner.profileId(),engine,Instant.EPOCH);
+        // Both snapshots are paused when restored; first save before a resume/roll.
+        GameSnapshot snapshot=engine.snapshot();
+        Result pause=engine.dispatch(new Command(UUID.randomUUID(),snapshot.version(),null,CommandType.PAUSE,null,null));
+        assertTrue(pause.accepted());
+        persistence.save(room);
+        long oldVersion=engine.snapshot().version();
+        Result resume=engine.dispatch(new Command(UUID.randomUUID(),oldVersion,null,CommandType.RESUME,null,null));
+        assertTrue(resume.accepted());
+        RoomPersistence failing=new RoomPersistence(manifests,journals,factory,()->{throw new StorageException("Publication failed.");});
+        assertThrows(StorageException.class,()->failing.save(room));
+        OnlineRoom restored=persistence.loadRooms().getFirst();
+        assertEquals(oldVersion,restored.engine().snapshot().version());
+        assertTrue(restored.engine().snapshot().paused());
+    }
     private static PlayerSpec player(PlayerColor color){
         return new PlayerSpec(UUID.randomUUID(),"Player",color,PlayerKind.HUMAN,null,List.of(),"default","default");
     }

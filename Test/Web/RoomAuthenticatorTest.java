@@ -15,6 +15,7 @@ import java.util.Base64;
 import java.util.HashSet;
 import java.util.List;
 import java.util.UUID;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -70,10 +71,17 @@ class RoomAuthenticatorTest {
         assertThrows(SecurityException.class, () -> auth.requireRoomMember(room, null));
     }
 
-    @Test void ambiguousCredentialNeverAuthorizesEitherSeat() {
+    @Test void ambiguousCredentialNeverAuthorizesEitherSeat() throws Exception {
         String token = auth.newToken();
         OnlineRoom room = room("ABC123", human(PlayerColor.RED), token);
-        room.addHuman(human(PlayerColor.BLUE), auth.hash(token), clock.instant());
+        PlayerSpec guest = human(PlayerColor.BLUE);
+        assertThrows(IllegalArgumentException.class, () -> room.addHuman(guest, auth.hash(token), clock.instant()));
+        // Simulate corrupt internal state independently of the new insertion guard.
+        var field = OnlineRoom.class.getDeclaredField("seats");
+        field.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        var seats = (Map<UUID,OnlineRoom.Seat>)field.get(room);
+        seats.put(guest.profileId(),new OnlineRoom.Seat(guest.profileId(),guest,auth.hash(token),true,clock.instant()));
         assertThrows(SecurityException.class, () -> auth.requireRoomMember(room, token));
     }
 

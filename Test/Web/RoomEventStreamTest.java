@@ -17,7 +17,7 @@ class RoomEventStreamTest {
     @Test void bothWaitersObserveChangeWithoutWaitingForTimeout() throws Exception {
         var state = new AtomicReference<>(frame(1));
         var reads = new CountDownLatch(2);
-        try (RoomEventStream stream = new RoomEventStream((code, token) -> { reads.countDown(); return state.get(); })) {
+        try (RoomEventStream stream = new RoomEventStream((code, token) -> { RoomSnapshot old = state.get(); reads.countDown(); return old; })) {
             ExecutorService workers = Executors.newFixedThreadPool(2);
             try {
                 Callable<RoomSnapshot> poll = () -> stream.awaitChange("ABC123","token",1,-1,Duration.ofSeconds(10));
@@ -50,5 +50,23 @@ class RoomEventStreamTest {
                     () -> poll.get(1,TimeUnit.SECONDS)).getCause());
             assertThrows(IllegalStateException.class, () -> stream.awaitChange("ABC123","token",1,-1,Duration.ZERO));
         } finally { stream.close(); worker.shutdownNow(); }
+    }
+    @Test void timeoutRevalidatesAuthorization() throws Exception {
+        var authorized = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var read = new CountDownLatch(1);
+        try (RoomEventStream stream = new RoomEventStream((code, token) -> {
+            if (!authorized.get()) throw new SecurityException();
+            read.countDown();
+            return frame(1);
+        })) {
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            try {
+                var result = executor.submit(() -> stream.awaitChange("ABC123","token",1,-1,Duration.ofMillis(150)));
+                assertTrue(read.await(1,TimeUnit.SECONDS));
+                authorized.set(false);
+                assertInstanceOf(SecurityException.class, assertThrows(ExecutionException.class,
+                        () -> result.get(2,TimeUnit.SECONDS)).getCause());
+            } finally { executor.shutdownNow(); }
+        }
     }
 }

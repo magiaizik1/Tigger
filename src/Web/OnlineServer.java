@@ -40,11 +40,15 @@ public final class OnlineServer implements AutoCloseable {
     private final ReplayService replays;
     private final Map<UUID, TutorialController> tutorials = new ConcurrentHashMap<>();
     private final Map<UUID, OwnedPractice> practices = new ConcurrentHashMap<>();
-    private final Map<UUID, UUID> currentPractice = new HashMap<>();
+    private final Map<UUID, UUID> currentPractice = new ConcurrentHashMap<>();
+    private final Object[] sessionLocks = new Object[64];
+    { Arrays.setAll(sessionLocks, i -> new Object()); }
+    private Object sessionLock(UUID owner) { return sessionLocks[Math.floorMod(owner.hashCode(), sessionLocks.length)]; }
     private final Semaphore pollSlots = new Semaphore(24);
     private HttpServer server;
     private ExecutorService workers;
     private URI uri;
+    private boolean closed;
 
     public record CreateRoom(OnlineRoomService.LobbySpec lobby, PlayerSpec owner) {}
     public record JoinRoom(PlayerSpec player) {}
@@ -74,7 +78,7 @@ public final class OnlineServer implements AutoCloseable {
     }
 
     public synchronized URI start(InetSocketAddress address) {
-        if(server!=null) throw new IllegalStateException("Server already running.");
+        if(closed || server!=null) throw new IllegalStateException("Server already running or closed.");
         try {
             HttpServer created=HttpServer.create(address,64);
             ExecutorService executor=Executors.newFixedThreadPool(32,task -> {
@@ -96,9 +100,13 @@ public final class OnlineServer implements AutoCloseable {
     public synchronized boolean isRunning(){return server!=null;}
     public synchronized URI baseUri(){if(uri==null)throw new IllegalStateException("Server is not running.");return uri;}
     public synchronized void stop(){
-        if(server==null)return;
-        stream.close();server.stop(0);workers.shutdownNow();rooms.close();
-        tutorials.clear();practices.clear();synchronized(currentPractice){currentPractice.clear();}
+        if(closed)return;
+        closed=true;
+        stream.close();
+        if(server!=null)server.stop(0);
+        if(workers!=null)workers.shutdownNow();
+        rooms.close();
+        tutorials.clear();practices.clear();currentPractice.clear();
         server=null;workers=null;uri=null;
     }
     @Override public void close(){stop();}
@@ -119,7 +127,11 @@ public final class OnlineServer implements AutoCloseable {
                     throw new HttpFailure(400,"INVALID_INPUT");
                 Object output=route(exchange,path.split("/"));
                 if(output==null) exchange.sendResponseHeaders(204,-1);
-                else if(output instanceof Result result) json(exchange,result.accepted()?200:409,result);
+                else if(output instanceof Result result) {
+                    if (!result.accepted() && "UNAUTHORIZED".equals(result.errorCode()))
+                        error(exchange,403,"UNAUTHORIZED");
+                    else json(exchange,result.accepted()?200:409,result);
+                }
                 else json(exchange,200,output);
             } catch(HttpFailure e){error(exchange,e.status,e.code);}
             catch(RoomAuthenticator.RateLimitException e){exchange.getResponseHeaders().set("Retry-After","60");error(exchange,429,"RATE_LIMITED");}
@@ -217,14 +229,15 @@ public final class OnlineServer implements AutoCloseable {
             PracticeSession session=new PracticeSession(owner,r.topics(),r.difficulty(),r.count(),questions,
                     new Random(),learning,achievements);
             PracticeSnapshot snapshot=session.snapshot();
-            synchronized(currentPractice){
+            synchronized(sessionLock(owner)){
                 UUID old=currentPractice.put(owner,snapshot.sessionId());
                 if(old!=null)practices.remove(old);
                 practices.put(snapshot.sessionId(),new OwnedPractice(owner,session));
             }
             return snapshot;
         }
-        OwnedPractice owned=practices.get(UUID.fromString(p[3]));
+        synchronized(sessionLock(owner)) {
+            OwnedPractice owned=practices.get(UUID.fromString(p[3]));
         if(owned==null||!owner.equals(owned.owner()))throw new SecurityException("Practice ownership required.");
         PracticeSession session=owned.session();
         synchronized(session){
@@ -242,6 +255,7 @@ public final class OnlineServer implements AutoCloseable {
                 default -> throw new HttpFailure(404,"NOT_FOUND");
             };
         }
+        }
     }
 
     private Object tutorialRoute(HttpExchange x,String[] p,String method)throws IOException{
@@ -249,13 +263,15 @@ public final class OnlineServer implements AutoCloseable {
         UUID id=profile(x).profileId();
         if(p[3].equals("start")){
             body(x,Empty.class);TutorialController controller=new TutorialController(factory);
-            TutorialState state=controller.start();tutorials.put(id,controller);
+            TutorialState state=controller.start();
+            synchronized(sessionLock(id)){tutorials.put(id,controller);}
             return Map.of("state",state,"demoSnapshot",controller.demoSnapshot());
         }
         if(!p[3].equals("step"))throw new HttpFailure(404,"NOT_FOUND");
         TutorialController controller=tutorials.get(id);if(controller==null)throw new NoSuchElementException();
         TutorialStepRequest request=body(x,TutorialStepRequest.class);
-        synchronized(controller){
+        synchronized(sessionLock(id)){
+            if(tutorials.get(id)!=controller)throw new IllegalStateException("Tutorial replaced.");
             TutorialState state;
             if(request.command()!=null && request.navigation()==null)state=controller.advance(request.command());
             else if(request.command()==null && "BACK".equals(request.navigation()))state=controller.back();

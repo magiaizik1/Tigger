@@ -197,6 +197,13 @@ class SoundServiceTest {
             assertEquals(0, pcm[1]);
             assertEquals(0, pcm[pcm.length - 2]);
             assertEquals(0, pcm[pcm.length - 1]);
+            int bytesPerNote = (22050 * 130 / 1000) * 2;
+            for (int offset = bytesPerNote; offset < pcm.length; offset += bytesPerNote) {
+                assertEquals(0, pcm[offset - 2]);
+                assertEquals(0, pcm[offset - 1]);
+                assertEquals(0, pcm[offset]);
+                assertEquals(0, pcm[offset + 1]);
+            }
         }
     }
 
@@ -214,5 +221,17 @@ class SoundServiceTest {
         FakePlayback playback = opened.poll(TIMEOUT, TimeUnit.SECONDS);
         assertNotNull(playback, "Expected a playback");
         return playback;
+    }
+    @Test void routineTurnCueDoesNotInterruptCapture() throws Exception {
+        BlockingQueue<FakePlayback> opened = new LinkedBlockingQueue<>();
+        try (SoundService service = service(opened)) {
+            service.setEnabled(true);
+            service.play(EventKind.CAPTURE);
+            FakePlayback capture = next(opened);
+            assertTrue(capture.started.await(TIMEOUT, TimeUnit.SECONDS));
+            service.play(EventKind.TURN_CHANGED);
+            assertTrue(capture.closed.await(TIMEOUT, TimeUnit.SECONDS));
+            assertNull(opened.poll(150, TimeUnit.MILLISECONDS));
+        }
     }
 }

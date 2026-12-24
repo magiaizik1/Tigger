@@ -13,6 +13,7 @@ import java.awt.*;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.BiConsumer;
 
 /** Presents a conversation about a confirmed answer; the controller provides all replies. */
 public final class TutorPanel extends JPanel {
@@ -27,6 +28,8 @@ public final class TutorPanel extends JPanel {
     private UUID conversationId;
     private UUID eventId;
     private Consumer<TutorRequest> askAction;
+    private BiConsumer<UUID,TutorRequest> requestAction;
+    private UUID pendingRequestId;
     private Runnable closeAction;
     private boolean busy;
     private String pendingMessage;
@@ -116,7 +119,19 @@ public final class TutorPanel extends JPanel {
 
     public void setAskAction(Consumer<TutorRequest> action) {
         askAction = action;
+        requestAction = null;
         refreshControls();
+    }
+
+    /** Async controllers must echo the per-request ID on all callbacks. */
+    public void setRequestAction(BiConsumer<UUID,TutorRequest> action) {
+        requestAction = Objects.requireNonNull(action);
+        askAction = null;
+        refreshControls();
+    }
+
+    public void setBusy(UUID requestId, boolean value) {
+        if (requestId != null && requestId.equals(pendingRequestId)) updateBusy(value);
     }
 
     /** Call only after the controller has verified the ANSWERED event or practice attempt. */
@@ -137,16 +152,23 @@ public final class TutorPanel extends JPanel {
     }
 
     public void setBusy(boolean busy) {
+        if (requestAction != null) return;
+        updateBusy(busy);
+    }
+
+    private void updateBusy(boolean busy) {
         this.busy = conversationId != null && busy;
         refreshControls();
     }
 
     private void submit(String text, boolean retrying) {
-        if (conversationId == null || busy || pendingMessage != null || askAction == null) return;
+        if (conversationId == null || busy || pendingMessage != null || (askAction == null && requestAction == null)) return;
         String message = text.strip();
         if (!validMessage(message)) return;
         TutorRequest request = new TutorRequest(conversationId, eventId, message);
         pendingMessage = message;
+        pendingRequestId = UUID.randomUUID();
+        UUID requestId = pendingRequestId;
         retryMessage = null;
         transcript.append("\n" + (retrying ? "You (retry): " : "You: ") + message + "\n");
         prompt.setText("");
@@ -155,14 +177,21 @@ public final class TutorPanel extends JPanel {
         transcript.setCaretPosition(transcript.getDocument().getLength());
         try {
             // The controller must perform any service or network operation off the EDT.
-            askAction.accept(request);
+            if (requestAction != null) requestAction.accept(requestId, request);
+            else askAction.accept(request);
         } catch (RuntimeException failure) {
-            showError(request.conversationId(), "Could not request a tutor reply.");
+            showRequestError(requestId, "Could not request a tutor reply.");
         }
     }
 
     public void appendReply(TutorReply reply) {
+        if (requestAction != null) return;
+        appendReply(pendingRequestId, reply);
+    }
+
+    public void appendReply(UUID requestId, TutorReply reply) {
         Objects.requireNonNull(reply);
+        if (requestId == null || !requestId.equals(pendingRequestId)) return;
         if (!reply.conversationId().equals(conversationId) || pendingMessage == null) return;
         transcript.append("\nTutor: " + reply.answer() + "\n");
         if (!reply.grounded()) {
@@ -180,6 +209,7 @@ public final class TutorPanel extends JPanel {
             for (String followUp : reply.followUps()) transcript.append("• " + followUp + "\n");
         }
         pendingMessage = null;
+        pendingRequestId = null;
         retryMessage = null;
         busy = false;
         status.setText("Reply received.");
@@ -194,10 +224,15 @@ public final class TutorPanel extends JPanel {
 
     /** Allows an asynchronous controller to discard failures from a closed conversation. */
     public void showError(UUID replyConversationId, String message) {
-        if (!Objects.equals(conversationId, replyConversationId) || conversationId == null
-                || pendingMessage == null) return;
+        if (requestAction != null || !Objects.equals(conversationId, replyConversationId)) return;
+        showRequestError(pendingRequestId, message);
+    }
+
+    public void showRequestError(UUID requestId, String message) {
+        if (requestId == null || !requestId.equals(pendingRequestId) || pendingMessage == null) return;
         retryMessage = pendingMessage;
         pendingMessage = null;
+        pendingRequestId = null;
         busy = false;
         transcript.append("\nTutor error: " + (TextValidation.hasVisibleContent(message)
                 ? message : "Could not receive a tutor reply.") + "\n");
@@ -210,6 +245,7 @@ public final class TutorPanel extends JPanel {
     public void reset() {
         conversationId = null;
         eventId = null;
+        pendingRequestId = null;
         busy = false;
         pendingMessage = null;
         retryMessage = null;
@@ -226,7 +262,9 @@ public final class TutorPanel extends JPanel {
     private void refreshControls() {
         boolean active = conversationId != null;
         boolean waiting = active && (busy || pendingMessage != null);
-        boolean canAsk = active && !waiting && askAction != null;
+        boolean canAsk = active && !waiting && (askAction != null || requestAction != null);
+        if (canAsk && prompt.getText().strip().length() > MAX_MESSAGE_LENGTH) status.setText("Maximum 500 characters.");
+        else if ("Maximum 500 characters.".equals(status.getText())) status.setText(" ");
         prompt.setEnabled(canAsk);
         send.setEnabled(canAsk && validMessage(prompt.getText().strip()));
         retry.setEnabled(canAsk && retryMessage != null);

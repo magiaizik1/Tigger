@@ -105,6 +105,8 @@ public final class OnlineRoom {
         if (seats.size() >= lobby.seatCount()) throw new IllegalStateException("Room is full.");
         if (seats.containsKey(player.profileId()) || seats.values().stream().anyMatch(s -> s.player().color() == player.color()))
             throw new IllegalArgumentException("This profile or color already has a seat.");
+        if (seats.values().stream().anyMatch(s -> s.tokenHash() != null && s.tokenHash().equals(tokenHash)))
+            throw new IllegalArgumentException("Seat credential already exists.");
         Seat seat = new Seat(player.profileId(), player, tokenHash, true, now);
         seats.put(player.profileId(), seat);
         changed(now);
@@ -245,8 +247,10 @@ public final class OnlineRoom {
         Set<PlayerColor> voteColors = EnumSet.noneOf(PlayerColor.class);
         for (Seat seat : seats.values()) {
             PlayerColor color = seat.player().color();
-            if (seat.connected()) connected.add(color);
-            if (seat.player().kind() == PlayerKind.BOT || ready.contains(seat.profileId())) readyColors.add(color);
+            if (seat.player().kind() == PlayerKind.HUMAN) {
+                if (seat.connected()) connected.add(color);
+                if (ready.contains(seat.profileId())) readyColors.add(color);
+            }
             if (pauseVotes.contains(seat.profileId())) voteColors.add(color);
         }
         return new RoomSnapshot(code, roomVersion, started(), lobby, List.copyOf(players),

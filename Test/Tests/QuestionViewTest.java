@@ -395,4 +395,19 @@ class QuestionViewTest {
         }
     }
 
+    @Test void repeatedQuestionRejectsFeedbackFromEarlierOccurrence() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            QuestionView view = new QuestionView(i -> {});
+            QuestionDto question = new QuestionDto(1, TopicId.REQUIREMENTS, Difficulty.EASY, "Question",
+                    List.of("A", "B", "C", "D"));
+            UUID first = UUID.randomUUID(), second = UUID.randomUUID();
+            view.setTutorAction(id -> {});
+            view.showQuestion(question, first);
+            view.showQuestion(question, second);
+            view.showAnswerFeedback(new AnswerDto(1, 0, 0, true, 1), UUID.randomUUID(), first);
+            assertFalse(findButton(view, "Ask Tutor").isVisible());
+            view.showAnswerFeedback(new AnswerDto(1, 0, 0, true, 1), UUID.randomUUID(), second);
+            assertTrue(findButton(view, "Ask Tutor").isVisible());
+        });
+    }
 }

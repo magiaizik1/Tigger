@@ -44,8 +44,14 @@ public final class AccessibilityCoordinator {
         Objects.requireNonNull(value);
         onEdt(() -> {
             synchronized (this) {
+                boolean enableNarration = !profile.narration() && value.narration();
                 profile = value;
                 audio.configure(value);
+                if (enableNarration && lastSnapshot != null && audio.narrationAvailable()) {
+                    List<String> current = new ArrayList<>();
+                    addStateText(lastSnapshot, null, List.of(), current);
+                    if (!current.isEmpty()) audio.speak(String.join(" ", current), true);
+                }
             }
             applyVisuals(root, value);
         });
@@ -68,10 +74,14 @@ public final class AccessibilityCoordinator {
             else if (component instanceof BoardView board) board.setAccessProfile(value);
             else if (component instanceof GameFeedbackPanel feedback) feedback.setAccessProfile(value);
             else if (component instanceof SavedGamesPanel saved) saved.setAccessProfile(value);
+            else if (component instanceof ProfilePanel profiles) profiles.setAccessProfile(value);
         }
         for (JComponent component : ordinary) {
             appearances.get(component).apply(component, value);
             if (component instanceof DiceAnimationPanel dice) dice.setReducedMotion(value.reducedMotion());
+            if (component instanceof QuestionView question) question.setHighContrast(value.highContrast());
+            if (component instanceof LearningReportPanel report)
+                report.setVisualRefresh(() -> applyQuestionScale(report));
         }
         root.revalidate();
         root.repaint();
@@ -86,7 +96,7 @@ public final class AccessibilityCoordinator {
             return;
         }
         if (component instanceof BoardView || component instanceof GameFeedbackPanel
-                || component instanceof SavedGamesPanel) {
+                || component instanceof SavedGamesPanel || component instanceof ProfilePanel) {
             managed.add((JComponent) component);
             return;
         }
@@ -100,7 +110,7 @@ public final class AccessibilityCoordinator {
         for (Component child : parent.getComponents()) {
             if (child instanceof QuestionView || child instanceof TutorPanel
                     || child instanceof LearningReportPanel || child instanceof StudyTopicsPanel
-                    || child instanceof AccessibilityPanel) {
+                    || child instanceof AccessibilityPanel || child instanceof ProfilePanel) {
                 collect(child, ordinary, managed);
             } else if (child instanceof Container nested) {
                 collectEmbedded(nested, ordinary, managed);
@@ -131,8 +141,9 @@ public final class AccessibilityCoordinator {
             if (!announcedEvents.add(event.eventId())) continue;
             // Historical feedback must not reveal an answer to a newly pending question
             // with the very same question ID.
-            if (event.answer() != null && unanswered(state)
-                    && state.pending().question().id() == event.answer().questionId()) continue;
+            if (event.answer() != null && (unanswered(state)
+                    || !event.eventId().equals(state.lastAnswerEventId()))) continue;
+            if (event.kind() == EventKind.TURN_CHANGED && event.actor() != state.activePlayer()) continue;
             fresh.add(event);
         }
         // A reconnect can carry a long recent-event window. Announce only the
@@ -145,7 +156,11 @@ public final class AccessibilityCoordinator {
 
         addStateText(state, previous, fresh, spoken);
         if (profile.narration() && audio.narrationAvailable()) {
-            if (!spoken.isEmpty()) audio.speak(String.join(" ", spoken), newGame);
+            boolean replace = newGame || previous.activePlayer() != state.activePlayer()
+                    || !Objects.equals(previous.pending(), state.pending())
+                    || previous.phase() != state.phase() || previous.paused() != state.paused();
+            if (!spoken.isEmpty()) audio.speak(String.join(" ", spoken), replace);
+            else if (replace) audio.stop();
         } else if (profile.sound()) {
             for (GameEvent event : fresh) audio.play(event.kind(), event.answer() == null
                     ? null : event.answer().correct());
@@ -367,11 +382,15 @@ public final class AccessibilityCoordinator {
     private static final class ServiceAudio implements Audio {
         private final SpeechService speech;
         private final SoundService sound;
+        private final java.util.concurrent.atomic.AtomicLong speechEpoch = new java.util.concurrent.atomic.AtomicLong();
+        private volatile boolean narrationEnabled;
         ServiceAudio(SpeechService speech, SoundService sound) {
             this.speech = Objects.requireNonNull(speech);
             this.sound = Objects.requireNonNull(sound);
         }
         @Override public void configure(AccessProfile value) {
+            if (narrationEnabled && !value.narration()) speechEpoch.incrementAndGet();
+            narrationEnabled = value.narration();
             speech.setEnabled(value.narration());
             sound.setEnabled(value.sound());
             // Narration takes priority while enabled and available. If it is
@@ -380,11 +399,17 @@ public final class AccessibilityCoordinator {
         }
         @Override public boolean narrationAvailable() { return speech.isAvailable(); }
         @Override public void speak(String text, boolean replace) {
-            if (replace) speech.replaceWith(text); else speech.speak(text);
+            long ticket = replace ? speechEpoch.incrementAndGet() : speechEpoch.get();
+            var idle = sound.whenIdle().toCompletableFuture();
+            Runnable announce = () -> {
+                if (!narrationEnabled || ticket != speechEpoch.get()) return;
+                if (replace) speech.replaceWith(text); else speech.speak(text);
+            };
+            if (idle.isDone()) announce.run(); else idle.thenRunAsync(announce);
         }
         @Override public void play(EventKind kind, Boolean correct) {
             if (correct == null) sound.play(kind); else sound.play(kind, correct);
         }
-        @Override public void stop() { speech.stop(); sound.stop(); }
+        @Override public void stop() { speechEpoch.incrementAndGet(); speech.stop(); sound.stop(); }
     }
 }

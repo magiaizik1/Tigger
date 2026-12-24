@@ -27,9 +27,11 @@ public final class WebLauncher implements AutoCloseable {
 
     public synchronized URI start(InetSocketAddress address) {
         Objects.requireNonNull(address);
+        InetAddress bind=address.getAddress();
+        if(bind==null || !(bind.isLoopbackAddress()||bind.isSiteLocalAddress()))
+            throw new IllegalArgumentException("Bind to localhost or a private LAN address.");
         if(server!=null && server.isRunning())return server.baseUri();
-        if(server==null)compose();
-        try{return server.start(address);}
+        try{if(server==null)compose();return server.start(address);}
         catch(RuntimeException failure){stop();throw failure;}
     }
 
@@ -39,7 +41,7 @@ public final class WebLauncher implements AutoCloseable {
         QuestionRepository questions=DefaultQuestionRepository.getInstance();
         CourseCorpus corpus=CourseCorpus.loadBundled();
         LearningAnalyticsService learning=new LearningAnalyticsService(root.resolve("learning.sqlite"));
-        AchievementService achievements=new AchievementService(root.resolve("achievements.sqlite"),clock);
+        AchievementService achievements=new AchievementService(root.resolve("learning.sqlite"),clock);
         EngineFactory factory=new EngineFactory(questions,clock,System::nanoTime,learning);
         TournamentService tournaments=new TournamentService(root.resolve("tournaments"),factory,achievements);
         // Explicit room saves and coordinator checkpoints have separate repositories
@@ -67,7 +69,7 @@ public final class WebLauncher implements AutoCloseable {
 
     public synchronized void stop(){
         if(server!=null){server.stop();server=null;}
-        if(io!=null){io.shutdown();try{if(!io.awaitTermination(5,TimeUnit.SECONDS))io.shutdownNow();}
+        if(io!=null){io.shutdown();try{if(!io.awaitTermination(5,TimeUnit.SECONDS)){io.shutdownNow();System.getLogger(getClass().getName()).log(System.Logger.Level.WARNING,"Storage shutdown timed out; pending work may not have completed.");}}
             catch(InterruptedException e){io.shutdownNow();Thread.currentThread().interrupt();}finally{io=null;}}
     }
     @Override public void close(){stop();}

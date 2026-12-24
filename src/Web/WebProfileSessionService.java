@@ -25,6 +25,8 @@ import java.util.concurrent.locks.ReentrantLock;
 
 /** Server-owned profile credentials, separate from a room's seat credentials. */
 public final class WebProfileSessionService {
+    private static final int MAX_PROFILES = 10_000;
+    private static final long MAX_STORE_BYTES = 2_000_000;
     private static final String VERSION = "TIGGER_PROFILE_SESSIONS_1";
     private static final ConcurrentHashMap<Path, ReentrantLock> LOCKS = new ConcurrentHashMap<>();
 
@@ -55,6 +57,7 @@ public final class WebProfileSessionService {
     /** Returns the raw credential once, after its hash is durably stored. */
     public ProfileReceipt register(String name, String avatarId, String tokenStyle) {
         return locked(() -> {
+            if (hashedTokens.size() >= MAX_PROFILES) throw new IllegalStateException("Profile capacity reached.");
             String token;
             String hash;
             do {
@@ -124,6 +127,7 @@ public final class WebProfileSessionService {
     private Map<String, UUID> read() throws IOException {
         BufferedReader opened;
         try {
+            if (Files.size(sessionStore) > MAX_STORE_BYTES) throw new IOException("Profile session store exceeds limit.");
             opened = Files.newBufferedReader(sessionStore, StandardCharsets.UTF_8);
         } catch (NoSuchFileException missing) {
             return Map.of();
@@ -134,6 +138,7 @@ public final class WebProfileSessionService {
             Set<UUID> profiles = new HashSet<>();
             String line;
             while ((line = reader.readLine()) != null) {
+                if (entries.size() >= MAX_PROFILES) throw new IOException("Profile session capacity exceeded.");
                 String[] fields = line.split("\t", -1);
                 if (fields.length != 2 || !fields[0].matches("[0-9a-f]{64}"))
                     throw new IOException("Invalid stored profile credential.");
@@ -167,7 +172,8 @@ public final class WebProfileSessionService {
             }
             Files.move(temp, sessionStore, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } finally {
-            Files.deleteIfExists(temp);
+            try { Files.deleteIfExists(temp); }
+            catch (IOException cleanup) { System.getLogger(getClass().getName()).log(System.Logger.Level.WARNING, "Could not remove profile session temporary file."); }
         }
     }
 

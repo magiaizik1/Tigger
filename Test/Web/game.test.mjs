@@ -92,7 +92,7 @@ const RED={profileId:'p1',name:'Magi',color:'RED',kind:'HUMAN'};
 const BLUE={profileId:'p2',name:'Roni',color:'BLUE',kind:'HUMAN'};
 const game=(version=1,more={})=>({gameId:'game-1',version,difficulty:'EASY',players:[RED,BLUE],
     activePlayer:'RED',phase:'WAITING_FOR_ROLL',allowedCommands:['ROLL'],legalMoves:[],pending:null,
-    ranking:[],paused:false,abandoned:false,elapsedMillis:0,...more});
+    cells:[],tokens:[],lastAnswer:null,lastAnswerEventId:null,ranking:[],paused:false,abandoned:false,elapsedMillis:0,...more});
 const room=(version=1,more={})=>({code:'ABC123',roomVersion:version,started:true,game:game(version),
     pauseVotes:[],recentEvents:[],...more});
 let root, handle, calls, poll, response;
@@ -141,4 +141,22 @@ test('conflicted command applies the authoritative snapshot without retry',async
 test('destroy aborts the polling connection and clears active dispatcher',async()=>{
     mount();handle.destroy();assert.equal(poll.signal.aborted,true);
     await assert.rejects(()=>dispatchCommand('ROLL'),/No active game/);
+});
+
+test('malformed higher versions do not poison the last valid snapshot',async()=>{
+    mount();
+    assert.equal(poll.callback(room(99,{game:game(99,{players:null})})),false);
+    assert.equal(poll.callback(room(2,{game:game(2,{activePlayer:'BLUE'})})),true);
+    assert.match(root.textContent,/Roni/);
+    assert.equal(await dispatchCommand('ROLL'),false);
+});
+test('a delayed command response cannot replace a newer poll',async()=>{
+    mount(); let resolve;
+    response=()=>new Promise(r=>{resolve=r;});
+    const command=dispatchCommand('ROLL');
+    assert.equal(poll.callback(room(3,{game:game(3,{activePlayer:'BLUE'})})),true);
+    resolve({accepted:true,snapshot:game(2),events:[]});
+    assert.equal(await command,true);
+    assert.match(root.textContent,/Roni/);
+    assert.equal(await dispatchCommand('ROLL'),false);
 });

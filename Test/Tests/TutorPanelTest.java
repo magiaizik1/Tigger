@@ -188,4 +188,26 @@ class TutorPanelTest {
         }
         return null;
     }
+    @Test void delayedCallbacksCannotCompleteNewRequestAfterRetry() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            TutorPanel panel = new TutorPanel();
+            List<UUID> ids = new ArrayList<>();
+            List<TutorRequest> requests = new ArrayList<>();
+            panel.setRequestAction((id, request) -> {ids.add(id); requests.add(request);});
+            panel.open(UUID.randomUUID(), QUESTION);
+            ask(panel, "Explain.");
+            panel.showRequestError(ids.getFirst(), "Failed.");
+            component(panel, "tutorRetry", JButton.class).doClick(0);
+            assertNotEquals(ids.getFirst(), ids.getLast());
+            assertEquals(requests.getFirst(), requests.getLast());
+            UUID conversation = requests.getFirst().conversationId();
+            panel.appendReply(ids.getFirst(), new TutorReply(conversation, "Old reply.", List.of(), false, List.of()));
+            panel.showRequestError(ids.getFirst(), "Old error.");
+            panel.setBusy(ids.getFirst(), false);
+            assertFalse(transcript(panel).getText().contains("Old reply."));
+            assertFalse(transcript(panel).getText().contains("Old error."));
+            panel.appendReply(ids.getLast(), new TutorReply(conversation, "Current response.", List.of(), false, List.of()));
+            assertTrue(transcript(panel).getText().contains("Current response."));
+        });
+    }
 }

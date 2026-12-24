@@ -45,4 +45,12 @@ class OnlineJsonCodecTest {
         assertThrows(IllegalArgumentException.class,()->codec.decode("{\"answerIndex\":1.5}",OnlineServer.PracticeAnswer.class));
         assertThrows(IllegalArgumentException.class,()->codec.decode("[".repeat(100)+"]".repeat(100),OnlineServer.Empty.class));
     }
+    @Test void invalidNullsAndOversizedOutputAreValidationErrors() {
+        assertThrows(IllegalArgumentException.class, () -> codec.decode("null", OnlineServer.Empty.class));
+        assertThrows(IllegalArgumentException.class, () -> codec.decode("null", Object.class));
+        assertThrows(IllegalArgumentException.class, () -> codec.decode(
+                "{\"topics\":[null],\"difficulty\":\"EASY\",\"count\":5}", OnlineServer.PracticeStart.class));
+        assertThrows(IllegalArgumentException.class, () -> codec.encode("<".repeat(200_000)));
+        assertThrows(IllegalArgumentException.class, () -> codec.encode(String.valueOf((char)0xd800)));
+    }
 }

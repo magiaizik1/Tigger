@@ -8,6 +8,29 @@ const SEAT_KEY = 'tigger.roomSeat.v1';
 const PROFILE_KEY = 'tigger.profileSession.v1';
 const terminal = snapshot => snapshot.abandoned || snapshot.phase === 'GAME_FINISHED';
 let activeGame;
+const validVersion = value => Number.isSafeInteger(value) && value >= 0;
+const strings = list => Array.isArray(list) && list.every(item => typeof item === 'string');
+const objects = list => Array.isArray(list) && list.every(item => item && typeof item === 'object' && !Array.isArray(item));
+function validGame(value) {
+    return value && typeof value.gameId === 'string' && value.gameId && validVersion(value.version)
+        && ['EASY','MEDIUM','HARD'].includes(value.difficulty) && typeof value.phase === 'string'
+        && objects(value.players) && value.players.every(p => typeof p.name === 'string' && typeof p.color === 'string')
+        && objects(value.cells) && objects(value.tokens) && objects(value.legalMoves)
+        && value.legalMoves.every(m => Number.isInteger(m.tokenId))
+        && strings(value.allowedCommands) && strings(value.ranking)
+        && typeof value.paused === 'boolean' && typeof value.abandoned === 'boolean'
+        && validVersion(value.elapsedMillis) && (value.lastAnswer == null) === (value.lastAnswerEventId == null)
+        && (value.pending == null || (typeof value.pending.eventId === 'string'
+            && typeof value.pending.requiresAck === 'boolean' && typeof value.pending.actor === 'string'
+            && strings(value.pending.opponents) && Array.isArray(value.pending.eligibleTokenIds)
+            && (value.pending.question == null || (Number.isInteger(value.pending.question.id)
+                && typeof value.pending.question.text === 'string' && strings(value.pending.question.options)
+                && value.pending.question.options.length === 4))));
+}
+function validRoom(value, code) {
+    return value && value.code === code && validVersion(value.roomVersion) && value.started === true
+        && validGame(value.game) && strings(value.pauseVotes) && objects(value.recentEvents);
+}
 
 function element(doc, tag, text, className) {
     const node = doc.createElement(tag);
@@ -40,13 +63,16 @@ export function renderGame(root, roomSnapshot, events = []) {
 }
 
 export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
-    if (!roomReceipt?.room?.game || !roomReceipt.token || !roomReceipt.color) throw new TypeError('A started room receipt is required.');
+    if (!roomReceipt || !validRoom(roomReceipt.room, roomReceipt.code) || !roomReceipt.token || !roomReceipt.color) throw new TypeError('A started room receipt is required.');
     activeGame?.destroy();
     const doc = root.ownerDocument;
     const life = new AbortController();
     let room = roomReceipt.room, game = room.game, profile = accessProfile;
     let waiting = false, connected = true, modules = null, moduleError = false;
     let questionPanelId = null;
+    let tutorLife;
+    let feedbackEventId = null;
+    let activeQuestionOccurrence = null;
     let lastBoardVersion = -1;
     const code = roomReceipt.code, token = roomReceipt.token, color = roomReceipt.color;
     const base = '/api/rooms/' + code;
@@ -54,6 +80,7 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
     const header = element(doc, 'header', undefined, 'game-header');
     const heading = element(doc, 'h2', 'Room ' + code);
     const state = element(doc, 'p', '', 'game-status'); state.setAttribute('role', 'status');
+    const timer = element(doc, 'span', '', 'game-timer');
     const feedback = element(doc, 'p', '', 'game-notice'); feedback.setAttribute('aria-live', 'polite');
     const setup = element(doc, 'div', undefined, 'game-toolbar');
     const reconnect = button(doc, 'Reconnect', () => roomAction('reconnect'), false, 'reconnect'); reconnect.hidden = true;
@@ -64,7 +91,7 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
         await roomAction('leave', {}, true);
     }, false, 'leave');
     setup.append(save, pause, reconnect, leave);
-    header.append(heading, state, setup, feedback);
+    header.append(heading, state, timer, setup, feedback);
     const body = element(doc, 'div', undefined, 'game-layout');
     const boardWrap = element(doc, 'div', undefined, 'board-scroll');
     boardWrap.setAttribute('aria-label', 'Game board'); boardWrap.dataset.accessBoardScroll = ''; boardWrap.tabIndex = 0;
@@ -87,13 +114,13 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
             && actor === color && game.allowedCommands.includes(type);
     }
     function acceptGame(next, events = []) {
-        if (!next || next.gameId !== game.gameId || next.version < game.version) return false;
+        if (!validGame(next) || !objects(events) || next.gameId !== game.gameId || next.version < game.version) return false;
         game = next;
         onAccessibleSnapshot(game, events);
         draw(); return true;
     }
     function acceptRoom(next, events = next?.recentEvents ?? []) {
-        if (!next || next.code !== code || next.roomVersion < room.roomVersion || next.game?.gameId !== game.gameId) return false;
+        if (!validRoom(next, code) || !objects(events) || next.roomVersion < room.roomVersion || next.game.gameId !== game.gameId) return false;
         if (next.game.version < game.version) return false;
         room = next; return acceptGame(next.game, events);
     }
@@ -134,9 +161,12 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
         const actorColor = game.pending?.actor ?? game.activePlayer;
         const player = game.players.find(p => p.color === actorColor);
         const seconds = Math.floor(game.elapsedMillis/1000);
-        state.textContent = terminal(game) ? (game.abandoned ? 'Game abandoned.' : 'Game finished.')
+        const statusText = terminal(game) ? (game.abandoned ? 'Game abandoned.' : 'Game finished.')
             : (game.paused ? 'Paused · ' : '') + (player ? player.name + ' (' + player.color + ') · ' : '')
-              + game.difficulty + ' · ' + Math.floor(seconds/60) + ':' + String(seconds%60).padStart(2,'0');
+              + game.difficulty;
+        if (state.textContent !== statusText) state.textContent = statusText;
+        const timeText = Math.floor(seconds/60) + ':' + String(seconds%60).padStart(2,'0');
+        if (timer.textContent !== timeText) timer.textContent = timeText;
         save.disabled = waiting || !connected;
         leave.disabled = waiting;
         pause.disabled = waiting || !connected || terminal(game);
@@ -190,9 +220,18 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
     function drawQuestion() {
         const question=game.pending?.question;
         const answered=game.lastAnswer;
-        const isFeedback=game.pending?.requiresAck && answered && game.lastAnswerEventId;
+        if (question && !game.pending.requiresAck) {
+            activeQuestionOccurrence = game.pending.eventId;
+            feedbackEventId = null;
+        }
+        const matchingAnswer = game.pending?.requiresAck && answered && game.lastAnswerEventId
+            && (game.pending.type==='QUESTION' || game.pending.eventId===activeQuestionOccurrence);
+        if (matchingAnswer) feedbackEventId = game.lastAnswerEventId;
+        else feedbackEventId = null;
+        const isFeedback = matchingAnswer && feedbackEventId;
         const key = isFeedback ? game.lastAnswerEventId : question ? game.pending.eventId : null;
         if (key !== questionPanelId) {
+            closeTutor();
             learning.replaceChildren(); questionPanelId = key;
             if (isFeedback) {
                 const currentEvent = game.lastAnswerEventId;
@@ -202,11 +241,18 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
         }
         if (question && !isFeedback) for(const control of learning.querySelectorAll('button,input,select')) control.disabled=!can('ANSWER');
     }
+    function closeTutor(){if(tutorLife){tutorLife.abort();tutorLife=undefined;report.replaceChildren();}}
     function showTutor(eventId) {
-        if (!game.lastAnswer || game.lastAnswerEventId!==eventId || !game.pending?.requiresAck) return;
+        if (!game.lastAnswer || game.lastAnswerEventId!==eventId || !game.pending?.requiresAck || feedbackEventId!==eventId) return;
+        closeTutor();
+        const current=new AbortController(); tutorLife=current;
         const panel=element(doc,'section',undefined,'tutor-panel'); report.replaceChildren(panel);
-        modules.learning.mountTutor(panel,request=>api.request(base+'/tutor','POST',
-            {...request,eventId},token,{signal:life.signal}),()=>panel.remove());
+        modules.learning.mountTutor(panel,async request=>{
+            if(current.signal.aborted || game.lastAnswerEventId!==eventId)throw new Error('Tutor conversation closed.');
+            const reply=await api.request(base+'/tutor','POST',{...request,eventId},token,{signal:current.signal});
+            if(current.signal.aborted || game.lastAnswerEventId!==eventId)throw new Error('Tutor conversation closed.');
+            return reply;
+        },()=>{if(tutorLife===current)closeTutor();});
     }
     async function showReport() {
         try {
@@ -223,7 +269,7 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
             .catch(error=>{if(alive()&&!current.signal.aborted){connected=false;say(error.message||'Connection lost.');draw();}});
     }
     function destroy() {
-        life.abort();polling?.abort();stopAccessibleFeedback();
+        closeTutor();life.abort();polling?.abort();stopAccessibleFeedback();
         if(activeGame===handle)activeGame=undefined;frame.remove();
     }
     const handle={root,dispatch,acceptRoom,destroy,setAccessProfile(next){profile=next;lastBoardVersion=-1;questionPanelId=null;
@@ -244,7 +290,7 @@ async function startApp(shell) {
     const accessHost=shell.querySelector('#access-settings');
     const api=apiDefault;
     let profile=storageGet(PROFILE_KEY), screen, gameReceipt, access, navEpoch=0;
-    let settings, extras;
+    let settings, extras, profileEpoch=0;
     const say=text=>{message.textContent=text;};
     const stop=()=>{screen?.destroy?.();screen=undefined;stopAccessibleFeedback();};
     const profileApi={...api,request:(path,method='GET',body=null,token=null,options={})=>
@@ -255,12 +301,17 @@ async function startApp(shell) {
     } else profile=null;
     access=loadAccessProfile(profile?.profile?.profileId??null);
     function refreshAccess(){
+        shell.dataset.highContrast=String(access.highContrast);
+        shell.style.setProperty('--shell-text-size',String(access.textPercent)+'%');
         settings?.();accessHost.replaceChildren();
         settings=mountAccessibility(accessHost,access,next=>{
-            saveAccessProfile(next,profile?.profile?.profileId??null); access=next;
+            if(!saveAccessProfile(next,profile?.profile?.profileId??null)){say('Could not save accessibility settings.');return;}
+            access=next;
+            shell.dataset.highContrast=String(access.highContrast);
+            shell.style.setProperty('--shell-text-size',String(access.textPercent)+'%');
             if(screen?.setAccessProfile)screen.setAccessProfile(access);
             else applyAccessProfile(root,access);
-            accessHost.hidden=true; shell.querySelector('#access-close').hidden=true;
+            closeSettings();
         });
     }
     function game(receipt){
@@ -270,15 +321,18 @@ async function startApp(shell) {
     }
     async function selectProfile(receipt){
         if(!receipt?.token)return;
+        const selection=++profileEpoch, navigation=navEpoch;
         try{
             const verified=await api.request('/api/profile','GET',null,receipt.token);
+            if(selection!==profileEpoch || navigation!==navEpoch)return;
             profile={profile:verified,token:receipt.token};storageSet(PROFILE_KEY,profile);
             access=loadAccessProfile(verified.profileId);refreshAccess();show('lobby');
-        }catch(error){say(error.message);}
+        }catch(error){if(selection===profileEpoch && navigation===navEpoch)say(error.message);}
     }
     async function show(name){
         if(gameReceipt&&name!=='game'&&!globalThis.confirm('Return to the menu? You can reconnect from the lobby.'))return;
-        const epoch=++navEpoch;stop();gameReceipt=null;root.replaceChildren();say('');
+        const epoch=++navEpoch;profileEpoch++;stop();gameReceipt=null;root.replaceChildren();say('');
+        shell.querySelectorAll('[data-screen]').forEach(node=>{if(node.dataset.screen===name)node.setAttribute('aria-current','page');else node.removeAttribute('aria-current');});
         applyAccessProfile(root,access);
         if(name==='lobby'){
             screen=mountLobby(root,api,game,{profileSession:profile,onProfileRequired:()=>show('profile')});return;
@@ -303,10 +357,14 @@ async function startApp(shell) {
         }catch(error){if(epoch===navEpoch)say('Unable to open this screen. '+(error.message??''));}
     }
     shell.querySelectorAll('[data-screen]').forEach(node=>node.addEventListener('click',()=>show(node.dataset.screen)));
-    shell.querySelector('#access-button').addEventListener('click',()=>{
-        accessHost.hidden=!accessHost.hidden;shell.querySelector('#access-close').hidden=accessHost.hidden;if(!accessHost.hidden)refreshAccess();
+    const accessButton=shell.querySelector('#access-button'), accessClose=shell.querySelector('#access-close');
+    function closeSettings(){accessHost.hidden=true;accessClose.hidden=true;accessButton.setAttribute('aria-expanded','false');accessButton.focus();}
+    accessButton.addEventListener('click',()=>{
+        if(!accessHost.hidden){closeSettings();return;}
+        accessHost.hidden=false;accessClose.hidden=false;accessButton.setAttribute('aria-expanded','true');
+        refreshAccess();accessHost.querySelector('input,select,button')?.focus();
     });
-    shell.querySelector('#access-close').addEventListener('click',()=>{accessHost.hidden=true;shell.querySelector('#access-close').hidden=true;});
+    accessClose.addEventListener('click',closeSettings);
     globalThis.addEventListener('pagehide',()=>{stop();settings?.();});
     refreshAccess();show('lobby');
 }

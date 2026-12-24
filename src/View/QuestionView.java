@@ -65,6 +65,7 @@ public final class QuestionView extends JPanel {
 
     private final JTextArea context = new JTextArea();
     private final JTextArea topicLabel = new JTextArea();
+    private final JTextArea shortcutHint = new JTextArea("Keys 1–4: choose an answer.");
     private final JButton tutorButton = new JButton("Ask Tutor");
     private final JLabel feedback = new JLabel(" ");
     private final JButton continueButton = new JButton("Continue");
@@ -79,6 +80,8 @@ public final class QuestionView extends JPanel {
     private Runnable continueAction;
     private QuestionDto bonusQuestion;
     private UUID answeredEventId;
+    private UUID questionOccurrence;
+    private boolean highContrast;
     private Consumer<UUID> tutorAction;
     private Function<TopicId, String> topicLabeler = topic -> topic.name().replace('_', ' ');
 
@@ -120,6 +123,15 @@ public final class QuestionView extends JPanel {
         topicLabel.setVisible(false);
         content.add(context);
         content.add(topicLabel);
+        shortcutHint.setEditable(false);
+        shortcutHint.setFocusable(false);
+        shortcutHint.setOpaque(false);
+        shortcutHint.setLineWrap(true);
+        shortcutHint.setWrapStyleWord(true);
+        shortcutHint.setForeground(MUTED);
+        shortcutHint.setFont(context.getFont());
+        shortcutHint.setVisible(false);
+        content.add(shortcutHint);
         content.add(prompt);
         for (int index = 0; index < answers.length; index++) {
             int selectedIndex = index;
@@ -186,7 +198,7 @@ public final class QuestionView extends JPanel {
         footer.setOpaque(false);
         footer.add(tutorButton, BorderLayout.NORTH);
         footer.add(feedback, BorderLayout.CENTER);
-        footer.add(continueButton, BorderLayout.EAST);
+        footer.add(continueButton, BorderLayout.SOUTH);
         add(footer, BorderLayout.SOUTH);
         closeQuestion();
     }
@@ -241,6 +253,7 @@ public final class QuestionView extends JPanel {
             button.setForeground(TEXT);
             button.setEnabled(true);
         }
+        refreshContrast();
         setVisible(true);
         scroll.getViewport().setViewPosition(new Point());
         content.revalidate();
@@ -250,9 +263,15 @@ public final class QuestionView extends JPanel {
 
     /** A bonus question carries no correct option until the controller confirms the answer. */
     public void showQuestion(QuestionDto question) {
+        showQuestion(question, null);
+    }
+
+    /** Controllers with asynchronous feedback must supply the stable question occurrence. */
+    public void showQuestion(QuestionDto question, UUID occurrenceId) {
         Objects.requireNonNull(question, "question");
         showQuestion(question.text(), question.options());
         bonusQuestion = question;
+        questionOccurrence = occurrenceId;
         updateTopicLabel();
         for (int i = 0; i < answers.length; i++) {
             getInputMap(WHEN_ANCESTOR_OF_FOCUSED_COMPONENT)
@@ -267,14 +286,22 @@ public final class QuestionView extends JPanel {
     public void showAnswerFeedback(AnswerDto answer, UUID eventId) {
         Objects.requireNonNull(answer, "answer");
         Objects.requireNonNull(eventId, "answered event ID");
-        // The controller must check the active event identity, including repeated question IDs.
+        showAnswerFeedback(answer, eventId, null);
+    }
+
+    public void showAnswerFeedback(AnswerDto answer, UUID eventId, UUID occurrenceId) {
+        Objects.requireNonNull(answer, "answer");
+        Objects.requireNonNull(eventId, "answered event ID");
+        if (!Objects.equals(questionOccurrence, occurrenceId)) return;
         if (bonusQuestion == null || !isVisible() || answer.questionId() != bonusQuestion.id()
                 || answeredEventId != null) return;
         correctOption = answer.correctIndex();
         selectedOption = answer.selectedIndex();
         answeredEventId = eventId;
+        shortcutHint.setVisible(false);
         showFeedback(answer.correct());
         updateTutorButton();
+        if (tutorButton.isEnabled()) tutorButton.requestFocusInWindow();
     }
 
     public void setTutorAction(Consumer<UUID> action) {
@@ -290,6 +317,7 @@ public final class QuestionView extends JPanel {
     private void updateTopicLabel() {
         topicLabel.setText(bonusQuestion == null ? "" : "Topic: " + topicLabeler.apply(bonusQuestion.topic()));
         topicLabel.setVisible(bonusQuestion != null);
+        shortcutHint.setVisible(bonusQuestion != null && answeredEventId == null);
         content.revalidate();
         revalidate();
         repaint();
@@ -315,6 +343,7 @@ public final class QuestionView extends JPanel {
         }
         bonusQuestion = null;
         answeredEventId = null;
+        questionOccurrence = null;
         for (int i = 0; i < answers.length; i++) {
             getInputMap(WHEN_ANCESTOR_OF_FOCUSED_COMPONENT)
                     .remove(KeyStroke.getKeyStroke(KeyEvent.VK_1 + i, 0));
@@ -341,6 +370,22 @@ public final class QuestionView extends JPanel {
             correctAnswer.scrollRectToVisible(new Rectangle(0, 0, correctAnswer.getWidth(),
                     correctAnswer.getHeight()));
         }
+        refreshContrast();
+    }
+
+    /** Preserve high-contrast colors during in-place question state updates. */
+    public void setHighContrast(boolean enabled) {
+        highContrast = enabled;
+        refreshContrast();
+    }
+
+    private void refreshContrast() {
+        if (!highContrast) return;
+        feedback.setForeground(Color.WHITE);
+        for (AnswerButton button : answers) {
+            button.setBackground(Color.BLACK);
+            button.setForeground(Color.WHITE);
+        }
     }
 
     public void disableAnswers() {
@@ -349,11 +394,13 @@ public final class QuestionView extends JPanel {
             button.setBackground(DISABLED_BUTTON);
             button.setForeground(MUTED);
         }
+        refreshContrast();
     }
 
     public void showContinue(Runnable action) {
         continueAction = Objects.requireNonNull(action, "action");
         continueButton.setVisible(true);
+        continueButton.requestFocusInWindow();
     }
 
     public void closeQuestion() {
