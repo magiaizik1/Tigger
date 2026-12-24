@@ -23,7 +23,8 @@ public final class GameFeedbackPanel extends JPanel {
     private final JButton back = new JButton("Return");
     private GameSnapshot current;
     private Runnable replayAction, reportAction, returnAction;
-    private boolean saved, saving;
+    private long savedVersion = -1;
+    private boolean saving;
     private AccessProfile profile = AccessProfile.defaults();
 
     public GameFeedbackPanel() {
@@ -65,7 +66,7 @@ public final class GameFeedbackPanel extends JPanel {
         }
         boolean newGame = current == null || !current.gameId().equals(snapshot.gameId());
         if (!newGame && snapshot.version() < current.version()) return;
-        if (newGame) { saved = saving = false; saveStatus.setText(" "); }
+        if (newGame || snapshot.version() != current.version()) clearSaveStatus();
         current = snapshot;
         duration.setText("Active time: " + time(snapshot.elapsedMillis()) + "  •  " + snapshot.difficulty());
         if (snapshot.phase() == TurnPhase.GAME_FINISHED && !snapshot.ranking().isEmpty()) {
@@ -139,19 +140,52 @@ public final class GameFeedbackPanel extends JPanel {
     public void setReportAction(Runnable action) { reportAction = action; updateActions(); }
     public void setReturnAction(Runnable action) { returnAction = action; updateActions(); }
 
-    public void showSavePending(UUID gameId) { updateSave(gameId, "Saving game...", false, true); }
-    public void showSaveSuccess(UUID gameId) { updateSave(gameId, "Game saved.", true, false); }
-    public void showSaveError(UUID gameId, String message) {
-        updateSave(gameId, "Game not saved: " + Objects.requireNonNull(message), false, false);
+    /**
+     * Every storage callback must identify the version captured when the save
+     * started, not the version that happens to be displayed on completion.
+     * The controller publishes the snapshot before reporting its save state.
+     */
+    public void showSavePending(UUID gameId, long version) {
+        updateSave(gameId, version, "Saving game...", false, true);
     }
 
-    private void updateSave(UUID id, String message, boolean success, boolean pending) {
+    public void showSaveSuccess(UUID gameId, long version) {
+        updateSave(gameId, version, "Game saved.", true, false);
+    }
+
+    public void showSaveError(UUID gameId, long version, String message) {
+        updateSave(gameId, version, "Game not saved: " + Objects.requireNonNull(message), false, false);
+    }
+
+    private void updateSave(UUID id, long version, String message, boolean success, boolean pending) {
         if (!SwingUtilities.isEventDispatchThread()) {
-            SwingUtilities.invokeLater(() -> updateSave(id, message, success, pending)); return;
+            SwingUtilities.invokeLater(() -> updateSave(id, version, message, success, pending)); return;
         }
-        if (current == null || !current.gameId().equals(id)) return;
-        saved = success; saving = pending;
+        if (current == null || !current.gameId().equals(id) || current.version() != version) return;
+        savedVersion = success ? version : -1;
+        saving = pending;
         saveStatus.setText(message); saveStatus.setToolTipText(message);
+        updateActions();
+    }
+
+    private void clearSaveStatus() {
+        savedVersion = -1;
+        saving = false;
+        saveStatus.setText(" ");
+        saveStatus.setToolTipText(null);
+    }
+
+    /** Called when the host leaves snapshot mode, even if it later resumes the same game. */
+    void clearSession() {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(this::clearSession); return;
+        }
+        current = null;
+        clearSaveStatus();
+        status.setText("Waiting for game");
+        status.setToolTipText(null);
+        duration.setText("Active time: 00:00");
+        renderRanking();
         updateActions();
     }
 
@@ -160,7 +194,7 @@ public final class GameFeedbackPanel extends JPanel {
     }
 
     private void updateActions() {
-        replay.setEnabled(terminal() && saved && !saving && replayAction != null);
+        replay.setEnabled(terminal() && savedVersion == current.version() && !saving && replayAction != null);
         report.setEnabled(current != null && reportAction != null);
         back.setEnabled(!saving && returnAction != null);
     }

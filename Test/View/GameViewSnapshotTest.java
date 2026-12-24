@@ -105,9 +105,9 @@ class GameViewSnapshotTest {
             view.renderSnapshot(frame(GAME,1,PlayerColor.RED,TurnPhase.WAITING_FOR_ROLL,false,Set.of(),null),List.of());
             button(view,"Save game").doClick(0); button(view,"Accessibility").doClick(0);
             assertEquals(1,saved.get()); assertEquals(1,access.get());
-            view.showSavePending(GAME); assertFalse(button(view,"Save game").isEnabled());
-            view.showSaveSuccess(OTHER); assertTrue(view.isSavePending());
-            view.showSaveSuccess(GAME); assertFalse(view.isSavePending());
+            view.showSavePending(GAME, 1); assertFalse(button(view,"Save game").isEnabled());
+            view.showSaveSuccess(OTHER, 1); assertTrue(view.isSavePending());
+            view.showSaveSuccess(GAME, 1); assertFalse(view.isSavePending());
             assertTrue(visibleLabel(view,"Game saved."));
         });
     }
@@ -122,11 +122,86 @@ class GameViewSnapshotTest {
             assertTrue(view.isResultDisplayed());
             assertTrue(visibleLabel(view,"Congratulations! Winner: Ofri (RED)"));
             assertFalse(button(view,"Replay").isEnabled());
-            view.showSaveSuccess(GAME);
+            view.showSaveSuccess(GAME, 2);
             button(view,"Replay").doClick(0); assertEquals(1,replay.get());
             view.renderSnapshot(frame(OTHER,0,PlayerColor.RED,TurnPhase.WAITING_FOR_ROLL,false,Set.of(),null),List.of());
             assertFalse(view.isResultDisplayed());
             assertTrue(visibleLabel(view,"Ofri's turn"));
+        });
+    }
+
+    @Test void intermediateSaveStatusIsClearedOnLaterVersionIncludingTerminalState() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            GameView view = new GameView();
+            view.setAccessProfile(profile());
+            view.setReplayAction(() -> {});
+            view.renderSnapshot(frame(GAME, 10, PlayerColor.RED, TurnPhase.WAITING_FOR_ROLL,
+                    false, Set.of(), null), List.of());
+            view.showSaveSuccess(GAME, 10);
+            assertTrue(visibleLabel(view, "Game saved."));
+            view.renderSnapshot(frame(GAME, 11, PlayerColor.RED, TurnPhase.WAITING_FOR_ROLL,
+                    false, Set.of(), null), List.of());
+            assertFalse(visibleLabel(view, "Game saved."));
+            view.renderSnapshot(frame(GAME, 20, PlayerColor.RED, TurnPhase.GAME_FINISHED,
+                    false, Set.of(), ROLL), List.of());
+            assertFalse(button(view, "Replay").isEnabled());
+        });
+    }
+
+    @Test void versionedSaveCallbacksKeepGameplayAndFeedbackStatusInSync() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            GameView view = new GameView();
+            view.setAccessProfile(profile());
+            view.setSaveAction(() -> {});
+            view.setReplayAction(() -> {});
+            view.renderSnapshot(frame(GAME, 10, PlayerColor.RED, TurnPhase.WAITING_FOR_ROLL,
+                    false, Set.of(), null), List.of());
+            view.showSavePending(GAME, 10);
+            assertTrue(view.isSavePending());
+            view.renderSnapshot(frame(GAME, 11, PlayerColor.RED, TurnPhase.WAITING_FOR_ROLL,
+                    false, Set.of(), null), List.of());
+            assertFalse(view.isSavePending());
+            assertTrue(button(view, "Save game").isEnabled());
+            view.showSavePending(GAME, 11);
+            view.showSaveSuccess(GAME, 10);
+            view.showSaveError(GAME, 10, "old error");
+            assertTrue(view.isSavePending());
+            assertTrue(visibleLabel(view, "Saving game..."));
+            assertFalse(button(view, "Save game").isEnabled());
+
+            view.renderSnapshot(frame(GAME, 20, PlayerColor.RED, TurnPhase.GAME_FINISHED,
+                    false, Set.of(), ROLL), List.of());
+            assertFalse(view.isSavePending());
+            view.showSavePending(GAME, 20);
+            view.showSaveSuccess(GAME, 11);
+            view.showSaveSuccess(); // legacy MVC callback must not confirm a snapshot save
+            assertTrue(view.isSavePending());
+            assertFalse(button(view, "Replay").isEnabled());
+            assertTrue(visibleLabel(view, "Saving game..."));
+
+            view.showSaveSuccess(GAME, 20);
+            assertTrue(button(view, "Replay").isEnabled());
+            view.showSaveError(GAME, 11, "late error");
+            view.showSavePending(GAME, 11);
+            assertFalse(view.isSavePending());
+            assertTrue(button(view, "Replay").isEnabled());
+            assertTrue(visibleLabel(view, "Game saved."));
+        });
+    }
+
+    @Test void reopeningSnapshotModeDoesNotReusePreviousDisplayedSaveStatus() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            GameView view = new GameView();
+            view.setAccessProfile(profile());
+            view.setReplayAction(() -> {});
+            var finalFrame = frame(GAME, 20, PlayerColor.RED, TurnPhase.GAME_FINISHED, false, Set.of(), ROLL);
+            view.renderSnapshot(finalFrame, List.of());
+            view.showSaveSuccess(GAME, 20);
+            assertTrue(button(view, "Replay").isEnabled());
+            view.resetResultDisplay();
+            view.renderSnapshot(finalFrame, List.of());
+            assertFalse(visibleLabel(view, "Game saved."));
+            assertFalse(button(view, "Replay").isEnabled());
         });
     }
 

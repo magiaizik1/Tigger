@@ -37,14 +37,75 @@ class GameFeedbackPanelTest {
             p.setReplayAction(calls::incrementAndGet);
             p.render(snapshot(GAME, 1, 2, TurnPhase.GAME_FINISHED, false, false), List.of());
             assertFalse(button(p, "Replay").isEnabled());
-            p.showSavePending(GAME);
+            p.showSavePending(GAME, 1);
             assertFalse(button(p, "Replay").isEnabled());
-            p.showSaveError(GAME, "disk unavailable");
+            p.showSaveError(GAME, 1, "disk unavailable");
             assertTrue(labels(p).contains("Game not saved: disk unavailable"));
             assertFalse(button(p, "Replay").isEnabled());
-            p.showSaveSuccess(GAME);
+            p.showSaveSuccess(GAME, 1);
             button(p, "Replay").doClick(0);
             assertEquals(1, calls.get());
+        });
+    }
+
+    @Test void intermediateSaveDoesNotEnableReplayForAnUnsavedTerminalVersion() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            for (boolean abandoned : List.of(false, true)) {
+                GameFeedbackPanel panel = new GameFeedbackPanel();
+                panel.setReplayAction(() -> {});
+                panel.render(snapshot(GAME, 10, 2, TurnPhase.WAITING_FOR_ROLL, false, false), List.of());
+                panel.showSaveSuccess(GAME, 10);
+                assertTrue(labels(panel).contains("Game saved."));
+                panel.render(snapshot(GAME, 20, 2,
+                        abandoned ? TurnPhase.RESOLVING : TurnPhase.GAME_FINISHED, false, abandoned), List.of());
+                assertFalse(labels(panel).contains("Game saved."));
+                assertFalse(button(panel, "Replay").isEnabled());
+                panel.showSaveSuccess(GAME, 20);
+                assertTrue(button(panel, "Replay").isEnabled());
+            }
+        });
+    }
+
+    @Test void lateCallbacksCannotConfirmOrOverwriteTheCurrentTerminalSave() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            GameFeedbackPanel panel = new GameFeedbackPanel();
+            panel.setReplayAction(() -> {});
+            panel.render(snapshot(GAME, 10, 2, TurnPhase.WAITING_FOR_ROLL, false, false), List.of());
+            panel.showSavePending(GAME, 10);
+            panel.render(snapshot(GAME, 20, 2, TurnPhase.GAME_FINISHED, false, false), List.of());
+            panel.showSavePending(GAME, 20);
+            // Old success must not unlock Replay or clear a newer pending save.
+            panel.showSaveSuccess(GAME, 10);
+            panel.showSaveError(GAME, 10, "old error");
+            panel.showSaveSuccess(GAME, 21);  // unexpected future callback
+            assertTrue(labels(panel).contains("Saving game..."));
+            assertFalse(button(panel, "Replay").isEnabled());
+
+            panel.showSaveError(GAME, 20, "final error");
+            assertTrue(labels(panel).contains("Game not saved: final error"));
+            panel.showSavePending(GAME, 10);
+            assertTrue(labels(panel).contains("Game not saved: final error"));
+            panel.showSaveSuccess(GAME, 20);
+            assertTrue(button(panel, "Replay").isEnabled());
+
+            panel.showSaveError(GAME, 10, "late error");
+            panel.showSavePending(GAME, 10);
+            assertTrue(labels(panel).contains("Game saved."));
+            assertTrue(button(panel, "Replay").isEnabled());
+        });
+    }
+
+    @Test void sameVersionRefreshPreservesSaveConfirmationAndOlderSnapshotCannotClearIt() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            GameFeedbackPanel panel = new GameFeedbackPanel();
+            panel.setReplayAction(() -> {});
+            var finalFrame = snapshot(GAME, 20, 2, TurnPhase.GAME_FINISHED, false, false);
+            panel.render(finalFrame, List.of());
+            panel.showSaveSuccess(GAME, 20);
+            panel.render(finalFrame, List.of());
+            panel.render(snapshot(GAME, 19, 2, TurnPhase.WAITING_FOR_ROLL, false, false), List.of());
+            assertTrue(labels(panel).contains("Game saved."));
+            assertTrue(button(panel, "Replay").isEnabled());
         });
     }
 
@@ -54,7 +115,7 @@ class GameFeedbackPanelTest {
             p.setReplayAction(() -> {});
             p.render(snapshot(GAME, 1, 2, TurnPhase.GAME_FINISHED, false, false), List.of());
             p.render(snapshot(new UUID(0, 11), 0, 2, TurnPhase.WAITING_FOR_ROLL, false, false), List.of());
-            p.showSaveSuccess(GAME);
+            p.showSaveSuccess(GAME, 1);
             assertFalse(labels(p).contains("Game saved."));
             assertFalse(button(p, "Replay").isEnabled());
         });

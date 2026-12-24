@@ -1280,17 +1280,12 @@ private void animateDiceRoll() {
         repaint();
     }
 
-    public void showSavePending() {
-        onEdt(() -> { if (bonusSnapshot != null) showSavePending(bonusSnapshot.gameId());
-            else updateSaveStatus("Saving result...", true); });
-    }
-    public void showSaveSuccess() {
-        onEdt(() -> { if (bonusSnapshot != null) showSaveSuccess(bonusSnapshot.gameId());
-            else updateSaveStatus("Result saved.", false); });
-    }
+    // Original MVC result callbacks are only for the legacy history/CSV view.
+    // A snapshot save must use the explicit UUID + version overloads below.
+    public void showSavePending() { updateSaveStatus("Saving result...", true); }
+    public void showSaveSuccess() { updateSaveStatus("Result saved.", false); }
     public void showSaveError(String message) {
-        onEdt(() -> { if (bonusSnapshot != null) showSaveError(bonusSnapshot.gameId(), message);
-            else updateSaveStatus("Result not saved: " + message, false); });
+        updateSaveStatus("Result not saved: " + message, false);
     }
     private void updateSaveStatus(String message, boolean pending) {
         if (!SwingUtilities.isEventDispatchThread()) {
@@ -1360,11 +1355,10 @@ private void animateDiceRoll() {
                 displayedRoll = null;
                 observedRoll = null;
                 actionInstruction = null;
-                bonusSaving = false;
-                bonusSaveStatus.setText(" ");
                 showRules(false);
                 bonusDice.reset();
             }
+            if (newGame || previous.version() != state.version()) clearBonusSaveStatus();
             bonusSnapshot = state;
             displayedPhase = state.phase();
             displayedDifficulty = state.difficulty();
@@ -1575,29 +1569,46 @@ private void animateDiceRoll() {
         revalidate(); repaint();
     }
 
-    public void showSavePending(UUID gameId) { onEdt(() -> updateBonusSave(gameId, 0, "Saving game...")); }
-    public void showSaveSuccess(UUID gameId) { onEdt(() -> updateBonusSave(gameId, 1, "Game saved.")); }
-    public void showSaveError(UUID gameId, String message) {
-        onEdt(() -> updateBonusSave(gameId, 2, Objects.requireNonNull(message)));
+    /** Snapshot-mode callbacks must carry the version of the journal actually saved. */
+    public void showSavePending(UUID gameId, long version) {
+        onEdt(() -> updateBonusSave(gameId, version, 0, "Saving game..."));
     }
-    private void updateBonusSave(UUID id, int state, String message) {
-        if (bonusSnapshot == null || !bonusSnapshot.gameId().equals(id)) return;
+
+    public void showSaveSuccess(UUID gameId, long version) {
+        onEdt(() -> updateBonusSave(gameId, version, 1, "Game saved."));
+    }
+
+    public void showSaveError(UUID gameId, long version, String message) {
+        onEdt(() -> updateBonusSave(gameId, version, 2, Objects.requireNonNull(message)));
+    }
+
+    private void updateBonusSave(UUID id, long version, int state, String message) {
+        // Never infer a callback's version from the currently displayed snapshot.
+        if (bonusSnapshot == null || !bonusSnapshot.gameId().equals(id)
+                || bonusSnapshot.version() != version) return;
         bonusSaving = state == 0;
         bonusSaveStatus.setText(state == 2 ? "Game not saved: " + message : message);
         bonusSaveStatus.setToolTipText(bonusSaveStatus.getText());
         switch (state) {
-            case 0 -> bonusFeedback.showSavePending(id);
-            case 1 -> bonusFeedback.showSaveSuccess(id);
-            default -> bonusFeedback.showSaveError(id, message);
+            case 0 -> bonusFeedback.showSavePending(id, version);
+            case 1 -> bonusFeedback.showSaveSuccess(id, version);
+            default -> bonusFeedback.showSaveError(id, version, message);
         }
         applySnapshotControls();
+    }
+
+    private void clearBonusSaveStatus() {
+        bonusSaving = false;
+        bonusSaveStatus.setText(" ");
+        bonusSaveStatus.setToolTipText(null);
     }
 
     private void leaveSnapshotMode() {
         if (bonusSnapshot == null) return;
         displayBonusResult(false);
         bonusSnapshot = null;
-        bonusSaving = false;
+        clearBonusSaveStatus();
+        bonusFeedback.clearSession();
         bonusDice.reset();
         bonusDice.setVisible(false);
         legacyDiceResults.setVisible(true);
