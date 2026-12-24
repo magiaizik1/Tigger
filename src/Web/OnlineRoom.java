@@ -53,6 +53,37 @@ public final class OnlineRoom {
         replaceBots(lobby, now);
     }
 
+    /** Restore an authenticated, already-started room without issuing new credentials. */
+    static OnlineRoom restore(String code, UUID owner, LobbySpec lobby, GameEngine engine,
+                              Map<UUID, String> hashes, Set<UUID> readyProfiles, Set<UUID> votes,
+                              long savedVersion, Instant activity) {
+        Objects.requireNonNull(engine);
+        SessionSpec spec = engine.spec();
+        PlayerSpec host = spec.players().stream()
+                .filter(p -> p.profileId().equals(owner) && p.kind() == PlayerKind.HUMAN)
+                .findFirst().orElseThrow(() -> new IllegalArgumentException("Invalid saved owner."));
+        Set<UUID> humans = new HashSet<>();
+        for (PlayerSpec player : spec.players()) if (player.kind() == PlayerKind.HUMAN) humans.add(player.profileId());
+        Set<PlayerSpec> bots = new HashSet<>(spec.players().stream().filter(p -> p.kind() == PlayerKind.BOT).toList());
+        if (spec.mode() != GameMode.ONLINE || spec.difficulty() != lobby.difficulty()
+                || spec.players().size() != lobby.seatCount() || !bots.equals(new HashSet<>(lobby.bots()))
+                || !humans.equals(hashes.keySet()) || !humans.containsAll(readyProfiles)
+                || !humans.containsAll(votes) || new HashSet<>(hashes.values()).size() != hashes.size()
+                || savedVersion < 0) throw new IllegalArgumentException("Invalid saved room.");
+        OnlineRoom room = new OnlineRoom(code, host, lobby, hashes.get(owner), activity);
+        room.seats.clear();
+        for (PlayerSpec player : spec.players()) {
+            boolean bot = player.kind() == PlayerKind.BOT;
+            room.seats.put(player.profileId(), new Seat(player.profileId(), player,
+                    hashes.get(player.profileId()), bot, activity));
+        }
+        room.ready.addAll(readyProfiles);
+        room.pauseVotes.addAll(votes);
+        room.engine = engine;
+        room.roomVersion = Math.incrementExact(savedVersion);
+        return room;
+    }
+
     public String code() { return code; }
     public UUID ownerProfile() { return ownerProfile; }
     public synchronized boolean isMember(UUID id) { return seats.containsKey(id); }

@@ -123,6 +123,8 @@ public final class RoomRegistry {
      * After taking a room monitor, the service rechecks this before joining
      * or dispatching, so a concurrent expiry cannot leave an orphan session.
      */
+    List<OnlineRoom> roomsSnapshot() { return List.copyOf(rooms.values()); }
+
     boolean contains(OnlineRoom room) {
         return rooms.get(room.code()) == room;
     }
