@@ -27,8 +27,11 @@ public final class CourseCorpus {
     private final Map<Integer, QuestionDraft> explanations;
     private final Map<Integer, Passage> examples;
     private final TopicCatalog catalog;
+    private final List<QuestionDraft> templates;
 
-    private CourseCorpus(List<String> texts, List<String> answers) {
+    List<QuestionDraft> suggestionTemplates() { return templates; }
+
+    private CourseCorpus(List<String> texts, List<String> answers, List<String> suggestions) {
         Map<String, Passage> indexed = new LinkedHashMap<>();
         Map<TopicId, List<SourceRef>> sources = new EnumMap<>(TopicId.class);
         for (String line : texts) {
@@ -58,6 +61,16 @@ public final class CourseCorpus {
                     links.stream().map(Passage::source).distinct().toList()));
         }
         if (drafts.isEmpty()) throw new IllegalArgumentException("No explanations available.");
+        // Templates carry no database IDs. Resolve their evidence against the same corpus.
+        var reviewed = new ArrayList<QuestionDraft>();
+        for (var line : suggestions) {
+            var f = fields(line, 9);
+            var anchor = indexed.get(f[0]);
+            if (anchor == null) throw new IllegalArgumentException("Unknown suggestion source.");
+            reviewed.add(new QuestionDraft(anchor.topic(), Difficulty.valueOf(f[1]), f[3],
+                    List.of(f[4], f[5], f[6], f[7]), Integer.parseInt(f[2]), f[8], List.of(anchor.source())));
+        }
+        templates = List.copyOf(reviewed);
         passages = List.copyOf(indexed.values());
         explanations = Map.copyOf(drafts);
         examples = Map.copyOf(anchors);
@@ -72,7 +85,11 @@ public final class CourseCorpus {
 
     public static CourseCorpus load(Path resourceDirectory) {
         Objects.requireNonNull(resourceDirectory);
-        return read(name -> Files.newInputStream(resourceDirectory.resolve(name)));
+        return read(name -> {
+            var file = resourceDirectory.resolve(name);
+            if (name.equals("suggestions.tsv") && Files.notExists(file)) return null;
+            return Files.newInputStream(file);
+        });
     }
 
     public static CourseCorpus loadBundled() {
@@ -86,7 +103,8 @@ public final class CourseCorpus {
 
     private static CourseCorpus read(Resources resources) {
         try {
-            return new CourseCorpus(lines(resources, "passages.tsv"), lines(resources, "explanations.tsv"));
+            return new CourseCorpus(lines(resources, "passages.tsv"), lines(resources, "explanations.tsv"),
+                    lines(resources, "suggestions.tsv"));
         } catch (IOException | IllegalArgumentException failure) {
             throw new StorageException("Course material is unavailable or invalid.", failure);
         }
@@ -94,6 +112,7 @@ public final class CourseCorpus {
 
     private static List<String> lines(Resources resources, String name) throws IOException {
         try (var input = resources.open(name)) {
+            if (input == null && name.equals("suggestions.tsv")) return List.of();
             if (input == null) throw new FileNotFoundException(name);
             var reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8.newDecoder()));
             var result = new ArrayList<String>();

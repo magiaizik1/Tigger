@@ -2,10 +2,10 @@ package View;
 
 import Model.Difficulty;
 import Model.Question;
+import Model.LearningContracts.QuestionDraft;
 import Model.TopicCatalog;
 import Model.TopicId;
 import Model.LearningContracts.SourceRef;
-
 import java.util.Optional;
 import javax.swing.*;
 import javax.swing.table.DefaultTableModel;
@@ -21,7 +21,7 @@ import java.util.function.IntConsumer;
 public class QuestionAdminView extends JPanel {
     private final DefaultTableModel tableModel = new DefaultTableModel(
             new String[]{"ID", "Question", "Difficulty", "Answer 1", "Answer 2",
-                    "Answer 3", "Answer 4", "Correct answer"}, 0) {
+                    "Answer 3", "Answer 4", "Correct answer", "Topic"}, 0) {
         @Override public boolean isCellEditable(int row, int column) { return false; }
         @Override public Class<?> getColumnClass(int column) {
             return column == 0 ? Integer.class : String.class;
@@ -39,6 +39,15 @@ public class QuestionAdminView extends JPanel {
     private final JButton clearButton = new JButton("New / Clear");
     private final JButton logoutButton = new JButton("Logout");
     private final JLabel statusLabel = new JLabel(" ");
+    private final JTabbedPane tabs = new JTabbedPane();
+    private final JPanel management = panel(new BorderLayout(0, 8));
+    private final JComboBox<String> filterTopic = new JComboBox<>();
+    private final JComboBox<String> filterLevel = new JComboBox<>();
+    private final javax.swing.table.TableRowSorter<DefaultTableModel> sorter =
+            new javax.swing.table.TableRowSorter<>(tableModel);
+    private Evidence evidence;
+    private QuestionDraft pendingDraft;
+    private boolean filtering;
     private Integer selectedQuestionId;
     private List<Question> questions = List.of();
     private boolean busy;
@@ -74,13 +83,13 @@ public class QuestionAdminView extends JPanel {
         tableHeader.setPreferredSize(new Dimension(0, 32));
         questionsTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         installLiteralCellRenderer();
-        questionsTable.setAutoCreateRowSorter(true);
+        questionsTable.setRowSorter(sorter);
         questionsTable.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
-        int[] widths = {58, 400, 120, 220, 220, 220, 220, 230};
+        int[] widths = {58, 400, 120, 220, 220, 220, 220, 230, 240};
         for (int i = 0; i < widths.length; i++)
             questionsTable.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
         questionsTable.getSelectionModel().addListSelectionListener(e -> {
-            if (!e.getValueIsAdjusting()) loadSelection();
+            if (!filtering && !e.getValueIsAdjusting()) loadSelection();
         });
 
         JScrollPane bank = new JScrollPane(questionsTable);
@@ -99,7 +108,21 @@ public class QuestionAdminView extends JPanel {
         split.setResizeWeight(0.45);
         bank.setPreferredSize(new Dimension(560, 195));
         editor.setPreferredSize(new Dimension(560, 330));
-        add(split, BorderLayout.CENTER);
+        management.add(split, BorderLayout.CENTER);
+        // Use model columns so sorting never changes which question is edited.
+        var filters = panel(new FlowLayout(FlowLayout.LEADING, 8, 0));
+        filterLevel.addItem("All difficulties");
+        for (var level : Difficulty.values()) filterLevel.addItem(level.name());
+        filterTopic.addItem("All topics");
+        for (var id : TopicId.values()) filterTopic.addItem(topicName(id));
+        filterLevel.getAccessibleContext().setAccessibleName("Filter by difficulty");
+        filterTopic.getAccessibleContext().setAccessibleName("Filter by topic");
+        filterLevel.addActionListener(e -> applyFilters());
+        filterTopic.addActionListener(e -> applyFilters());
+        filters.add(filterLevel);
+        filters.add(filterTopic);
+        management.add(filters, BorderLayout.NORTH);
+        add(management, BorderLayout.CENTER);
 
         JPanel footer = panel(new BorderLayout(0, 7));
         JPanel actions = panel(new GridLayout(1, 3, 8, 0));
@@ -117,7 +140,7 @@ public class QuestionAdminView extends JPanel {
         statusLabel.setForeground(MUTED);
         statusLabel.putClientProperty("html.disable", Boolean.TRUE);
         footer.add(statusLabel, BorderLayout.SOUTH);
-        add(footer, BorderLayout.SOUTH);
+        management.add(footer, BorderLayout.SOUTH);
 
         clearButton.addActionListener(e -> clearForm());
         addButton.addActionListener(e -> { if (addAction != null) addAction.run(); });
@@ -254,6 +277,8 @@ public class QuestionAdminView extends JPanel {
         }
         Question q = questions.get(questionsTable.convertRowIndexToModel(row));
         selectedQuestionId = q.getId();
+        pendingDraft = null;
+        evidence = new Evidence(q.getTopic(), q.getSources());
         questionText.setText(q.getText());
         questionText.setCaretPosition(0);
         difficultyBox.setSelectedItem(q.getDifficulty());
@@ -272,7 +297,7 @@ public class QuestionAdminView extends JPanel {
         for (Question q : this.questions) {
             List<String> a = q.getOptions();
             tableModel.addRow(new Object[]{q.getId(), q.getText(), q.getDifficulty().name(),
-                    a.get(0), a.get(1), a.get(2), a.get(3), a.get(q.getCorrectOptionIndex())});
+                    a.get(0), a.get(1), a.get(2), a.get(3), a.get(q.getCorrectOptionIndex()), topicName(q.getTopic())});
         }
         questionBankAvailable = true;
         updateButtons();
@@ -287,6 +312,8 @@ public class QuestionAdminView extends JPanel {
     public void setBusy(boolean busy) {
         this.busy = busy;
         questionsTable.setEnabled(!busy);
+        filterLevel.setEnabled(!busy);
+        filterTopic.setEnabled(!busy);
         questionText.setEditable(!busy);
         difficultyBox.setEnabled(!busy);
         for (int i = 0; i < 4; i++) {
@@ -298,7 +325,8 @@ public class QuestionAdminView extends JPanel {
     private void updateButtons() {
         addButton.setEnabled(!busy && questionBankAvailable && selectedQuestionId == null);
         updateButton.setEnabled(!busy && questionBankAvailable && selectedQuestionId != null);
-        deleteButton.setEnabled(!busy && questionBankAvailable && selectedQuestionId != null);
+        deleteButton.setEnabled(!busy && questionBankAvailable && selectedQuestionId != null
+                && questionsTable.getSelectedRow() >= 0);
         clearButton.setEnabled(!busy);
         logoutButton.setEnabled(!busy);
     }
@@ -310,6 +338,8 @@ public class QuestionAdminView extends JPanel {
 
     private void resetEditor() {
         selectedQuestionId = null;
+        pendingDraft = null;
+        evidence = null;
         questionText.setText("");
         for (JTextField field : answerFields) field.setText("");
         difficultyBox.setSelectedIndex(0);
@@ -319,6 +349,80 @@ public class QuestionAdminView extends JPanel {
     public void setUpdateAction(Runnable action) { updateAction = action; }
     public void setDeleteAction(IntConsumer action) { deleteAction = action; }
     public void setLogoutAction(Runnable action) { logoutAction = action; }
+    private static String topicName(TopicId id) {
+        return id.name().replace('_', ' ');
+    }
+
+    private void applyFilters() {
+        // A filter changes visible rows only. Do not reload the editor from a selection event.
+        filtering = true;
+        try {
+            sorter.setRowFilter(new RowFilter<>() {
+                @Override public boolean include(Entry<? extends DefaultTableModel, ? extends Integer> row) {
+                    return (filterLevel.getSelectedIndex() == 0 || row.getValue(2).equals(filterLevel.getSelectedItem()))
+                            && (filterTopic.getSelectedIndex() == 0 || row.getValue(8).equals(filterTopic.getSelectedItem()));
+                }
+            });
+            if (selectedQuestionId != null) {
+                for (int i = 0; i < questions.size(); i++) {
+                    if (questions.get(i).getId() != selectedQuestionId) continue;
+                    int row = questionsTable.convertRowIndexToView(i);
+                    if (row >= 0) questionsTable.setRowSelectionInterval(row, row);
+                    else questionsTable.clearSelection();
+                    break;
+                }
+            }
+        } finally {
+            filtering = false;
+        }
+        updateButtons();
+    }
+
+    public void setSuggestionPanel(AdminSuggestionPanel panel) {
+        if (tabs.getTabCount() == 0) {
+            remove(management);
+            tabs.addTab("Manage questions", management);
+            add(tabs, BorderLayout.CENTER);
+        } else {
+            tabs.removeTabAt(1);
+        }
+        tabs.addTab("Question suggestions", panel);
+        revalidate();
+        repaint();
+    }
+
+    public void fillDraft(QuestionDraft draft) {
+        filterLevel.setSelectedIndex(0);
+        filterTopic.setSelectedIndex(0);
+        clearForm();
+        questionText.setText(draft.text());
+        difficultyBox.setSelectedItem(draft.difficulty());
+        for (int i = 0; i < 4; i++) answerFields[i].setText(draft.options().get(i));
+        correctButtons[draft.correctIndex()].setSelected(true);
+        pendingDraft = draft;
+        evidence = new Evidence(draft.topic(), draft.sources());
+        if (tabs.getTabCount() > 0) tabs.setSelectedIndex(0);
+        showSuccess("Review the draft and click Add to save. Source — " + draft.sources().getFirst().heading());
+    }
+
+    /** Only an unmodified suggestion may reuse its reviewed evidence on Add. */
+    public boolean matchesDraft() {
+        return pendingDraft != null && pendingDraft.text().equals(getQuestionText())
+                && pendingDraft.options().equals(getAnswerOptions())
+                && pendingDraft.correctIndex() == getCorrectIndex()
+                && pendingDraft.difficulty() == getSelectedDifficulty();
+    }
+
+    public TopicId getSelectedTopic() {
+        if (matchesDraft()) return pendingDraft.topic();
+        return evidence == null ? TopicId.UNCLASSIFIED : evidence.topic();
+    }
+
+    public List<SourceRef> getSources() {
+        if (matchesDraft()) return pendingDraft.sources();
+        return evidence == null ? List.of() : evidence.sources();
+    }
+
     public record Evidence(TopicId topic, List<SourceRef> sources) {}
 
     /** Each submission starts with no selection, even when editing an existing row. */
@@ -354,8 +458,9 @@ public class QuestionAdminView extends JPanel {
         }
         var selected = topics.get(topic.getSelectedIndex());
         var refs = catalog.sources(selected);
-        return Optional.of(new Evidence(selected,
-                java.util.Arrays.stream(sources.getSelectedIndices()).mapToObj(refs::get).toList()));
+        evidence = new Evidence(selected,
+                java.util.Arrays.stream(sources.getSelectedIndices()).mapToObj(refs::get).toList());
+        return Optional.of(evidence);
     }
 
     protected boolean confirmEvidence(JPanel panel) {
@@ -378,6 +483,9 @@ public class QuestionAdminView extends JPanel {
     }
     public Difficulty getSelectedDifficulty() { return (Difficulty) difficultyBox.getSelectedItem(); }
     public void clearQuestions() {
+        if (tabs.getTabCount() > 0) tabs.setSelectedIndex(0);
+        filterLevel.setSelectedIndex(0);
+        filterTopic.setSelectedIndex(0);
         setQuestions(List.of());
         questionBankAvailable = false;
         updateButtons();

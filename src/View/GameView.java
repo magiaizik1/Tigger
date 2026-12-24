@@ -1,6 +1,15 @@
 package View;
 
 import Model.Board;
+import Model.AccessProfile;
+import Model.BonusContracts.CommandType;
+import Model.BonusContracts.GameEvent;
+import Model.BonusContracts.GameSnapshot;
+import Model.BonusContracts.EventKind;
+import Model.BonusContracts.PlayerDto;
+import Model.BonusContracts.PlayerKind;
+import Model.BonusContracts.TokenDto;
+import Model.BonusContracts.MoveDto;
 import Model.Game;
 import Model.GameResult;
 import Model.GameStateListener;
@@ -40,6 +49,11 @@ import java.awt.event.HierarchyEvent;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
+import java.util.Map;
+import java.util.IdentityHashMap;
+import java.util.UUID;
+import java.awt.Container;
 import java.util.Set;
 import java.util.function.IntConsumer;
 import java.util.function.LongSupplier;
@@ -55,6 +69,27 @@ import java.util.stream.Collectors;
  * Construct and access this component on the Swing EDT.
  */
 public class GameView extends JPanel implements GameStateListener {
+
+    // Snapshot mode is separate from the original mutable-model listener.
+    private GameSnapshot bonusSnapshot;
+    private AccessProfile accessProfile = AccessProfile.defaults();
+    private final GameFeedbackPanel bonusFeedback = new GameFeedbackPanel();
+    private final DiceAnimationPanel bonusDice = new DiceAnimationPanel();
+    private final JPanel bonusControls = transparentPanel(new BorderLayout(4, 3));
+    private final JButton pauseButton = new JButton("Pause");
+    private final JButton resumeButton = new JButton("Resume");
+    private final JButton saveButton = new JButton("Save game");
+    private final JButton accessButton = new JButton("Accessibility");
+    private final JLabel bonusSaveStatus = new JLabel(" ");
+    private final JScrollPane zoomBoard = new JScrollPane();
+    private final Map<Component, Font> baseFonts = new IdentityHashMap<>();
+    private final Map<Component, Color> baseForegrounds = new IdentityHashMap<>();
+    private final Integer[] bonusTokenIds = new Integer[Player.TOKEN_COUNT];
+    private JPanel legacyDiceResults;
+    private Runnable pauseAction, resumeAction, saveAction, accessibilityAction;
+    private boolean bonusResultDisplayed;
+    private boolean localInputEnabled = true;
+    private boolean bonusSaving;
 
     private Game observedGame;
     private GameResult displayedResult;
@@ -91,6 +126,7 @@ public class GameView extends JPanel implements GameStateListener {
             SwingUtilities.invokeLater(() -> onGameStateChanged(game));
             return;
         }
+        leaveSnapshotMode();
         boolean newGame = observedGame != game;
         TurnPhase phase = game.getTurnManager().getPhase();
         boolean specialTurn = game.getTurnManager().isSpecialTurnActive();
@@ -271,6 +307,12 @@ public class GameView extends JPanel implements GameStateListener {
         motion.setToolTipText("Keep the turn light steady and skip the dice animation.");
         motion.addActionListener(e -> {
             reducedMotion = motion.isSelected();
+            if (bonusSnapshot != null) {
+                bonusDice.setReducedMotion(reducedMotion || accessProfile.reducedMotion());
+                boardView.setAccessProfile(new AccessProfile(accessProfile.textPercent(), accessProfile.boardPercent(),
+                        accessProfile.colorMode(), accessProfile.highContrast(), accessProfile.narration(), accessProfile.sound(),
+                        reducedMotion || accessProfile.reducedMotion(), accessProfile.keyboardHints(), accessProfile.timingMode()));
+            }
             syncTurnPulse();
         });
         identity.add(currentPlayerLabel, BorderLayout.NORTH);
@@ -319,7 +361,12 @@ public class GameView extends JPanel implements GameStateListener {
         });
         gameBack.setEnabled(false);
 
-        diceCard.add(results, BorderLayout.CENTER);
+        legacyDiceResults = results;
+        JPanel diceDisplay = transparentPanel(new BorderLayout());
+        diceDisplay.add(results, BorderLayout.NORTH);
+        diceDisplay.add(bonusDice, BorderLayout.CENTER);
+        diceCard.add(diceDisplay, BorderLayout.CENTER);
+        bonusDice.setVisible(false);
 
         JPanel statusCard = createCard();
         statusCard.setLayout(new BorderLayout(0, 4));
@@ -332,7 +379,27 @@ public class GameView extends JPanel implements GameStateListener {
         messages.setHorizontalScrollBarPolicy(
                 JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
         statusCard.add(messages, BorderLayout.CENTER);
-        statusCard.add(buttonPanel, BorderLayout.SOUTH);
+        JPanel allActions = transparentPanel(new BorderLayout());
+        allActions.add(buttonPanel, BorderLayout.NORTH);
+        JPanel bonusButtons = transparentPanel(new GridLayout(2,2,6,3));
+        for (JButton button : List.of(pauseButton, resumeButton, saveButton, accessButton)) {
+            NavigationButtonStyle.apply(button);
+            bonusButtons.add(button);
+        }
+        bonusControls.add(bonusButtons, BorderLayout.CENTER);
+        bonusSaveStatus.setForeground(MUTED);
+        bonusControls.add(bonusSaveStatus, BorderLayout.SOUTH);
+        bonusControls.setVisible(false);
+        allActions.add(bonusControls, BorderLayout.CENTER);
+        statusCard.add(allActions, BorderLayout.SOUTH);
+        pauseButton.addActionListener(e -> { if (pauseButton.isEnabled() && pauseAction != null) pauseAction.run(); });
+        resumeButton.addActionListener(e -> { if (resumeButton.isEnabled() && resumeAction != null) resumeAction.run(); });
+        saveButton.addActionListener(e -> { if (saveButton.isEnabled() && saveAction != null) saveAction.run(); });
+        accessButton.addActionListener(e -> { if (accessButton.isEnabled() && accessibilityAction != null) accessibilityAction.run(); });
+        zoomBoard.setBorder(BorderFactory.createEmptyBorder());
+        zoomBoard.getVerticalScrollBar().setUnitIncrement(24);
+        zoomBoard.getHorizontalScrollBar().setUnitIncrement(24);
+        zoomBoard.getAccessibleContext().setAccessibleName("Zoomed game board");
 
         tokenBar.setVisible(false);
         for (int i = 0; i < tokenButtons.length; i++) {
@@ -344,6 +411,14 @@ public class GameView extends JPanel implements GameStateListener {
             choice.getAccessibleContext().setAccessibleName(choice.getToolTipText());
             choice.setEnabled(false);
             choice.addActionListener(e -> {
+                if (bonusSnapshot != null) {
+                    Integer id = bonusTokenIds[index];
+                    if (choice.isEnabled() && id != null && canChooseSnapshotToken(id) && tokenAction != null) {
+                        setSelectedToken(id);
+                        tokenAction.accept(id);
+                    }
+                    return;
+                }
                 if (choice.isEnabled() && boardView.isEnabled() && tokenAction != null
                         && displayedPlayer != null) {
                     Token token = displayedPlayer.getTokens().get(index);
@@ -406,6 +481,7 @@ public class GameView extends JPanel implements GameStateListener {
             if (!savePending && returnToMenuAction != null) returnToMenuAction.run();
         });
 
+        rememberFonts(this);
         updateDiceLabels();
         applyControlAvailability();
 
@@ -429,7 +505,7 @@ public class GameView extends JPanel implements GameStateListener {
 
     @Override
     public void doLayout() {
-        if (resultDisplayed) { super.doLayout(); return; }
+        if (resultDisplayed || bonusResultDisplayed) { super.doLayout(); return; }
         boolean useSidebar = getWidth() >= 740;
         if (useSidebar != controlsOnSide) {
             controlsOnSide = useSidebar;
@@ -551,6 +627,7 @@ public class GameView extends JPanel implements GameStateListener {
             return;
         }
 
+        leaveSnapshotMode();
         if (displayedBoard != board) {
             clearTokenSelectionGuide();
             cancelDiceAnimation();
@@ -643,8 +720,11 @@ public class GameView extends JPanel implements GameStateListener {
     private boolean reducedMotion;
 
     private void syncTurnPulse() {
-        if (!reducedMotion && displayedPlayer != null && isShowing() && !resultDisplayed
-                && displayedPhase != TurnPhase.GAME_FINISHED) {
+        boolean active = bonusSnapshot != null
+                ? bonusSnapshot.activePlayer() != null && !bonusSnapshot.paused() && !bonusSnapshot.abandoned()
+                : displayedPlayer != null;
+        if (!reducedMotion && !accessProfile.reducedMotion() && active && isShowing() && !resultDisplayed
+                && !bonusResultDisplayed && displayedPhase != TurnPhase.GAME_FINISHED) {
             if (!turnPulse.isRunning()) turnPulse.start();
         } else {
             turnPulse.stop();
@@ -706,6 +786,7 @@ public class GameView extends JPanel implements GameStateListener {
     }
 
     private void updateDiceLabels() {
+        if (bonusSnapshot != null) return;
         Difficulty difficulty = displayedRoll == null
                 ? displayedDifficulty : displayedRoll.getDifficulty();
 
@@ -821,6 +902,7 @@ public class GameView extends JPanel implements GameStateListener {
         }
 
         boardView.setTokenSelectionHandler(tokenId -> {
+            if (bonusSnapshot != null && !canChooseSnapshotToken(tokenId)) return;
             // Immediate visual feedback is provisional. If the controller
             // rejects this click, it must call setSelectedToken(null).
             // Keep the highlight assignment before the callback so a
@@ -914,6 +996,7 @@ public class GameView extends JPanel implements GameStateListener {
 
     // Use the same controller gate and owner-relative numbering as the board.
     private void updateTokenButtons() {
+        if (bonusSnapshot != null) { updateSnapshotTokenButtons(); return; }
         tokenBar.setVisible(displayedDifficulty == Difficulty.HARD);
         boolean available = tokenBar.isVisible() && boardView.isEnabled() && selectionAllowed
                 && tokenAction != null && displayedPlayer != null;
@@ -931,6 +1014,7 @@ public class GameView extends JPanel implements GameStateListener {
      * Temporary animation locks do not overwrite controller availability.
      */
     private void applyControlAvailability() {
+        if (bonusSnapshot != null) { applySnapshotControls(); return; }
         boolean finished = resultDisplayed || displayedPhase == TurnPhase.GAME_FINISHED;
         boolean canRoll = !finished && rollAllowed
                 && !diceAnimating
@@ -973,6 +1057,10 @@ public class GameView extends JPanel implements GameStateListener {
      */
 
 private void animateDiceRoll() {
+    if (bonusSnapshot != null) {
+        if (rollButton.isEnabled() && canRollSnapshot() && rollAction != null) rollAction.run();
+        return;
+    }
     if (resultDisplayed || displayedPhase == TurnPhase.GAME_FINISHED || diceAnimating || !rollAllowed
             || rollAction == null || !isShowing()) {
         return;
@@ -1121,6 +1209,12 @@ private void animateDiceRoll() {
         }
         stopDisplayTimer();
         turnPulse.stop();
+        if (bonusSnapshot != null) {
+            localInputEnabled = false;
+            bonusDice.setReducedMotion(true);
+            applySnapshotControls();
+            return;
+        }
         boardView.setCurrentPlayer(null);
         setRollEnabled(false);
         setTokenSelectionEnabled(false);
@@ -1143,6 +1237,7 @@ private void animateDiceRoll() {
             SwingUtilities.invokeLater(() -> showGameResult(result, colors));
             return;
         }
+        leaveSnapshotMode();
         if (resultDisplayed && displayedResult.getGameId().equals(result.getGameId())) return;
         displayedResult = result;
         resultDisplayed = true;
@@ -1185,6 +1280,8 @@ private void animateDiceRoll() {
         repaint();
     }
 
+    // Original MVC result callbacks are only for the legacy history/CSV view.
+    // A snapshot save must use the explicit UUID + version overloads below.
     public void showSavePending() { updateSaveStatus("Saving result...", true); }
     public void showSaveSuccess() { updateSaveStatus("Result saved.", false); }
     public void showSaveError(String message) {
@@ -1201,11 +1298,16 @@ private void animateDiceRoll() {
         saveStatus.setToolTipText(message);
         resultBack.setEnabled(!pending && returnToMenuAction != null);
     }
-    public boolean isSavePending() { return savePending; }
-    public boolean isResultDisplayed() { return resultDisplayed; }
+    public boolean isSavePending() { return bonusSnapshot != null ? bonusSaving : savePending; }
+    public boolean isResultDisplayed() { return resultDisplayed || bonusResultDisplayed; }
     public void setReturnToMenuAction(Runnable action) {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> setReturnToMenuAction(action));
+            return;
+        }
         returnToMenuAction = action;
-        gameBack.setEnabled(action != null);
+        bonusFeedback.setReturnAction(action);
+        gameBack.setEnabled(action != null && !bonusSaving);
         resultBack.setEnabled(action != null && !savePending);
     }
     public void resetResultDisplay() {
@@ -1213,6 +1315,7 @@ private void animateDiceRoll() {
             SwingUtilities.invokeLater(this::resetResultDisplay);
             return;
         }
+        if (bonusSnapshot != null) leaveSnapshotMode();
         if (resultDisplayed) {
             remove(resultPanel);
             add(boardCard, BorderLayout.CENTER);
@@ -1229,6 +1332,301 @@ private void animateDiceRoll() {
         resultText.setText("");
         revalidate();
         repaint();
+    }
+
+    /**
+     * Presents the authoritative immutable game state. The engine owns all
+     * rules, command versions, elapsed time and question handling.
+     */
+    public void renderSnapshot(GameSnapshot state, List<GameEvent> events) {
+        Objects.requireNonNull(state, "Snapshot is required");
+        List<GameEvent> copy = List.copyOf(events);
+        onEdt(() -> {
+            GameSnapshot previous = bonusSnapshot;
+            boolean newGame = previous == null || !previous.gameId().equals(state.gameId());
+            if (!newGame && state.version() < previous.version()) return;
+            if (resultDisplayed) resetResultDisplay();
+            if (newGame) {
+                stopDisplayTimer();
+                cancelDiceAnimation();
+                observedGame = null;
+                displayedPlayer = null;
+                displayedBoard = null;
+                displayedRoll = null;
+                observedRoll = null;
+                actionInstruction = null;
+                showRules(false);
+                bonusDice.reset();
+            }
+            if (newGame || previous.version() != state.version()) clearBonusSaveStatus();
+            bonusSnapshot = state;
+            displayedPhase = state.phase();
+            displayedDifficulty = state.difficulty();
+            observedSpecialTurn = state.allowedCommands().contains(CommandType.SPECIAL_ROLL);
+            guide.setDifficulty(state.difficulty());
+            difficultyLabel.setText("Difficulty: " + state.difficulty());
+            updateElapsedTime(state.elapsedMillis()/1000);
+            bonusControls.setVisible(true);
+            legacyDiceResults.setVisible(false);
+            bonusDice.setVisible(true);
+            boardView.setReadOnly(false);
+            boardView.renderSnapshot(state);
+            updateZoom();
+            updateSnapshotPlayer();
+            bonusDice.setReducedMotion(reducedMotion || accessProfile.reducedMotion() || state.paused());
+            if (newGame || !Objects.equals(previous.roll(), state.roll())
+                    || state.version() > previous.version() && copy.stream().anyMatch(event -> event.kind() == EventKind.DICE)) {
+                // The real settled roll is supplied by the engine, including path steps.
+                bonusDice.showRoll(state.roll(), state.difficulty());
+            }
+            bonusFeedback.render(state, copy);
+            String message = state.notice();
+            if (!copy.isEmpty()) {
+                message = copy.stream().map(GameEvent::message).filter(m -> !m.isBlank())
+                        .collect(Collectors.joining("\n"));
+            }
+            if (message == null || message.isBlank()) message = state.paused() ? "Game paused." : "";
+            showMessage(message);
+            displayBonusResult(terminalSnapshot());
+            applyControlAvailability();
+            syncTurnPulse();
+            refreshGame();
+        });
+    }
+
+    public void setPauseAction(Runnable action) { onEdt(() -> { pauseAction = action; applyControlAvailability(); }); }
+    public void setResumeAction(Runnable action) { onEdt(() -> { resumeAction = action; applyControlAvailability(); }); }
+    public void setSaveAction(Runnable action) { onEdt(() -> { saveAction = action; applyControlAvailability(); }); }
+    public void setAccessibilityAction(Runnable action) { onEdt(() -> { accessibilityAction = action; applyControlAvailability(); }); }
+    public void setReplayAction(Runnable action) { onEdt(() -> bonusFeedback.setReplayAction(action)); }
+    public void setReportAction(Runnable action) { onEdt(() -> bonusFeedback.setReportAction(action)); }
+
+    /** Network controllers can disable input for seats not owned by this client. */
+    public void setLocalInputEnabled(boolean enabled) {
+        onEdt(() -> { localInputEnabled = enabled; applyControlAvailability(); });
+    }
+
+    public void setAccessProfile(AccessProfile profile) {
+        Objects.requireNonNull(profile, "Accessibility profile is required");
+        onEdt(() -> {
+            accessProfile = profile;
+            boardView.setAccessProfile(profile);
+            bonusFeedback.setAccessProfile(profile);
+            bonusDice.setReducedMotion(reducedMotion || profile.reducedMotion()
+                    || bonusSnapshot != null && bonusSnapshot.paused());
+            baseFonts.forEach((component, font) -> component.setFont(
+                    font.deriveFont(font.getSize2D() * profile.textPercent()/100f)));
+            baseForegrounds.forEach((component, color) -> {
+                // Keep disabled buttons and ordinary Swing look-and-feel legible.
+                if (component instanceof JLabel || component instanceof JTextArea)
+                    component.setForeground(profile.highContrast() ? Color.WHITE : color);
+            });
+            if (bonusSnapshot != null) { updateZoom(); updateSnapshotPlayer(); }
+            syncTurnPulse();
+            revalidate();
+            repaint();
+        });
+    }
+
+    private void rememberFonts(Container container) {
+        for (Component component : container.getComponents()) {
+            if (component.getFont() != null) baseFonts.putIfAbsent(component, component.getFont());
+            if (component.getForeground() != null) baseForegrounds.putIfAbsent(component, component.getForeground());
+            if (component instanceof Container nested) rememberFonts(nested);
+        }
+    }
+
+    private void updateZoom() {
+        boolean zoom = bonusSnapshot != null && accessProfile.boardPercent() > 100;
+        if (zoom && boardView.getParent() != zoomBoard.getViewport()) {
+            boardCard.remove(boardView);
+            zoomBoard.setViewportView(boardView);
+            boardCard.add(zoomBoard, BorderLayout.CENTER);
+        } else if (!zoom && boardView.getParent() != boardCard) {
+            boardCard.remove(zoomBoard);
+            zoomBoard.setViewportView(null);
+            boardCard.add(boardView, BorderLayout.CENTER);
+        }
+        boardCard.revalidate();
+    }
+
+    private void updateSnapshotPlayer() {
+        PlayerDto player = bonusSnapshot.players().stream()
+                .filter(p -> p.color() == bonusSnapshot.activePlayer()).findFirst().orElse(null);
+        PlayerColor color = bonusSnapshot.activePlayer();
+        Color accent = color == null ? GOLD : snapshotAccent(color);
+        String name = player == null ? (color == null ? "Waiting for players" : color.name())
+                : player.name() + (player.kind() == PlayerKind.BOT ? " (Computer)" : "");
+        currentPlayerLabel.setText(color == null ? name : name + "'s turn");
+        currentPlayerLabel.getAccessibleContext().setAccessibleName("Current turn: " + name);
+        currentPlayerLabel.setToolTipText(name);
+        currentPlayerLabel.setForeground(accent);
+        playerColorLabel.setText("Color: " + (color == null ? "-" : color.name()));
+        playerColorLabel.setForeground(accent);
+        turnBeacon.setAccent(accent);
+        playerCard.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0,5,0,0,accent),
+                BorderFactory.createEmptyBorder(6,8,6,8)));
+    }
+
+    private Color snapshotAccent(PlayerColor color) {
+        if (accessProfile.highContrast()) return Color.WHITE;
+        int index = switch (color) { case RED -> 0; case BLUE -> 1; case GREEN -> 2; case YELLOW -> 3; };
+        int[] palette = switch (accessProfile.colorMode()) {
+            case STANDARD -> null;
+            case PROTAN -> new int[]{0xffa76b,0x6bb9ff,0x69dcb1,0xf0e442};
+            case DEUTAN -> new int[]{0xe6b44c,0x6bb9ff,0xf2a4dc,0x91d6f5};
+            case TRITAN -> new int[]{0xffa76b,0x69dcb1,0xf2a4dc,0xf0e442};
+            case MONOCHROME -> new int[]{0xbdbdbd,0xd5d5d5,0xe8e8e8,0xffffff};
+        };
+        return palette == null ? playerAccent(color) : new Color(palette[index]);
+    }
+
+    private boolean terminalSnapshot() {
+        return bonusSnapshot != null && (bonusSnapshot.abandoned() || bonusSnapshot.phase() == TurnPhase.GAME_FINISHED);
+    }
+
+    private boolean canActSnapshot() {
+        if (bonusSnapshot == null || terminalSnapshot() || bonusSnapshot.paused() || !localInputEnabled) return false;
+        PlayerColor actor = bonusSnapshot.pending() == null
+                ? bonusSnapshot.activePlayer() : bonusSnapshot.pending().actor();
+        return bonusSnapshot.players().stream().anyMatch(p -> p.color() == actor && p.kind() == PlayerKind.HUMAN);
+    }
+
+    private boolean canRollSnapshot() {
+        return canActSnapshot() && (bonusSnapshot.allowedCommands().contains(CommandType.ROLL)
+                || bonusSnapshot.allowedCommands().contains(CommandType.SPECIAL_ROLL));
+    }
+
+    private Set<Integer> snapshotTokenIds() {
+        if (!canActSnapshot()) return Set.of();
+        if (bonusSnapshot.allowedCommands().contains(CommandType.SELECT_TOKEN))
+            return bonusSnapshot.legalMoves().stream().map(MoveDto::tokenId).collect(Collectors.toUnmodifiableSet());
+        if (bonusSnapshot.allowedCommands().contains(CommandType.SELECT_OPPONENT_TOKEN) && bonusSnapshot.pending() != null)
+            return Set.copyOf(bonusSnapshot.pending().eligibleTokenIds());
+        return Set.of();
+    }
+
+    private boolean canChooseSnapshotToken(int id) { return snapshotTokenIds().contains(id); }
+
+    private void updateSnapshotTokenButtons() {
+        Set<Integer> ids = snapshotTokenIds();
+        // The board always supports all legal choices. Number buttons are
+        // secondary keyboard controls for an individual owner's four tokens.
+        List<TokenDto> eligible = bonusSnapshot.tokens().stream().filter(t -> ids.contains(t.tokenId())).toList();
+        java.util.Set<PlayerColor> owners = eligible.stream().map(TokenDto::owner).collect(Collectors.toSet());
+        List<TokenDto> candidates = owners.size() == 1 ? bonusSnapshot.tokens().stream()
+                .filter(t -> t.owner() == eligible.getFirst().owner()).toList() : List.of();
+        tokenBar.setVisible(!candidates.isEmpty());
+        for (int i = 0; i < tokenButtons.length; i++) {
+            JButton button = tokenButtons[i];
+            TokenDto token = i < candidates.size() ? candidates.get(i) : null;
+            bonusTokenIds[i] = token == null ? null : token.tokenId();
+            boolean allowed = token != null && ids.contains(token.tokenId()) && tokenAction != null;
+            button.setEnabled(allowed);
+            button.setText(String.valueOf(i+1));
+            button.setToolTipText(token == null ? "Token " + (i+1) : token.owner() + " token " + (i+1));
+            button.getAccessibleContext().setAccessibleName(button.getToolTipText());
+            button.setBackground(allowed ? GOLD : CARD);
+            button.setForeground(allowed ? BACKGROUND : GOLD);
+        }
+    }
+
+    private void applySnapshotControls() {
+        boolean active = !terminalSnapshot();
+        boolean canRoll = canRollSnapshot() && rollAction != null;
+        boolean canSelect = !snapshotTokenIds().isEmpty() && tokenAction != null;
+        rollButton.setEnabled(canRoll);
+        rollButton.setText(observedSpecialTurn ? "ROLL ULTRABOOST" : "ROLL DICE");
+        rollButton.setBackground(canRoll ? GOLD : new Color(65,74,94));
+        rollButton.setForeground(canRoll ? new Color(55,32,17) : MUTED);
+        boardView.setEnabled(canSelect);
+        updateSnapshotTokenButtons();
+        pauseButton.setEnabled(active && localInputEnabled && !bonusSnapshot.paused()
+                && bonusSnapshot.allowedCommands().contains(CommandType.PAUSE) && pauseAction != null);
+        resumeButton.setEnabled(active && localInputEnabled && bonusSnapshot.paused()
+                && bonusSnapshot.allowedCommands().contains(CommandType.RESUME) && resumeAction != null);
+        saveButton.setEnabled(active && !bonusSaving && saveAction != null);
+        accessButton.setEnabled(accessibilityAction != null);
+        gameBack.setEnabled(returnToMenuAction != null && !bonusSaving);
+        String instruction = terminalSnapshot() ? "Game ended." : bonusSnapshot.paused() ? "Game paused."
+                : canSelect ? "Choose a highlighted token." : canRoll ? "Roll the dice."
+                : bonusSnapshot.phase() == TurnPhase.WAITING_FOR_EVENT ? "Follow the question or surprise below."
+                : "Please wait for the next action.";
+        if (accessProfile.keyboardHints() && canSelect) instruction += " Use arrow keys and Enter.";
+        instructionLabel.setText(instruction);
+    }
+
+    private void displayBonusResult(boolean terminal) {
+        if (bonusResultDisplayed == terminal) return;
+        bonusResultDisplayed = terminal;
+        if (terminal) { remove(boardCard); add(bonusFeedback, BorderLayout.CENTER); }
+        else { remove(bonusFeedback); add(boardCard, BorderLayout.CENTER); }
+        playerCard.setVisible(!terminal);
+        controls.setVisible(!terminal);
+        compactControls.setVisible(!terminal);
+        sidebar.setVisible(!terminal);
+        if (terminal) turnPulse.stop();
+        revalidate(); repaint();
+    }
+
+    /** Snapshot-mode callbacks must carry the version of the journal actually saved. */
+    public void showSavePending(UUID gameId, long version) {
+        onEdt(() -> updateBonusSave(gameId, version, 0, "Saving game..."));
+    }
+
+    public void showSaveSuccess(UUID gameId, long version) {
+        onEdt(() -> updateBonusSave(gameId, version, 1, "Game saved."));
+    }
+
+    public void showSaveError(UUID gameId, long version, String message) {
+        onEdt(() -> updateBonusSave(gameId, version, 2, Objects.requireNonNull(message)));
+    }
+
+    private void updateBonusSave(UUID id, long version, int state, String message) {
+        // Never infer a callback's version from the currently displayed snapshot.
+        if (bonusSnapshot == null || !bonusSnapshot.gameId().equals(id)
+                || bonusSnapshot.version() != version) return;
+        bonusSaving = state == 0;
+        bonusSaveStatus.setText(state == 2 ? "Game not saved: " + message : message);
+        bonusSaveStatus.setToolTipText(bonusSaveStatus.getText());
+        switch (state) {
+            case 0 -> bonusFeedback.showSavePending(id, version);
+            case 1 -> bonusFeedback.showSaveSuccess(id, version);
+            default -> bonusFeedback.showSaveError(id, version, message);
+        }
+        applySnapshotControls();
+    }
+
+    private void clearBonusSaveStatus() {
+        bonusSaving = false;
+        bonusSaveStatus.setText(" ");
+        bonusSaveStatus.setToolTipText(null);
+    }
+
+    private void leaveSnapshotMode() {
+        if (bonusSnapshot == null) return;
+        displayBonusResult(false);
+        bonusSnapshot = null;
+        clearBonusSaveStatus();
+        bonusFeedback.clearSession();
+        bonusDice.reset();
+        bonusDice.setVisible(false);
+        legacyDiceResults.setVisible(true);
+        bonusControls.setVisible(false);
+        boardView.setReadOnly(false);
+        updateZoom();
+        observedSpecialTurn = false;
+        rollAllowed = selectionAllowed = false;
+        displayedPhase = null;
+        for (int i = 0; i < tokenButtons.length; i++) {
+            tokenButtons[i].setToolTipText("Select token " + (i+1));
+            tokenButtons[i].getAccessibleContext().setAccessibleName(tokenButtons[i].getToolTipText());
+            bonusTokenIds[i] = null;
+        }
+    }
+
+    private static void onEdt(Runnable action) {
+        if (SwingUtilities.isEventDispatchThread()) action.run(); else SwingUtilities.invokeLater(action);
     }
 
     public void refreshGame() {
