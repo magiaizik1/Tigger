@@ -1,0 +1,353 @@
+package Web;
+
+import Controller.TutorialController;
+import Model.*;
+import Model.BonusContracts.*;
+import Model.ExtraContracts.*;
+import Model.LearningContracts.*;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+
+import java.io.*;
+import java.net.*;
+import java.nio.ByteBuffer;
+import java.nio.charset.*;
+import java.time.Duration;
+import java.util.*;
+import java.util.concurrent.*;
+
+/** Same-origin HTTP adapter. All game and learning decisions are delegated to their services. */
+public final class OnlineServer implements AutoCloseable {
+    private static final int MAX_BODY = 1_048_576;
+    private static final Map<String,String> STATIC = Map.ofEntries(
+            Map.entry("/", "text/html; charset=utf-8"), Map.entry("/index.html", "text/html; charset=utf-8"),
+            Map.entry("/styles.css", "text/css; charset=utf-8"), Map.entry("/api.js", "text/javascript; charset=utf-8"),
+            Map.entry("/lobby.js", "text/javascript; charset=utf-8"), Map.entry("/game.js", "text/javascript; charset=utf-8"),
+            Map.entry("/accessibility.js", "text/javascript; charset=utf-8"),
+            Map.entry("/board.js", "text/javascript; charset=utf-8"), Map.entry("/learning.js", "text/javascript; charset=utf-8"),
+            Map.entry("/extras.js", "text/javascript; charset=utf-8"));
+    private final OnlineRoomService rooms;
+    private final RoomEventStream stream;
+    private final OnlineJsonCodec codec;
+    private final WebProfileSessionService profiles;
+    private final TopicCatalog catalog;
+    private final TutorService tutor;
+    private final LearningAnalyticsService learning;
+    private final AchievementService achievements;
+    private final TournamentService tournaments;
+    private final QuestionRepository questions;
+    private final EngineFactory factory;
+    private final ReplayService replays;
+    private final Map<UUID, TutorialController> tutorials = new ConcurrentHashMap<>();
+    private final Map<UUID, OwnedPractice> practices = new ConcurrentHashMap<>();
+    private final Map<UUID, UUID> currentPractice = new HashMap<>();
+    private final Semaphore pollSlots = new Semaphore(24);
+    private HttpServer server;
+    private ExecutorService workers;
+    private URI uri;
+
+    public record CreateRoom(OnlineRoomService.LobbySpec lobby, PlayerSpec owner) {}
+    public record JoinRoom(PlayerSpec player) {}
+    public record Ready(boolean ready) {}
+    public record LobbyUpdate(OnlineRoomService.LobbySpec lobby) {}
+    public record Pause(boolean pause) {}
+    public record RegisterProfile(String name, String avatarId, String tokenStyle) {}
+    public record PracticeStart(List<TopicId> topics, Difficulty difficulty, int count) {}
+    public record PracticeAnswer(int answerIndex) {}
+    public record TutorialStepRequest(Command command, String navigation) {}
+    public record TournamentStart(Difficulty difficulty) {}
+    public record TournamentJoin(String inviteCode) {}
+    public record Empty() {}
+    private record OwnedPractice(UUID owner, PracticeSession session) {}
+
+    public OnlineServer(OnlineRoomService rooms, RoomEventStream stream, OnlineJsonCodec codec,
+                        WebProfileSessionService profiles, TopicCatalog catalog, TutorService tutor,
+                        LearningAnalyticsService learning, AchievementService achievements,
+                        TournamentService tournaments, QuestionRepository questions,
+                        EngineFactory factory, ReplayService replays) {
+        this.rooms=Objects.requireNonNull(rooms); this.stream=Objects.requireNonNull(stream);
+        this.codec=Objects.requireNonNull(codec); this.profiles=Objects.requireNonNull(profiles);
+        this.catalog=Objects.requireNonNull(catalog); this.tutor=Objects.requireNonNull(tutor);
+        this.learning=Objects.requireNonNull(learning); this.achievements=Objects.requireNonNull(achievements);
+        this.tournaments=Objects.requireNonNull(tournaments); this.questions=Objects.requireNonNull(questions);
+        this.factory=Objects.requireNonNull(factory); this.replays=Objects.requireNonNull(replays);
+    }
+
+    public synchronized URI start(InetSocketAddress address) {
+        if(server!=null) throw new IllegalStateException("Server already running.");
+        try {
+            HttpServer created=HttpServer.create(address,64);
+            ExecutorService executor=Executors.newFixedThreadPool(32,task -> {
+                Thread t=new Thread(task,"tigger-http");t.setDaemon(true);return t;
+            });
+            try {
+                created.setExecutor(executor);
+                created.createContext("/",this::handle);
+                InetSocketAddress actual=created.getAddress();
+                String host=actual.getAddress().isAnyLocalAddress()?"localhost":actual.getAddress().getHostAddress();
+                uri=new URI("http",null,host,actual.getPort(),"/",null,null);
+                created.start(); workers=executor;server=created;
+                return uri;
+            } catch(RuntimeException|URISyntaxException failure) {
+                created.stop(0);executor.shutdownNow();throw new IllegalStateException("Could not start server.",failure);
+            }
+        } catch(IOException failure){throw new IllegalStateException("Could not bind server address.",failure);}
+    }
+    public synchronized boolean isRunning(){return server!=null;}
+    public synchronized URI baseUri(){if(uri==null)throw new IllegalStateException("Server is not running.");return uri;}
+    public synchronized void stop(){
+        if(server==null)return;
+        stream.close();server.stop(0);workers.shutdownNow();rooms.close();
+        tutorials.clear();practices.clear();synchronized(currentPractice){currentPractice.clear();}
+        server=null;workers=null;uri=null;
+    }
+    @Override public void close(){stop();}
+
+    private void handle(HttpExchange exchange) throws IOException {
+        try(exchange) {
+            try {
+                exchange.getResponseHeaders().set("X-Content-Type-Options","nosniff");
+                exchange.getResponseHeaders().set("Referrer-Policy","no-referrer");
+                exchange.getResponseHeaders().set("Cache-Control","no-store");
+                exchange.getResponseHeaders().set("Content-Security-Policy",
+                        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+                String path=exchange.getRequestURI().getRawPath();
+                if(path==null || path.contains("%") || path.contains("\\") || path.contains("//")
+                        || Arrays.asList(path.split("/")).contains("..")) throw new HttpFailure(400,"INVALID_INPUT");
+                if(!path.startsWith("/api/")) { staticFile(exchange,path);return; }
+                if(exchange.getRequestURI().getRawQuery()!=null && !path.endsWith("/events"))
+                    throw new HttpFailure(400,"INVALID_INPUT");
+                Object output=route(exchange,path.split("/"));
+                if(output==null) exchange.sendResponseHeaders(204,-1);
+                else if(output instanceof Result result) json(exchange,result.accepted()?200:409,result);
+                else json(exchange,200,output);
+            } catch(HttpFailure e){error(exchange,e.status,e.code);}
+            catch(RoomAuthenticator.RateLimitException e){exchange.getResponseHeaders().set("Retry-After","60");error(exchange,429,"RATE_LIMITED");}
+            catch(SecurityException e){error(exchange,403,"UNAUTHORIZED");}
+            catch(NoSuchElementException e){error(exchange,404,"NOT_FOUND");}
+            catch(IllegalArgumentException | NullPointerException e){error(exchange,400,"INVALID_INPUT");}
+            catch(IllegalStateException e){error(exchange,409,"INVALID_PHASE");}
+            catch(Exception e){error(exchange,500,"INTERNAL_ERROR");}
+        }
+    }
+
+    private Object route(HttpExchange x,String[] p) throws IOException {
+        if(p.length<3)throw new HttpFailure(404,"NOT_FOUND");
+        String method=x.getRequestMethod();
+        switch(p[2]) {
+            case "topics" -> {
+                if(p.length!=3)throw new HttpFailure(404,"NOT_FOUND");requireMethod(method,"GET");
+                return catalog.selectableTopics().stream().map(id -> Map.of("id",id,"label",catalog.label(id),"available",true)).toList();
+            }
+            case "rooms" -> {return roomRoute(x,p,method);}
+            case "profile" -> {return profileRoute(x,p,method);}
+            case "practice" -> {return practiceRoute(x,p,method);}
+            case "tutorial" -> {return tutorialRoute(x,p,method);}
+            case "tournaments" -> {return tournamentRoute(x,p,method);}
+            default -> throw new HttpFailure(404,"NOT_FOUND");
+        }
+    }
+
+    private Object roomRoute(HttpExchange x,String[] p,String method) throws IOException {
+        if(p.length==3){
+            requireMethod(method,"POST");Profile profile=profile(x);limit(x,"room-create");
+            CreateRoom request=body(x,CreateRoom.class);
+            return rooms.createRoom(request.lobby(),verifiedPlayer(profile,request.owner()));
+        }
+        String code=p[3].toUpperCase(Locale.ROOT);
+        if(p.length==5 && p[4].equals("join")){
+            requireMethod(method,"POST");Profile profile=profile(x);limit(x,"room-join");
+            return rooms.join(code,verifiedPlayer(profile,body(x,JoinRoom.class).player()));
+        }
+        String token=bearer(x);
+        if(p.length==4){requireMethod(method,"GET");return rooms.get(code,token);}
+        if(p.length!=5)throw new HttpFailure(404,"NOT_FOUND");
+        String action=p[4];
+        if(action.equals("events")){
+            requireMethod(method,"GET");
+            long[] versions=versions(x.getRequestURI().getRawQuery());
+            if(!pollSlots.tryAcquire())throw new HttpFailure(429,"RATE_LIMITED");
+            try{return stream.awaitChange(code,token,versions[0],versions[1],Duration.ofSeconds(20));}
+            finally{pollSlots.release();}
+        }
+        if(action.equals("learning-report")){requireMethod(method,"GET");return learning.report(rooms.profileId(code,token));}
+        requireMethod(method,"POST");
+        return switch(action){
+            case "ready" -> rooms.setReady(code,token,body(x,Ready.class).ready());
+            case "lobby" -> rooms.updateLobby(code,token,body(x,LobbyUpdate.class).lobby());
+            case "start" -> {body(x,Empty.class);yield rooms.start(code,token);}
+            case "commands" -> rooms.dispatch(code,token,body(x,Command.class));
+            case "pause" -> rooms.votePause(code,token,body(x,Pause.class).pause());
+            case "reconnect" -> {body(x,Empty.class);yield rooms.reconnect(code,token);}
+            case "save" -> {body(x,Empty.class);yield rooms.save(code,token);}
+            case "leave" -> {body(x,Empty.class);rooms.leave(code,token);yield null;}
+            case "tutor" -> {
+                limit(x,"room-tutor");TutorRequest request=body(x,TutorRequest.class);
+                Question answered=rooms.answeredQuestion(code,token,request.eventId()).orElseThrow(SecurityException::new);
+                yield tutor.ask(rooms.profileId(code,token),answered,request);
+            }
+            default -> throw new HttpFailure(404,"NOT_FOUND");
+        };
+    }
+
+    private Object profileRoute(HttpExchange x,String[] p,String method) throws IOException {
+        if(p.length==4 && p[3].equals("register")){
+            requireMethod(method,"POST");limit(x,"profile");RegisterProfile r=body(x,RegisterProfile.class);
+            return profiles.register(r.name(),r.avatarId(),r.tokenStyle());
+        }
+        String token=bearer(x);Profile profile=profiles.requireProfile(token);
+        if(p.length==3) {
+            if(method.equals("GET"))return profile;
+            requireMethod(method,"PUT");return profiles.update(token,body(x,Profile.class));
+        }
+        if(p.length!=4)throw new HttpFailure(404,"NOT_FOUND");
+        requireMethod(method,"GET");
+        return switch(p[3]){
+            case "achievements" -> achievements.list(profile.profileId());
+            case "report" -> learning.report(profile.profileId());
+            default -> throw new HttpFailure(404,"NOT_FOUND");
+        };
+    }
+
+    private Object practiceRoute(HttpExchange x,String[] p,String method)throws IOException {
+        UUID owner=profile(x).profileId();
+        if(p.length==3){
+            requireMethod(method,"POST");limit(x,"practice");PracticeStart r=body(x,PracticeStart.class);
+            catalog.validatePreferences(r.topics());
+            PracticeSession session=new PracticeSession(owner,r.topics(),r.difficulty(),r.count(),questions,
+                    new Random(),learning,achievements);
+            PracticeSnapshot snapshot=session.snapshot();
+            synchronized(currentPractice){
+                UUID old=currentPractice.put(owner,snapshot.sessionId());
+                if(old!=null)practices.remove(old);
+                practices.put(snapshot.sessionId(),new OwnedPractice(owner,session));
+            }
+            return snapshot;
+        }
+        OwnedPractice owned=practices.get(UUID.fromString(p[3]));
+        if(owned==null||!owner.equals(owned.owner()))throw new SecurityException("Practice ownership required.");
+        PracticeSession session=owned.session();
+        synchronized(session){
+            if(p.length==4){requireMethod(method,"GET");return session.snapshot();}
+            if(p.length!=5)throw new HttpFailure(404,"NOT_FOUND");
+            requireMethod(method,"POST");
+            return switch(p[4]){
+                case "answer" -> session.submit(body(x,PracticeAnswer.class).answerIndex());
+                case "next" -> {body(x,Empty.class);yield session.next();}
+                case "tutor" -> {
+                    limit(x,"practice-tutor");TutorRequest request=body(x,TutorRequest.class);
+                    Question answered=session.answeredQuestion(request.eventId()).orElseThrow(SecurityException::new);
+                    yield tutor.ask(owner,answered,request);
+                }
+                default -> throw new HttpFailure(404,"NOT_FOUND");
+            };
+        }
+    }
+
+    private Object tutorialRoute(HttpExchange x,String[] p,String method)throws IOException{
+        if(p.length!=4)throw new HttpFailure(404,"NOT_FOUND");requireMethod(method,"POST");
+        UUID id=profile(x).profileId();
+        if(p[3].equals("start")){
+            body(x,Empty.class);TutorialController controller=new TutorialController(factory);
+            TutorialState state=controller.start();tutorials.put(id,controller);
+            return Map.of("state",state,"demoSnapshot",controller.demoSnapshot());
+        }
+        if(!p[3].equals("step"))throw new HttpFailure(404,"NOT_FOUND");
+        TutorialController controller=tutorials.get(id);if(controller==null)throw new NoSuchElementException();
+        TutorialStepRequest request=body(x,TutorialStepRequest.class);
+        synchronized(controller){
+            TutorialState state;
+            if(request.command()!=null && request.navigation()==null)state=controller.advance(request.command());
+            else if(request.command()==null && "BACK".equals(request.navigation()))state=controller.back();
+            else if(request.command()==null && "SKIP".equals(request.navigation()))state=controller.skip();
+            else throw new IllegalArgumentException();
+            return Map.of("state",state,"demoSnapshot",controller.demoSnapshot());
+        }
+    }
+
+    private Object tournamentRoute(HttpExchange x,String[] p,String method)throws IOException{
+        Profile profile=profile(x);UUID id=profile.profileId();
+        if(p.length==3){
+            requireMethod(method,"POST");limit(x,"tournament");
+            TournamentSnapshot value=tournaments.createOnline(id,body(x,TournamentStart.class).difficulty());
+            return Map.of("tournament",value,"inviteCode",tournaments.inviteCode(value.tournamentId(),id));
+        }
+        UUID tournamentId=UUID.fromString(p[3]);
+        if(p.length==5 && p[4].equals("join")){
+            requireMethod(method,"POST");limit(x,"tournament-join");
+            return tournaments.join(tournamentId,body(x,TournamentJoin.class).inviteCode(),profile);
+        }
+        TournamentSnapshot tournament=tournaments.get(tournamentId);
+        if(!id.equals(tournament.hostProfileId()) && tournament.entrants().stream().noneMatch(e->id.equals(e.profileId())))
+            throw new SecurityException("Tournament membership required.");
+        if(p.length==4){requireMethod(method,"GET");return tournament;}
+        requireMethod(method,"POST");
+        if(p.length==5&&p[4].equals("start")){body(x,Empty.class);return tournaments.start(tournamentId,id);}
+        if(p.length==7&&p[4].equals("matches")&&p[6].equals("room")){
+            body(x,Empty.class);return rooms.createMatchRoom(tournamentId,UUID.fromString(p[5]),id);
+        }
+        throw new HttpFailure(404,"NOT_FOUND");
+    }
+    private static PlayerSpec verifiedPlayer(Profile profile,PlayerSpec claim){
+        if(claim==null||claim.kind()!=PlayerKind.HUMAN||!claim.profileId().equals(profile.profileId()))throw new SecurityException();
+        return new PlayerSpec(profile.profileId(),profile.name(),claim.color(),PlayerKind.HUMAN,null,
+                profile.preferredTopics(),profile.avatarId(),profile.tokenStyle());
+    }
+    private Profile profile(HttpExchange x){return profiles.requireProfile(bearer(x));}
+    private void limit(HttpExchange x,String category){rooms.checkJoinAttempt(category+":"+x.getRemoteAddress().getAddress().getHostAddress());}
+    private String bearer(HttpExchange x){
+        List<String> values=x.getRequestHeaders().get("Authorization");
+        if(values==null||values.size()!=1||!values.getFirst().matches("Bearer [A-Za-z0-9_-]{43}"))
+            throw new HttpFailure(401,"UNAUTHORIZED");
+        return values.getFirst().substring(7);
+    }
+    private <T>T body(HttpExchange x,Class<T> type)throws IOException{
+        String content=x.getRequestHeaders().getFirst("Content-Type");
+        if(content==null||!content.toLowerCase(Locale.ROOT).matches("application/json(?:\\s*;.*)?"))throw new HttpFailure(400,"INVALID_INPUT");
+        byte[] bytes=x.getRequestBody().readNBytes(MAX_BODY+1);
+        if(bytes.length>MAX_BODY)throw new HttpFailure(400,"INVALID_INPUT");
+        try {
+            String text=StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString();
+            return Objects.requireNonNull(codec.decode(text,type));
+        }catch(CharacterCodingException e){throw new HttpFailure(400,"INVALID_INPUT");}
+    }
+    private static long[] versions(String query){
+        if(query==null)throw new IllegalArgumentException();
+        Map<String,Long> map=new HashMap<>();
+        for(String part:query.split("&")){
+            String[] kv=part.split("=",-1);
+            if(kv.length!=2||!Set.of("rv","gv").contains(kv[0])||!kv[1].matches("[0-9]{1,19}")
+                    ||map.putIfAbsent(kv[0],Long.parseLong(kv[1]))!=null)throw new IllegalArgumentException();
+        }
+        if(map.size()!=2)throw new IllegalArgumentException();
+        return new long[]{map.get("rv"),map.get("gv")};
+    }
+    private void staticFile(HttpExchange x,String path)throws IOException{
+        requireMethod(x.getRequestMethod(),"GET");
+        String type=STATIC.get(path);if(type==null)throw new HttpFailure(404,"NOT_FOUND");
+        String name=path.equals("/")?"index.html":path.substring(1);
+        try(InputStream resource=OnlineServer.class.getResourceAsStream("/Web/static/"+name)){
+            if(resource==null)throw new HttpFailure(404,"NOT_FOUND");
+            byte[] bytes=resource.readAllBytes();
+            x.getResponseHeaders().set("Content-Type",type);x.sendResponseHeaders(200,bytes.length);x.getResponseBody().write(bytes);
+        }
+    }
+    private void json(HttpExchange x,int status,Object data)throws IOException{
+        byte[] bytes=codec.encode(data).getBytes(StandardCharsets.UTF_8);
+        x.getResponseHeaders().set("Content-Type","application/json; charset=utf-8");
+        x.sendResponseHeaders(status,bytes.length);x.getResponseBody().write(bytes);
+    }
+    private void error(HttpExchange x,int status,String code)throws IOException{
+        Map<String,Object> output=new LinkedHashMap<>();output.put("errorCode",code);
+        output.put("message",switch(status){case 400->"Invalid request.";case 401,403->"Authorization required.";
+            case 404->"Resource not found.";case 409->"Action is not currently available.";
+            case 429->"Too many requests.";default->"Request could not be completed.";});
+        output.put("snapshot",null);json(x,status,output);
+    }
+    private static void requireMethod(String actual,String expected){if(!actual.equals(expected))throw new HttpFailure(405,"INVALID_INPUT");}
+    private static final class HttpFailure extends RuntimeException{
+        final int status;final String code;
+        HttpFailure(int status,String code){this.status=status;this.code=code;}
+    }
+}
