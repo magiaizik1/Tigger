@@ -1,0 +1,390 @@
+package Controller;
+
+import Model.AccessProfile;
+import Model.AccessibilityPreferences;
+import Model.BonusContracts.*;
+import Model.PlayerColor;
+import Model.TurnPhase;
+import View.*;
+
+import javax.swing.*;
+import javax.swing.text.JTextComponent;
+import java.awt.*;
+import java.lang.reflect.InvocationTargetException;
+import java.util.*;
+import java.util.List;
+
+/** Applies local accessibility preferences and announces authoritative game events. */
+public final class AccessibilityCoordinator {
+    private static final String BUTTON_HINT = "Press Space to activate.";
+    private static final String COMBO_HINT = "Use arrow keys to select an option.";
+    private final Audio audio;
+    private final Map<JComponent, Appearance> appearances = new WeakHashMap<>();
+    private final Set<UUID> announcedEvents = new HashSet<>();
+    private final Set<UUID> retiredGames = new HashSet<>();
+    private volatile AccessProfile profile;
+    private GameSnapshot lastSnapshot;
+
+    /** The caller loads and saves preferences through AccessibilityPreferences. */
+    public AccessibilityCoordinator(AccessibilityPreferences prefs, SpeechService speech, SoundService sound) {
+        this(prefs, new ServiceAudio(speech, sound));
+    }
+
+    AccessibilityCoordinator(AccessibilityPreferences prefs, Audio audio) {
+        this.profile = Objects.requireNonNull(prefs).current();
+        this.audio = Objects.requireNonNull(audio);
+        audio.configure(profile);
+    }
+
+    public AccessProfile current() { return profile; }
+
+    /** Applies already-selected settings; never writes preferences or modifies game rules. */
+    public void applyTo(JComponent root, AccessProfile value) {
+        Objects.requireNonNull(root);
+        Objects.requireNonNull(value);
+        onEdt(() -> {
+            synchronized (this) {
+                profile = value;
+                audio.configure(value);
+            }
+            applyVisuals(root, value);
+        });
+    }
+
+    /** Applies the current settings when a question or other dynamic panel is mounted. */
+    public void applyQuestionScale(JComponent root) {
+        Objects.requireNonNull(root);
+        onEdt(() -> applyVisuals(root, profile));
+    }
+
+    private void applyVisuals(JComponent root, AccessProfile value) {
+        List<JComponent> ordinary = new ArrayList<>();
+        List<JComponent> managed = new ArrayList<>();
+        collect(root, ordinary, managed);
+        // Capture every baseline before any setter propagates fonts to child components.
+        ordinary.forEach(component -> appearances.computeIfAbsent(component, Appearance::new).prepare(component));
+        for (JComponent component : managed) {
+            if (component instanceof GameView game) game.setAccessProfile(value);
+            else if (component instanceof BoardView board) board.setAccessProfile(value);
+            else if (component instanceof GameFeedbackPanel feedback) feedback.setAccessProfile(value);
+            else if (component instanceof SavedGamesPanel saved) saved.setAccessProfile(value);
+        }
+        for (JComponent component : ordinary) {
+            appearances.get(component).apply(component, value);
+            if (component instanceof DiceAnimationPanel dice) dice.setReducedMotion(value.reducedMotion());
+        }
+        root.revalidate();
+        root.repaint();
+    }
+
+    private static void collect(Component component, List<JComponent> ordinary, List<JComponent> managed) {
+        if (component instanceof GameView game) {
+            managed.add(game);
+            // GameView already scales its own children, board and dice. Only the
+            // independently mounted learning/question panels need our generic handling.
+            collectEmbedded(game, ordinary, managed);
+            return;
+        }
+        if (component instanceof BoardView || component instanceof GameFeedbackPanel
+                || component instanceof SavedGamesPanel) {
+            managed.add((JComponent) component);
+            return;
+        }
+        if (component instanceof JComponent swing) ordinary.add(swing);
+        if (component instanceof Container container) {
+            for (Component child : container.getComponents()) collect(child, ordinary, managed);
+        }
+    }
+
+    private static void collectEmbedded(Container parent, List<JComponent> ordinary, List<JComponent> managed) {
+        for (Component child : parent.getComponents()) {
+            if (child instanceof QuestionView || child instanceof TutorPanel
+                    || child instanceof LearningReportPanel || child instanceof StudyTopicsPanel
+                    || child instanceof AccessibilityPanel) {
+                collect(child, ordinary, managed);
+            } else if (child instanceof Container nested) {
+                collectEmbedded(nested, ordinary, managed);
+            }
+        }
+    }
+
+    /** Call for each accepted snapshot, not for each tick of a cosmetic timer. */
+    public synchronized void onGameSnapshot(GameSnapshot state, List<GameEvent> events) {
+        Objects.requireNonNull(state);
+        List<GameEvent> received = List.copyOf(events);
+        if (retiredGames.contains(state.gameId())) return;
+        GameSnapshot previous = lastSnapshot;
+        boolean newGame = previous == null || !previous.gameId().equals(state.gameId());
+        if (!newGame && state.version() < previous.version()) return;
+        if (newGame) {
+            if (previous != null) retiredGames.add(previous.gameId());
+            announcedEvents.clear();
+            audio.stop();
+            previous = null;
+        }
+        lastSnapshot = state;
+        audio.configure(profile);
+
+        List<String> spoken = new ArrayList<>();
+        List<GameEvent> fresh = new ArrayList<>();
+        for (GameEvent event : received) {
+            if (!announcedEvents.add(event.eventId())) continue;
+            // Historical feedback must not reveal an answer to a newly pending question
+            // with the very same question ID.
+            if (event.answer() != null && unanswered(state)
+                    && state.pending().question().id() == event.answer().questionId()) continue;
+            fresh.add(event);
+        }
+        // A reconnect can carry a long recent-event window. Announce only the
+        // most recent events, while marking the complete window as seen.
+        int start = Math.max(0, fresh.size() - 8);
+        for (GameEvent event : fresh.subList(start, fresh.size())) {
+            String message = eventText(state, event);
+            if (!message.isBlank() && !spoken.contains(message)) spoken.add(message);
+        }
+
+        addStateText(state, previous, fresh, spoken);
+        if (profile.narration() && audio.narrationAvailable()) {
+            if (!spoken.isEmpty()) audio.speak(String.join(" ", spoken), newGame);
+        } else if (profile.sound()) {
+            for (GameEvent event : fresh) audio.play(event.kind(), event.answer() == null
+                    ? null : event.answer().correct());
+        }
+    }
+
+    private static boolean unanswered(GameSnapshot state) {
+        return state.pending() != null && state.pending().question() != null && !state.pending().requiresAck();
+    }
+
+    private void addStateText(GameSnapshot state, GameSnapshot previous, List<GameEvent> events,
+                              List<String> spoken) {
+        if (state.abandoned()) {
+            if (previous == null || !previous.abandoned()) add(spoken, "Game abandoned.");
+            return;
+        }
+        if (state.phase() == TurnPhase.GAME_FINISHED) {
+            if (previous == null || previous.phase() != TurnPhase.GAME_FINISHED
+                    || !state.ranking().equals(previous.ranking())) {
+                add(spoken, "Game finished.");
+                for (int i = 0; i < state.ranking().size(); i++)
+                    add(spoken, "Place " + (i + 1) + ": " + player(state, state.ranking().get(i)) + ".");
+                add(spoken, elapsed(state));
+            }
+            return;
+        }
+        if (state.paused()) {
+            if (previous == null || !previous.paused()) {
+                add(spoken, "Game paused.");
+                add(spoken, elapsed(state));
+            }
+            return;
+        }
+        if (previous != null && previous.paused()) add(spoken, "Game resumed.");
+        if (previous == null || previous.activePlayer() != state.activePlayer()) {
+            if (state.activePlayer() != null)
+                add(spoken, "Current player: " + player(state, state.activePlayer()) + ".");
+        }
+        if (state.roll() != null && (previous == null || !Objects.equals(previous.roll(), state.roll())
+                || events.stream().anyMatch(e -> e.kind() == EventKind.DICE))) {
+            RollDto roll = state.roll();
+            add(spoken, "Dice: " + roll.regular() + (roll.multiplier() == null
+                    ? "." : ", multiplier " + roll.multiplier() + "."));
+        }
+        if (unanswered(state) && (previous == null || !unanswered(previous)
+                || !state.pending().eventId().equals(previous.pending().eventId()))) {
+            add(spoken, questionText(state.pending().question()));
+        }
+        if (state.pending() != null && state.pending().requiresAck() && state.lastAnswer() != null
+                && announcedEvents.add(state.lastAnswerEventId())) {
+            add(spoken, answerText(state.lastAnswer()));
+        }
+        if (previous == null || !state.allowedCommands().equals(previous.allowedCommands())
+                || !Objects.equals(state.pending(), previous.pending())
+                || !state.legalMoves().equals(previous.legalMoves())) {
+            for (CommandType command : CommandType.values()) {
+                if (!state.allowedCommands().contains(command)) continue;
+                switch (command) {
+                    case ROLL -> add(spoken, "Roll the dice.");
+                    case SPECIAL_ROLL -> add(spoken, "Roll the special dice.");
+                    case SELECT_TOKEN -> {
+                        add(spoken, "Choose an available token. Use arrow keys and Enter.");
+                        for (MoveDto move : state.legalMoves()) {
+                            String destination = move.destination() == null ? move.destinationState().name()
+                                    : move.destination().pathId() + ", square " + move.destination().squareIndex();
+                            add(spoken, "Token " + move.tokenId() + ": " + destination + ".");
+                        }
+                    }
+                    case ANSWER -> add(spoken, "Choose an answer using keys 1 to 4 or the answer buttons.");
+                    case SELECT_OPPONENT -> add(spoken, "Choose an opponent.");
+                    case OPPONENT_ROLL -> add(spoken, "Roll for the opponent.");
+                    case SELECT_OPPONENT_TOKEN -> {
+                        add(spoken, "Choose an opponent token.");
+                        if (state.pending() != null)
+                            add(spoken, "Available token IDs: " + state.pending().eligibleTokenIds() + ".");
+                    }
+                    case ACK -> add(spoken, "Continue.");
+                    default -> { }
+                }
+            }
+        }
+        if (state.notice() != null && !state.notice().isBlank()
+                && (previous == null || !Objects.equals(previous.notice(), state.notice())))
+            add(spoken, state.notice());
+        if (previous == null) add(spoken, elapsed(state));
+    }
+
+    private static String eventText(GameSnapshot state, GameEvent event) {
+        return switch (event.kind()) {
+            case TURN_CHANGED -> event.actor() == null ? "" : "Current player: " + player(state, event.actor()) + ".";
+            case QUESTION_SHOWN, DICE, GAME_FINISHED, PAUSED, RESUMED, ABANDONED -> "";
+            case ANSWERED -> answerText(event.answer());
+            default -> event.message();
+        };
+    }
+
+    private static String answerText(AnswerDto answer) {
+        return (answer.correct() ? "Answer correct. " : "Answer incorrect. ")
+                + "Correct option: " + (answer.correctIndex() + 1) + ".";
+    }
+
+    private static String questionText(QuestionDto question) {
+        StringBuilder text = new StringBuilder(question.text());
+        for (int i = 0; i < question.options().size(); i++)
+            text.append(". Option ").append(i + 1).append(": ").append(question.options().get(i));
+        return text.toString();
+    }
+
+    private static String player(GameSnapshot state, PlayerColor color) {
+        return state.players().stream().filter(p -> p.color() == color).findFirst()
+                .map(p -> p.name() + " (" + color.name() + ")").orElse(color.name());
+    }
+
+    private static String elapsed(GameSnapshot state) {
+        long seconds = state.elapsedMillis() / 1000;
+        return "Active time: " + seconds / 60 + " minutes " + seconds % 60 + " seconds.";
+    }
+
+    private static void add(List<String> messages, String value) {
+        if (!messages.contains(value)) messages.add(value);
+    }
+
+    public synchronized void narrateQuestion(QuestionDto question) {
+        narrateText(questionText(Objects.requireNonNull(question)));
+    }
+
+    public synchronized void narrateText(String text) {
+        if (profile.narration() && audio.narrationAvailable() && text != null && !text.isBlank())
+            audio.speak(text, true);
+    }
+
+    public synchronized void cancelNarration() { audio.stop(); }
+
+    /** Call before entering a new session or replaying/resuming a previously opened game. */
+    public synchronized void resetGameTracking() {
+        lastSnapshot = null;
+        announcedEvents.clear();
+        retiredGames.clear();
+        audio.stop();
+    }
+
+    private static void onEdt(Runnable action) {
+        if (SwingUtilities.isEventDispatchThread()) action.run();
+        else {
+            try {
+                SwingUtilities.invokeAndWait(action);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Accessibility update interrupted.", e);
+            } catch (InvocationTargetException e) {
+                throw new IllegalStateException("Could not apply accessibility settings.", e.getCause());
+            }
+        }
+    }
+
+    private static final class Appearance {
+        private final Font font;
+        private Color foreground, background, caret, selection, selectedText;
+        private boolean contrasted;
+        private String addedHint;
+        Appearance(JComponent component) {
+            font = component.getFont();
+        }
+
+        // Capture before parent setters can propagate colors to their children.
+        void prepare(JComponent component) {
+            if (!contrasted || !Color.WHITE.equals(component.getForeground())) foreground = component.getForeground();
+            if (!contrasted || !Color.BLACK.equals(component.getBackground())) background = component.getBackground();
+            if (component instanceof JTextComponent text) {
+                if (!contrasted || !Color.WHITE.equals(text.getCaretColor())) caret = text.getCaretColor();
+                if (!contrasted || !Color.WHITE.equals(text.getSelectionColor())) selection = text.getSelectionColor();
+                if (!contrasted || !Color.BLACK.equals(text.getSelectedTextColor())) selectedText = text.getSelectedTextColor();
+            }
+        }
+
+        void apply(JComponent component, AccessProfile value) {
+            if (font != null) component.setFont(font.deriveFont(font.getSize2D() * value.textPercent() / 100f));
+            if (value.highContrast()) {
+                if (component instanceof JTextComponent text) {
+                    text.setCaretColor(Color.WHITE);
+                    text.setSelectionColor(Color.WHITE);
+                    text.setSelectedTextColor(Color.BLACK);
+                }
+                component.setForeground(Color.WHITE);
+                component.setBackground(Color.BLACK);
+                contrasted = true;
+            } else if (contrasted) {
+                component.setForeground(foreground);
+                component.setBackground(background);
+                if (component instanceof JTextComponent text) {
+                    text.setCaretColor(caret);
+                    text.setSelectionColor(selection);
+                    text.setSelectedTextColor(selectedText);
+                }
+                contrasted = false;
+            }
+            if (value.keyboardHints() && component.getToolTipText() == null) {
+                String hint = component instanceof AbstractButton ? BUTTON_HINT
+                        : component instanceof JComboBox<?> ? COMBO_HINT : null;
+                if (hint != null) {
+                    addedHint = hint;
+                    component.setToolTipText(hint);
+                }
+            } else if (!value.keyboardHints() && addedHint != null) {
+                if (addedHint.equals(component.getToolTipText())) component.setToolTipText(null);
+                addedHint = null;
+            }
+        }
+    }
+
+    interface Audio {
+        void configure(AccessProfile value);
+        boolean narrationAvailable();
+        void speak(String text, boolean replace);
+        void play(EventKind kind, Boolean correct);
+        void stop();
+    }
+
+    private static final class ServiceAudio implements Audio {
+        private final SpeechService speech;
+        private final SoundService sound;
+        ServiceAudio(SpeechService speech, SoundService sound) {
+            this.speech = Objects.requireNonNull(speech);
+            this.sound = Objects.requireNonNull(sound);
+        }
+        @Override public void configure(AccessProfile value) {
+            speech.setEnabled(value.narration());
+            sound.setEnabled(value.sound());
+            // Narration takes priority while enabled and available. If it is
+            // unavailable, the next snapshot automatically restores sound feedback.
+            sound.setNarrationActive(value.narration() && speech.isAvailable());
+        }
+        @Override public boolean narrationAvailable() { return speech.isAvailable(); }
+        @Override public void speak(String text, boolean replace) {
+            if (replace) speech.replaceWith(text); else speech.speak(text);
+        }
+        @Override public void play(EventKind kind, Boolean correct) {
+            if (correct == null) sound.play(kind); else sound.play(kind, correct);
+        }
+        @Override public void stop() { speech.stop(); sound.stop(); }
+    }
+}
