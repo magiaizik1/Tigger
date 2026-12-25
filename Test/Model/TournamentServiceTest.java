@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
+import java.sql.DriverManager;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -300,5 +301,50 @@ class TournamentServiceTest {
         assertEquals(completed, reopened.get(id));
         assertEquals(1, f.achievements.list(completed.finalRanking().getFirst()).stream()
                 .filter(a -> a.id().equals("tournament_champion")).count());
+    }
+    @Test void reopenKeepsFinishedBracketWhenChampionPublicationStillFails() throws Exception {
+        Fixture f = fixture();
+        UUID id = f.service.create(entrants(4), Difficulty.EASY).tournamentId();
+        finishNext(f.service, id);
+        finishNext(f.service, id);
+        String url = "jdbc:sqlite:" + directory.resolve("learning.sqlite");
+        // Real SQLite failure in only the achievement publication transaction.
+        try (var c = DriverManager.getConnection(url); var statement = c.createStatement()) {
+            statement.execute("""
+                    CREATE TRIGGER reject_champion BEFORE INSERT ON achievement_awards
+                    WHEN NEW.achievement_id = 'tournament_champion'
+                    BEGIN SELECT RAISE(ABORT, 'temporary award failure'); END
+                    """);
+        }
+        TournamentSnapshot completed = finishNext(f.service, id);
+        assertEquals(TournamentStatus.FINISHED, completed.status());
+        assertEquals(0, championAwardFlag(f.storage, id));
+
+        TournamentService reopened = assertDoesNotThrow(
+                () -> new TournamentService(f.storage, f.factory, f.achievements));
+        assertEquals(completed, reopened.get(id));
+        assertEquals(0, championAwardFlag(f.storage, id));
+        assertDoesNotThrow(() -> reopened.create(entrants(4), Difficulty.EASY));
+
+        try (var c = DriverManager.getConnection(url); var statement = c.createStatement()) {
+            statement.execute("DROP TRIGGER reject_champion");
+        }
+        reopened.retryPendingChampionAwards();
+        reopened.retryPendingChampionAwards();
+        assertEquals(1, championAwardFlag(f.storage, id));
+        assertEquals(completed, reopened.get(id));
+        assertEquals(1, f.achievements.list(completed.finalRanking().getFirst()).stream()
+                .filter(a -> a.id().equals("tournament_champion")).count());
+    }
+
+    private static int championAwardFlag(Path storage, UUID id) throws Exception {
+        try (var c = DriverManager.getConnection("jdbc:sqlite:" + storage.resolve("tournaments.sqlite"));
+             var statement = c.prepareStatement("SELECT champion_awarded FROM tournaments WHERE id=?")) {
+            statement.setString(1, id.toString());
+            try (var rows = statement.executeQuery()) {
+                assertTrue(rows.next());
+                return rows.getInt(1);
+            }
+        }
     }
 }
