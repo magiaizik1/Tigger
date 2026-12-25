@@ -9,6 +9,16 @@ import java.awt.Rectangle;
 import java.awt.image.BufferedImage;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
+import java.awt.event.ActionEvent;
+import java.awt.event.KeyEvent;
+import javax.swing.JComponent;
+import javax.swing.JLabel;
+import javax.swing.KeyStroke;
+import Model.BonusContracts.QuestionDto;
+import Model.BonusContracts.AnswerDto;
+import Model.Difficulty;
+import Model.TopicId;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.swing.JButton;
@@ -195,6 +205,171 @@ class QuestionViewTest {
         });
     }
 
+    @Test
+    void tutorRequiresConfirmedAnswerAndUsesOnlyItsEventId() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            List<UUID> requested = new ArrayList<>();
+            AtomicInteger answers = new AtomicInteger();
+            QuestionView view = new QuestionView(index -> answers.incrementAndGet());
+            view.setTutorAction(requested::add);
+            view.setTopicLabeler(topic -> "Course reviews");
+            view.showQuestion(bonusQuestion(10));
+            JButton tutor = findButton(view, "Ask Tutor");
+            JTextArea topic = (JTextArea) named(view, "question.topic");
+            assertEquals("Topic: Course reviews", topic.getText());
+            assertTrue(topic.isVisible());
+            assertTrue(!tutor.isVisible() && !tutor.isEnabled());
+            tutor.doClick(0);
+            findButton(view, "B").doClick(0);
+            assertEquals(1, answers.get());
+            assertFalse(tutor.isEnabled(), "Submitting is not yet confirmation");
+            assertTrue(requested.isEmpty());
+            view.showAnswerFeedback(new AnswerDto(11, 1, 2, false, -1), UUID.randomUUID());
+            assertFalse(tutor.isEnabled(), "Feedback for another question must be ignored");
+            UUID confirmed = UUID.randomUUID();
+            view.showAnswerFeedback(new AnswerDto(10, 1, 2, false, -1), confirmed);
+            assertTrue(tutor.isVisible());
+            assertTrue(tutor.isEnabled());
+            assertEquals("Incorrect answer", ((JLabel) named(view, "question.feedback")).getText());
+            assertEquals("Correct option", findButton(view, "C").getAccessibleContext().getAccessibleDescription());
+            assertEquals("Your selection, incorrect", findButton(view, "B").getAccessibleContext().getAccessibleDescription());
+            view.showAnswerFeedback(new AnswerDto(10, 1, 2, false, -1), UUID.randomUUID());
+            tutor.doClick(0);
+            assertEquals(List.of(confirmed), requested);
+            assertEquals(1, answers.get());
+        });
+    }
+
+    @Test
+    void bonusResetAndLegacyQuestionInvalidateTutorAndOldFeedback() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            List<UUID> requested = new ArrayList<>();
+            QuestionView view = new QuestionView(i -> {});
+            view.setTutorAction(requested::add);
+            view.showQuestion(bonusQuestion(1));
+            view.showAnswerFeedback(new AnswerDto(1, 0, 0, true, 1), UUID.randomUUID());
+            JButton tutor = findButton(view, "Ask Tutor");
+            assertTrue(tutor.isEnabled());
+            assertEquals("Correct answer", ((JLabel) named(view, "question.feedback")).getText());
+            view.resetBonusQuestion();
+            assertFalse(tutor.isVisible());
+            assertFalse(named(view, "question.topic").isVisible());
+            tutor.doClick(0);
+            assertTrue(requested.isEmpty());
+            view.showQuestion("Legacy", List.of("A", "B", "C", "D"), 1);
+            view.showFeedback(true);
+            assertFalse(tutor.isVisible());
+            assertEquals("Correct option", findButton(view, "B").getAccessibleContext().getAccessibleDescription());
+            view.showQuestion(bonusQuestion(2));
+            assertNull(findButton(view, "B").getAccessibleContext().getAccessibleDescription());
+            view.showAnswerFeedback(new AnswerDto(1, 0, 0, true, 1), UUID.randomUUID());
+            assertFalse(tutor.isEnabled());
+            UUID event = UUID.randomUUID();
+            view.showAnswerFeedback(new AnswerDto(2, 0, 0, true, 1), event);
+            tutor.doClick(0);
+            assertEquals(List.of(event), requested);
+            view.closeQuestion();
+            tutor.doClick(0);
+            assertEquals(List.of(event), requested);
+        });
+    }
+
+    @Test
+    void bonusKeyboardShortcutSubmitsOnlyOnceAndIsRemovedOnLegacyQuestion() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            List<Integer> answers = new ArrayList<>();
+            QuestionView view = new QuestionView(answers::add);
+            view.showQuestion(bonusQuestion(1));
+            KeyStroke key = KeyStroke.getKeyStroke(KeyEvent.VK_3, 0);
+            Object binding = view.getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT).get(key);
+            assertNotNull(binding);
+            var action = view.getActionMap().get(binding);
+            action.actionPerformed(new ActionEvent(view, ActionEvent.ACTION_PERFORMED, "3"));
+            action.actionPerformed(new ActionEvent(view, ActionEvent.ACTION_PERFORMED, "3"));
+            assertEquals(List.of(2), answers);
+            view.showQuestion("Legacy", List.of("A", "B", "C", "D"));
+            assertNull(view.getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT).get(key));
+            action.actionPerformed(new ActionEvent(view, ActionEvent.ACTION_PERFORMED, "3"));
+            assertEquals(List.of(2), answers);
+        });
+    }
+
+    @Test
+    void doubledTextKeepsLongAnswersScrollableAndTutorReachable() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            QuestionView view = new QuestionView(i -> {});
+            view.setTutorAction(id -> {});
+            String longText = "A long option that needs to wrap even with doubled font size. ".repeat(10);
+            view.showQuestion(new QuestionDto(4, TopicId.REVIEWS, Difficulty.EASY,
+                    "A long question. ".repeat(25), List.of("A", longText, "C", "D")));
+            scaleFonts(view);
+            layoutAt(view, 420, 360);
+            JButton answer = findButton(view, longText);
+            JTextArea wrapped = (JTextArea) answer.getComponent(0);
+            assertLastCharacterInside(wrapped);
+            JScrollPane scroll = (JScrollPane) java.util.Arrays.stream(view.getComponents())
+                    .filter(JScrollPane.class::isInstance).findFirst().orElseThrow();
+            assertTrue(scroll.getVerticalScrollBar().isVisible());
+            assertFalse(scroll.getHorizontalScrollBar().isVisible());
+            view.showAnswerFeedback(new AnswerDto(4, 1, 1, true, 2), UUID.randomUUID());
+            view.showContinue(() -> {});
+            layoutAt(view, 420, 360);
+            JButton tutor = findButton(view, "Ask Tutor");
+            JButton next = findButton(view, "Continue");
+            assertTrue(tutor.isVisible() && tutor.getHeight() > 0);
+            assertTrue(next.isVisible() && next.getHeight() > 0);
+            assertTrue(tutor.getWidth() >= tutor.getPreferredSize().width);
+            assertTrue(next.getWidth() >= next.getPreferredSize().width);
+            JLabel mark = (JLabel) answer.getComponent(1);
+            assertTrue(mark.getWidth() >= mark.getFontMetrics(mark.getFont()).stringWidth(mark.getText()));
+            assertTrue(mark.getHeight() >= mark.getFontMetrics(mark.getFont()).getHeight());
+            assertTrue(scroll.getViewport().getHeight() > 0);
+        });
+    }
+
+    @Test
+    void tutorButtonRequiresAnInstalledCallbackEvenAfterConfirmedFeedback() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            QuestionView view = new QuestionView(i -> {});
+            view.showQuestion(bonusQuestion(1));
+            UUID event = UUID.randomUUID();
+            view.showAnswerFeedback(new AnswerDto(1, 0, 0, true, 1), event);
+            JButton tutor = findButton(view, "Ask Tutor");
+            assertFalse(tutor.isVisible());
+            List<UUID> requests = new ArrayList<>();
+            view.setTutorAction(requests::add);
+            tutor.doClick(0);
+            assertEquals(List.of(event), requests);
+            view.setTutorAction(null);
+            tutor.doClick(0);
+            assertEquals(List.of(event), requests);
+        });
+    }
+
+    private static QuestionDto bonusQuestion(int id) {
+        return new QuestionDto(id, TopicId.REVIEWS, Difficulty.EASY, "Which answer?", List.of("A", "B", "C", "D"));
+    }
+
+    private static Component named(Container container, String name) {
+        for (Component child : container.getComponents()) {
+            if (name.equals(child.getName())) return child;
+            if (child instanceof Container nested) {
+                Component component = named(nested, name);
+                if (component != null) return component;
+            }
+        }
+        return null;
+    }
+
+    private static void scaleFonts(Component component) {
+        if (component.getFont() != null) component.setFont(component.getFont().deriveFont(component.getFont().getSize2D() * 2));
+        // AnswerButton propagates its font internally to the wrapping label and mark.
+        if (component instanceof JButton) return;
+        if (component instanceof Container container) {
+            for (Component child : container.getComponents()) scaleFonts(child);
+        }
+    }
+
     private static void assertLastCharacterInside(JTextArea label) {
         try {
             Rectangle end = label.modelToView2D(label.getDocument().getLength()).getBounds();
@@ -218,6 +393,62 @@ class QuestionViewTest {
         for (Component child : container.getComponents()) {
             if (child instanceof Container nested) layoutTree(nested);
         }
+    }
+
+    @Test void repeatedQuestionRejectsFeedbackFromEarlierOccurrence() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            QuestionView view = new QuestionView(i -> {});
+            QuestionDto question = new QuestionDto(1, TopicId.REQUIREMENTS, Difficulty.EASY, "Question",
+                    List.of("A", "B", "C", "D"));
+            UUID first = UUID.randomUUID(), second = UUID.randomUUID();
+            view.setTutorAction(id -> {});
+            view.showQuestion(question, first);
+            view.showQuestion(question, second);
+            view.showAnswerFeedback(new AnswerDto(1, 0, 0, true, 1), UUID.randomUUID(), first);
+            assertFalse(findButton(view, "Ask Tutor").isVisible());
+            assertTrue(findButton(view, "A").isEnabled());
+            assertEquals(" ", ((JLabel) named(view, "question.feedback")).getText());
+            view.showAnswerFeedback(new AnswerDto(1, 0, 0, true, 1), UUID.randomUUID(), second);
+            assertTrue(findButton(view, "Ask Tutor").isVisible());
+        });
+    }
+    @Test void highContrastToggleRestoresCurrentFeedbackColors() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            QuestionView view = new QuestionView(i -> {});
+            UUID occurrence = UUID.randomUUID();
+            view.showQuestion(bonusQuestion(1), occurrence);
+            // Use named controls rather than UI implementation colors.
+            JButton answer = (JButton) named(view, "question.answer.0");
+            java.awt.Color normal = answer.getBackground();
+            view.setHighContrast(true);
+            assertEquals(java.awt.Color.BLACK, answer.getBackground());
+            view.setHighContrast(false);
+            assertEquals(normal, answer.getBackground());
+            view.showAnswerFeedback(new AnswerDto(1, 0, 1, false, -1), UUID.randomUUID(), occurrence);
+            java.awt.Color incorrect = answer.getBackground();
+            java.awt.Color correct = ((JButton) named(view, "question.answer.1")).getBackground();
+            view.setHighContrast(true);
+            view.setHighContrast(false);
+            assertEquals(incorrect, answer.getBackground());
+            assertEquals(correct, ((JButton) named(view, "question.answer.1")).getBackground());
+        });
+    }
+
+    @Test void incorrectFeedbackAndContinueFitNarrowDoubledText() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            QuestionView view = new QuestionView(i -> {});
+            view.setTutorAction(id -> {});
+            UUID occurrence = UUID.randomUUID();
+            view.showQuestion(bonusQuestion(1), occurrence);
+            scaleFonts(view);
+            view.showAnswerFeedback(new AnswerDto(1, 0, 1, false, -1), UUID.randomUUID(), occurrence);
+            view.showContinue(() -> {});
+            layoutAt(view, 320, 420);
+            JLabel feedback = (JLabel) named(view, "question.feedback");
+            assertTrue(feedback.getWidth() >= feedback.getFontMetrics(feedback.getFont()).stringWidth(feedback.getText()));
+            assertTrue(findButton(view, "Ask Tutor").getWidth() >= findButton(view, "Ask Tutor").getPreferredSize().width);
+            assertTrue(findButton(view, "Continue").getWidth() >= findButton(view, "Continue").getPreferredSize().width);
+        });
     }
 
 }

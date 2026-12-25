@@ -1,5 +1,9 @@
 package View;
 
+import Model.BonusContracts.AnswerDto;
+import Model.BonusContracts.QuestionDto;
+import Model.TopicId;
+
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Dimension;
@@ -15,6 +19,13 @@ import java.awt.event.FocusAdapter;
 import java.awt.event.FocusEvent;
 import java.util.List;
 import java.util.Objects;
+import java.util.UUID;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.awt.event.ActionEvent;
+import java.awt.event.KeyEvent;
+import javax.swing.AbstractAction;
+import javax.swing.KeyStroke;
 import java.util.function.IntConsumer;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
@@ -53,6 +64,9 @@ public final class QuestionView extends JPanel {
     private static final Color INCORRECT_TEXT = new Color(255, 224, 227);
 
     private final JTextArea context = new JTextArea();
+    private final JTextArea topicLabel = new JTextArea();
+    private final JTextArea shortcutHint = new JTextArea("Keys 1–4: choose an answer.");
+    private final JButton tutorButton = new JButton("Ask Tutor");
     private final JLabel feedback = new JLabel(" ");
     private final JButton continueButton = new JButton("Continue");
     private final AnswerButton[] answers = new AnswerButton[4];
@@ -64,6 +78,14 @@ public final class QuestionView extends JPanel {
     private int correctOption = -1;
     private int selectedOption = -1;
     private Runnable continueAction;
+    private QuestionDto bonusQuestion;
+    private UUID answeredEventId;
+    private UUID questionOccurrence;
+    private boolean highContrast;
+    private boolean keyboardHints = true;
+    private Boolean feedbackCorrect;
+    private Consumer<UUID> tutorAction;
+    private Function<TopicId, String> topicLabeler = topic -> topic.name().replace('_', ' ');
 
     public QuestionView(IntConsumer onAnswer) {
         Objects.requireNonNull(onAnswer, "onAnswer");
@@ -74,6 +96,9 @@ public final class QuestionView extends JPanel {
                 BorderFactory.createLineBorder(BORDER),
                 BorderFactory.createEmptyBorder(5, 12, 5, 12)));
 
+        getAccessibleContext().setAccessibleName("Question and answers");
+        prompt.setName("question.prompt");
+        prompt.getAccessibleContext().setAccessibleName("Question text");
         prompt.setEditable(false);
         prompt.setLineWrap(true);
         prompt.setWrapStyleWord(true);
@@ -88,7 +113,27 @@ public final class QuestionView extends JPanel {
         context.setWrapStyleWord(true);
         context.setFont(prompt.getFont().deriveFont(Font.PLAIN));
         context.setVisible(false);
+        topicLabel.setName("question.topic");
+        topicLabel.setForeground(MUTED);
+        topicLabel.setEditable(false);
+        topicLabel.setFocusable(false);
+        topicLabel.setOpaque(false);
+        topicLabel.setLineWrap(true);
+        topicLabel.setWrapStyleWord(true);
+        topicLabel.setFont(context.getFont());
+        topicLabel.getAccessibleContext().setAccessibleName("Study topic");
+        topicLabel.setVisible(false);
         content.add(context);
+        content.add(topicLabel);
+        shortcutHint.setEditable(false);
+        shortcutHint.setFocusable(false);
+        shortcutHint.setOpaque(false);
+        shortcutHint.setLineWrap(true);
+        shortcutHint.setWrapStyleWord(true);
+        shortcutHint.setForeground(MUTED);
+        shortcutHint.setFont(context.getFont());
+        shortcutHint.setVisible(false);
+        content.add(shortcutHint);
         content.add(prompt);
         for (int index = 0; index < answers.length; index++) {
             int selectedIndex = index;
@@ -104,6 +149,12 @@ public final class QuestionView extends JPanel {
             });
             answers[index] = button;
             content.add(button);
+            String shortcut = "question.select." + index;
+            getActionMap().put(shortcut, new AbstractAction() {
+                @Override public void actionPerformed(ActionEvent event) {
+                    if (isVisible() && bonusQuestion != null && button.isEnabled()) button.doClick(0);
+                }
+            });
         }
         scroll.setViewport(new AnswerViewport());
         scroll.setViewportView(content);
@@ -121,6 +172,8 @@ public final class QuestionView extends JPanel {
         });
         add(scroll, BorderLayout.CENTER);
 
+        feedback.setName("question.feedback");
+        feedback.getAccessibleContext().setAccessibleName("Answer feedback");
         feedback.setForeground(MUTED);
         feedback.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 13));
         styleButton(continueButton, GOLD, BUTTON_TEXT);
@@ -133,10 +186,21 @@ public final class QuestionView extends JPanel {
             }
         });
 
-        JPanel footer = new JPanel(new BorderLayout(12, 0));
+        tutorButton.setName("question.tutor");
+        styleButton(tutorButton, GOLD, BUTTON_TEXT);
+        tutorButton.getAccessibleContext().setAccessibleDescription("Ask about the confirmed answer");
+        tutorButton.addActionListener(event -> {
+            UUID confirmed = answeredEventId;
+            Consumer<UUID> action = tutorAction;
+            if (isVisible() && tutorButton.isEnabled() && confirmed != null && action != null) {
+                action.accept(confirmed);
+            }
+        });
+        JPanel footer = new JPanel(new BorderLayout(12, 4));
         footer.setOpaque(false);
+        footer.add(tutorButton, BorderLayout.NORTH);
         footer.add(feedback, BorderLayout.CENTER);
-        footer.add(continueButton, BorderLayout.EAST);
+        footer.add(continueButton, BorderLayout.SOUTH);
         add(footer, BorderLayout.SOUTH);
         closeQuestion();
     }
@@ -177,11 +241,13 @@ public final class QuestionView extends JPanel {
         if (correctOption < -1 || correctOption >= answers.length) {
             throw new IllegalArgumentException("Invalid correct answer index.");
         }
+        resetBonusQuestion();
         this.correctOption = correctOption;
         selectedOption = -1;
         clearContinue();
         prompt.setText(text);
         feedback.setText(" ");
+        feedbackCorrect = null;
         for (int index = 0; index < answers.length; index++) {
             AnswerButton button = answers[index];
             button.setAnswer(options.get(index));
@@ -190,6 +256,7 @@ public final class QuestionView extends JPanel {
             button.setForeground(TEXT);
             button.setEnabled(true);
         }
+        refreshContrast();
         setVisible(true);
         scroll.getViewport().setViewPosition(new Point());
         content.revalidate();
@@ -197,8 +264,101 @@ public final class QuestionView extends JPanel {
         repaint();
     }
 
+    /** A bonus question carries no correct option until the controller confirms the answer. */
+    public void showQuestion(QuestionDto question) {
+        showQuestion(question, null);
+    }
+
+    /** Controllers with asynchronous feedback must supply the stable question occurrence. */
+    public void showQuestion(QuestionDto question, UUID occurrenceId) {
+        Objects.requireNonNull(question, "question");
+        showQuestion(question.text(), question.options());
+        bonusQuestion = question;
+        questionOccurrence = occurrenceId;
+        updateTopicLabel();
+        for (int i = 0; i < answers.length; i++) {
+            getInputMap(WHEN_ANCESTOR_OF_FOCUSED_COMPONENT)
+                    .put(KeyStroke.getKeyStroke(KeyEvent.VK_1 + i, 0), "question.select." + i);
+        }
+        answers[0].requestFocusInWindow();
+        content.revalidate();
+        revalidate();
+    }
+
+    /** Accept only the controller's confirmed ANSWERED event for the displayed question. */
+    public void showAnswerFeedback(AnswerDto answer, UUID eventId) {
+        Objects.requireNonNull(answer, "answer");
+        Objects.requireNonNull(eventId, "answered event ID");
+        showAnswerFeedback(answer, eventId, null);
+    }
+
+    public void showAnswerFeedback(AnswerDto answer, UUID eventId, UUID occurrenceId) {
+        Objects.requireNonNull(answer, "answer");
+        Objects.requireNonNull(eventId, "answered event ID");
+        if (!Objects.equals(questionOccurrence, occurrenceId)) return;
+        if (bonusQuestion == null || !isVisible() || answer.questionId() != bonusQuestion.id()
+                || answeredEventId != null) return;
+        correctOption = answer.correctIndex();
+        selectedOption = answer.selectedIndex();
+        answeredEventId = eventId;
+        shortcutHint.setVisible(false);
+        showFeedback(answer.correct());
+        updateTutorButton();
+        if (tutorButton.isEnabled()) tutorButton.requestFocusInWindow();
+    }
+
+    public void setTutorAction(Consumer<UUID> action) {
+        tutorAction = action;
+        updateTutorButton();
+    }
+
+    public void setTopicLabeler(Function<TopicId, String> labeler) {
+        topicLabeler = Objects.requireNonNull(labeler, "topic labeler");
+        updateTopicLabel();
+    }
+
+    private void updateTopicLabel() {
+        topicLabel.setText(bonusQuestion == null ? "" : "Topic: " + topicLabeler.apply(bonusQuestion.topic()));
+        topicLabel.setVisible(bonusQuestion != null);
+        shortcutHint.setVisible(keyboardHints && bonusQuestion != null && answeredEventId == null);
+        content.revalidate();
+        revalidate();
+        repaint();
+    }
+
+    private void updateTutorButton() {
+        boolean available = bonusQuestion != null && answeredEventId != null && tutorAction != null;
+        tutorButton.setEnabled(available);
+        tutorButton.setVisible(available);
+        revalidate();
+        repaint();
+    }
+
+    /** Invalidate prior bonus feedback without removing the controller's integration callbacks. */
+    public void resetBonusQuestion() {
+        if (bonusQuestion != null) {
+            disableAnswers();
+            clearContinue();
+            correctOption = -1;
+            selectedOption = -1;
+            feedback.setText(" ");
+            feedbackCorrect = null;
+            for (AnswerButton answer : answers) answer.setFeedbackMark("", null);
+        }
+        bonusQuestion = null;
+        answeredEventId = null;
+        questionOccurrence = null;
+        for (int i = 0; i < answers.length; i++) {
+            getInputMap(WHEN_ANCESTOR_OF_FOCUSED_COMPONENT)
+                    .remove(KeyStroke.getKeyStroke(KeyEvent.VK_1 + i, 0));
+        }
+        updateTopicLabel();
+        updateTutorButton();
+    }
+
     public void showFeedback(boolean correct) {
         disableAnswers();
+        feedbackCorrect = correct;
         feedback.setText(correct ? "Correct answer" : "Incorrect answer");
         feedback.setForeground(correct ? CORRECT_TEXT : INCORRECT_TEXT);
         if (correctOption >= 0) {
@@ -215,6 +375,37 @@ public final class QuestionView extends JPanel {
             correctAnswer.scrollRectToVisible(new Rectangle(0, 0, correctAnswer.getWidth(),
                     correctAnswer.getHeight()));
         }
+        refreshContrast();
+    }
+
+    /** Preserve high-contrast colors during in-place question state updates. */
+    public void setHighContrast(boolean enabled) {
+        highContrast = enabled;
+        refreshContrast();
+    }
+
+    public void setKeyboardHints(boolean enabled) {
+        keyboardHints = enabled;
+        updateTopicLabel();
+    }
+
+    private void refreshContrast() {
+        feedback.setForeground(highContrast ? Color.WHITE : feedbackCorrect == null ? MUTED
+                : feedbackCorrect ? CORRECT_TEXT : INCORRECT_TEXT);
+        for (int index = 0; index < answers.length; index++) {
+            AnswerButton button = answers[index];
+            Color background = button.isEnabled() ? BACKGROUND : DISABLED_BUTTON;
+            Color foreground = button.isEnabled() ? TEXT : MUTED;
+            if (feedbackCorrect != null && index == correctOption) {
+                background = CORRECT_BACKGROUND;
+                foreground = CORRECT_TEXT;
+            } else if (Boolean.FALSE.equals(feedbackCorrect) && index == selectedOption) {
+                background = INCORRECT_BACKGROUND;
+                foreground = INCORRECT_TEXT;
+            }
+            button.setBackground(highContrast ? Color.BLACK : background);
+            button.setForeground(highContrast ? Color.WHITE : foreground);
+        }
     }
 
     public void disableAnswers() {
@@ -223,14 +414,17 @@ public final class QuestionView extends JPanel {
             button.setBackground(DISABLED_BUTTON);
             button.setForeground(MUTED);
         }
+        refreshContrast();
     }
 
     public void showContinue(Runnable action) {
         continueAction = Objects.requireNonNull(action, "action");
         continueButton.setVisible(true);
+        continueButton.requestFocusInWindow();
     }
 
     public void closeQuestion() {
+        resetBonusQuestion();
         clearContinue();
         disableAnswers();
         setVisible(false);
@@ -250,6 +444,11 @@ public final class QuestionView extends JPanel {
         private static final long serialVersionUID = 1L;
         private final JLabel mark = new JLabel("", SwingConstants.CENTER) {
             @Override public boolean contains(int x, int y) { return false; }
+            @Override public Dimension getPreferredSize() {
+                var metrics = getFontMetrics(getFont());
+                return new Dimension(Math.max(21, Math.max(metrics.stringWidth("✓"),
+                        metrics.stringWidth("×")) + 4), getText().isEmpty() ? 1 : metrics.getHeight());
+            }
         };
         private final JTextArea label = new JTextArea() {
             @Override
@@ -264,7 +463,6 @@ public final class QuestionView extends JPanel {
             putClientProperty("html.disable", Boolean.TRUE);
             setHorizontalAlignment(JButton.LEFT);
             setLayout(new BorderLayout(5, 0));
-            mark.setPreferredSize(new Dimension(21, 1));
             mark.setFont(getFont().deriveFont(Font.BOLD, 16f));
             label.setEditable(false);
             label.setFocusable(false);
@@ -280,7 +478,10 @@ public final class QuestionView extends JPanel {
                 label.setForeground(getForeground());
                 mark.setForeground(getForeground());
             });
-            addPropertyChangeListener("font", event -> label.setFont(getFont()));
+            addPropertyChangeListener("font", event -> {
+                label.setFont(getFont());
+                mark.setFont(getFont().deriveFont(Font.BOLD, getFont().getSize2D() * 16f / 13f));
+            });
             add(label, BorderLayout.CENTER);
             add(mark, BorderLayout.LINE_START);
             addFocusListener(new FocusAdapter() {
@@ -304,7 +505,9 @@ public final class QuestionView extends JPanel {
 
         int heightAt(int width) {
             Insets insets = getInsets();
-            return wrappedHeight(label, Math.max(1, width - insets.left - insets.right - 26))
+            Dimension markSize = mark.getPreferredSize();
+            return Math.max(markSize.height, wrappedHeight(label,
+                    Math.max(1, width - insets.left - insets.right - markSize.width - 5)))
                     + insets.top + insets.bottom;
         }
 

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>TIGGER | Ludo Game</title>
+    <link rel="stylesheet" href="/styles.css">
+    <script type="module" src="/game.js"></script>
+</head>
+<body>
+<div class="app" data-tigger-app>
+    <a class="skip-link" href="#main">Skip to main content</a>
+    <header class="site-header">
+        <div class="brand"><strong>TIGGER</strong><span>Ludo Game</span></div>
+        <nav aria-label="Main navigation">
+            <button type="button" data-screen="lobby">Play online</button>
+            <button type="button" data-screen="profile">Profile</button>
+            <button type="button" data-screen="practice">Practice</button>
+            <button type="button" data-screen="tutorial">Tutorial</button>
+            <button type="button" data-screen="tournament">Tournament</button>
+            <button type="button" data-screen="report">Learning report</button>
+            <button type="button" id="access-button" aria-expanded="false" aria-controls="access-settings">Accessibility</button>
+        </nav>
+    </header>
+    <main id="main" tabindex="-1">
+        <p id="app-message" role="status" aria-live="polite"></p>
+        <section id="access-settings" aria-label="Accessibility settings" hidden></section>
+        <button type="button" id="access-close" class="access-close" hidden>Close settings</button>
+        <section id="screen" aria-label="Current screen">
+            <noscript>Enable JavaScript to play the online edition.</noscript>
+        </section>
+    </main>
+</div>
+</body>
+</html>

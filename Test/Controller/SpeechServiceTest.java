@@ -395,6 +395,49 @@ class SpeechServiceTest {
         assertTrue(speech.getStatusMessage().contains("On-screen text"));
     }
 
+    @Test void coordinatorCancelsPendingNarrationWhileSoundReleaseIsDelayed(@TempDir Path dir) throws Exception {
+        FakeEngine engine = new FakeEngine();
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch releasing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        try (SpeechService speech = new SpeechService(COMMAND, engine);
+             SoundService sound = new SoundService((cue, pcm) -> new SoundService.Playback() {
+                 public void start() { started.countDown(); }
+                 public void close() {
+                     releasing.countDown();
+                     try { release.await(5, TimeUnit.SECONDS); }
+                     catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+                 }
+             })) {
+            Model.AccessProfile audible = new Model.AccessProfile(100, 100,
+                    Model.AccessProfile.ColorMode.STANDARD, false, false, true, true, false,
+                    Model.AccessProfile.TimingMode.STANDARD);
+            Model.AccessProfile narrated = new Model.AccessProfile(100, 100,
+                    Model.AccessProfile.ColorMode.STANDARD, false, true, true, true, false,
+                    Model.AccessProfile.TimingMode.STANDARD);
+            AccessibilityCoordinator coordinator = new AccessibilityCoordinator(
+                    new Model.AccessibilityPreferences(dir.resolve("access.properties")), speech, sound);
+            javax.swing.JPanel panel = new javax.swing.JPanel();
+            try {
+                coordinator.applyTo(panel, audible);
+                sound.play(Model.BonusContracts.EventKind.CAPTURE);
+                assertTrue(started.await(5, TimeUnit.SECONDS));
+                coordinator.applyTo(panel, narrated);
+                assertTrue(releasing.await(5, TimeUnit.SECONDS));
+                coordinator.narrateText("Obsolete first request");
+                coordinator.narrateText("Obsolete replacement");
+                coordinator.applyTo(panel, audible);
+                coordinator.applyTo(panel, narrated);
+                coordinator.narrateText("Current question");
+                release.countDown();
+                FakeProcess current = engine.next();
+                assertEquals("Current question", current.text());
+                current.finish(0);
+                assertNull(engine.started.poll(150, TimeUnit.MILLISECONDS));
+            } finally { release.countDown(); }
+        }
+    }
+
     private static final class FakeEngine implements SpeechService.ProcessStarter {
         final BlockingQueue<FakeProcess> started = new LinkedBlockingQueue<>();
         @Override public Process start(List<String> arguments) {

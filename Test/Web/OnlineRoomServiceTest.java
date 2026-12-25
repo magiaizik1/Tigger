@@ -1,0 +1,172 @@
+package Web;
+import Model.*;
+import Model.BonusContracts.*;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.*;
+import Model.ExtraContracts.Profile;
+import java.util.function.Consumer;
+import java.util.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class OnlineRoomServiceTest {
+    @TempDir Path directory;
+
+    @Test void engineSessionDelegatesLiveEventsAndRemovesTheSameListener() {
+        Clock clock = Clock.systemUTC();
+        QuestionRepository questions = new QuestionRepository() {
+            @Override public List<Question> loadAll() { return List.of(); }
+            @Override public void saveAll(List<Question> values) { throw new UnsupportedOperationException(); }
+        };
+        EngineFactory factory = new EngineFactory(questions, clock, System::nanoTime,
+                new LearningAnalyticsService(directory.resolve("learning.sqlite")));
+        PlayerSpec red = new PlayerSpec(UUID.randomUUID(), "Red", PlayerColor.RED,
+                PlayerKind.HUMAN, null, List.of(), "default", "default");
+        PlayerSpec blue = new PlayerSpec(UUID.randomUUID(), "Blue", PlayerColor.BLUE,
+                PlayerKind.HUMAN, null, List.of(), "default", "default");
+        GameEngine engine = factory.create(new SessionSpec(GameMode.ONLINE, Difficulty.EASY, List.of(red, blue)), 0L);
+        var session = new OnlineRoomService.EngineSession(engine);
+        assertTrue(session.live());
+        assertEquals(engine.snapshot().gameId(), session.journal().gameId());
+        assertTrue(session.answeredQuestion(UUID.randomUUID()).isEmpty());
+        assertTrue(session.finalResult().isEmpty());
+
+        AtomicInteger received = new AtomicInteger();
+        Consumer<Result> listener = result -> received.incrementAndGet();
+        session.addListener(listener);
+        assertTrue(engine.dispatch(new Command(UUID.randomUUID(), engine.snapshot().version(),
+                engine.snapshot().activePlayer(), CommandType.ROLL, null, null)).accepted());
+        assertEquals(1, received.get());
+        session.removeListener(listener);
+        assertTrue(engine.dispatch(new Command(UUID.randomUUID(), engine.snapshot().version(),
+                null, CommandType.PAUSE, null, null)).accepted());
+        assertEquals(1, received.get());
+        assertEquals(engine.snapshot().version(), session.journal().entries().size());
+    }
+
+    @Test void lobbyRejectsImpossibleSeatCountAndNonBotEntries() {
+        PlayerSpec human=new PlayerSpec(UUID.randomUUID(),"Player",PlayerColor.RED,PlayerKind.HUMAN,null,List.of(),"default","default");
+        assertThrows(IllegalArgumentException.class,()->new OnlineRoomService.LobbySpec(Difficulty.EASY,1,List.of()));
+        assertThrows(IllegalArgumentException.class,()->new OnlineRoomService.LobbySpec(Difficulty.EASY,5,List.of()));
+        assertThrows(IllegalArgumentException.class,()->new OnlineRoomService.LobbySpec(Difficulty.EASY,2,List.of(human)));
+    }
+    @Test void lobbyDefensivelyCopiesBotsAndRejectsDuplicateColors() {
+        PlayerSpec bot=new PlayerSpec(UUID.randomUUID(),"Bot",PlayerColor.RED,PlayerKind.BOT,BotLevel.EASY,List.of(),"default","default");
+        PlayerSpec other=new PlayerSpec(UUID.randomUUID(),"Bot",PlayerColor.RED,PlayerKind.BOT,BotLevel.HARD,List.of(),"default","default");
+        var bots=new ArrayList<>(List.of(bot));
+        var lobby=new OnlineRoomService.LobbySpec(Difficulty.HARD,3,bots);
+        bots.clear();assertEquals(List.of(bot),lobby.bots());
+        assertThrows(IllegalArgumentException.class,()->new OnlineRoomService.LobbySpec(Difficulty.HARD,3,List.of(bot,other)));
+    }
+
+    @Test void nonPlayingHostCannotExposeReservedSeatOrJoinAsSpectator() throws Exception {
+        try (var fixture = new OnlineServerTest.Fixture(directory)) {
+            List<Profile> entrants = new ArrayList<>();
+            for (int i = 0; i < 4; i++)
+                entrants.add(new Profile(UUID.randomUUID(), "Player " + i, "default", "default", List.of()));
+            UUID host = entrants.get(1).profileId();
+            UUID tournament = fixture.tournaments.createOnline(host, Difficulty.EASY).tournamentId();
+            String invitation = fixture.tournaments.inviteCode(tournament, host);
+            for (Profile entrant : entrants) fixture.tournaments.join(tournament, invitation, entrant);
+            fixture.tournaments.start(tournament, host);
+            var match = fixture.tournaments.nextMatch(tournament).orElseThrow();
+            assertFalse(match.profileIds().contains(host));
+            var receipt = fixture.rooms.createMatchRoom(tournament, match.matchId(), host);
+            assertNull(receipt.token());
+            assertTrue(receipt.room().connected().isEmpty());
+            var specs = fixture.tournaments.matchSpec(tournament, match.matchId(), GameMode.ONLINE).players();
+            PlayerSpec outsider = human(host, PlayerColor.BLUE);
+            assertThrows(SecurityException.class, () -> fixture.rooms.join(receipt.code(), outsider));
+            var owner = fixture.rooms.join(receipt.code(), specs.getFirst());
+            assertNotNull(owner.token());
+            assertEquals(specs.getFirst().profileId(), fixture.rooms.profileId(receipt.code(), owner.token()));
+            var guest = fixture.rooms.join(receipt.code(), specs.getLast());
+            assertEquals(2, guest.room().connected().size());
+            assertThrows(IllegalStateException.class, () -> fixture.rooms.updateLobby(receipt.code(), owner.token(),
+                    new OnlineRoomService.LobbySpec(Difficulty.HARD, 2, List.of())));
+            fixture.rooms.setReady(receipt.code(),owner.token(),true);
+            fixture.rooms.setReady(receipt.code(),guest.token(),true);
+            UUID gameId = fixture.rooms.start(receipt.code(),owner.token()).game().gameId();
+            fixture.rooms.leave(receipt.code(),owner.token());
+            fixture.rooms.leave(receipt.code(),guest.token());
+            fixture.rooms.save(receipt.code(),owner.token());
+            fixture.registry.remove(receipt.code());
+            assertEquals(gameId,fixture.rooms.reconnect(receipt.code(),owner.token()).game().gameId());
+            assertThrows(SecurityException.class, () -> fixture.rooms.join(receipt.code(),outsider));
+            assertTrue(fixture.tournaments.get(tournament).matches().stream().anyMatch(m ->
+                    m.matchId().equals(match.matchId()) && gameId.equals(m.gameId()) && receipt.code().equals(m.roomCode())));
+        }
+    }
+
+    @Test void recoveringAnArchivedRoomReplacesTheOriginalEngineListener() throws Exception {
+        try (var fixture = new OnlineServerTest.Fixture(directory)) {
+            PlayerSpec owner = human(UUID.randomUUID(), PlayerColor.RED);
+            PlayerSpec bot = new PlayerSpec(UUID.randomUUID(), "Bot", PlayerColor.BLUE, PlayerKind.BOT,
+                    BotLevel.EASY, List.of(), "default", "default");
+            var receipt = fixture.rooms.createRoom(new OnlineRoomService.LobbySpec(Difficulty.EASY, 2, List.of(bot)), owner);
+            fixture.rooms.setReady(receipt.code(), receipt.token(), true);
+            fixture.rooms.start(receipt.code(), receipt.token());
+            fixture.rooms.leave(receipt.code(), receipt.token());
+            fixture.rooms.save(receipt.code(), receipt.token());
+            OnlineRoom original = fixture.registry.find(receipt.code()).orElseThrow();
+            fixture.registry.remove(receipt.code()); // Same removal as the archive sweep, before its listener cleanup.
+            fixture.rooms.reconnect(receipt.code(), receipt.token());
+            OnlineRoom recovered = fixture.registry.find(receipt.code()).orElseThrow();
+            assertNotSame(original, recovered);
+            assertEquals(original.engine().snapshot().gameId(), recovered.engine().snapshot().gameId());
+            long version = recovered.roomVersion();
+            GameEngine oldEngine = original.engine();
+            long oldVersion = original.roomVersion();
+            assertTrue(oldEngine.dispatch(new Command(UUID.randomUUID(), oldEngine.snapshot().version(),
+                    null, CommandType.RESUME, null, null)).accepted());
+            assertEquals(oldVersion, original.roomVersion());
+            assertEquals(version, recovered.roomVersion());
+            GameEngine newEngine = recovered.engine();
+            CommandType action = newEngine.snapshot().paused() ? CommandType.RESUME : CommandType.PAUSE;
+            assertTrue(newEngine.dispatch(new Command(UUID.randomUUID(), newEngine.snapshot().version(),
+                    null, action, null, null)).accepted());
+            assertTrue(recovered.roomVersion() > version);
+        }
+    }
+
+    @Test void concurrentCreationAndShutdownCannotPublishAfterClose() throws Exception {
+        CountDownLatch allocating = new CountDownLatch(1), release = new CountDownLatch(1);
+        java.security.SecureRandom controlled = new java.security.SecureRandom() {
+            private boolean first = true;
+            @Override public int nextInt(int bound) {
+                if (first) {
+                    first = false;
+                    allocating.countDown();
+                    try { assertTrue(release.await(5, TimeUnit.SECONDS)); }
+                    catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw new AssertionError(interrupted); }
+                }
+                return super.nextInt(bound);
+            }
+        };
+        try (var fixture = new OnlineServerTest.Fixture(directory, List.of(), controlled);
+             ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            var lobby = new OnlineRoomService.LobbySpec(Difficulty.EASY, 2, List.of());
+            var creating = executor.submit(() -> fixture.rooms.createRoom(lobby, human(UUID.randomUUID(), PlayerColor.RED)));
+            assertTrue(allocating.await(5, TimeUnit.SECONDS));
+            CountDownLatch closingStarted = new CountDownLatch(1);
+            var closing = executor.submit(() -> { closingStarted.countDown(); fixture.rooms.close(); });
+            try {
+                assertTrue(closingStarted.await(5, TimeUnit.SECONDS));
+                assertFalse(closing.isDone(), "Close must wait for the ongoing atomic creation");
+                assertTrue(fixture.registry.roomsSnapshot().isEmpty());
+            } finally { release.countDown(); }
+            var receipt = creating.get(5, TimeUnit.SECONDS);
+            closing.get(5, TimeUnit.SECONDS);
+            assertTrue(fixture.registry.find(receipt.code()).isPresent());
+            assertThrows(IllegalStateException.class, () -> fixture.rooms.createRoom(lobby, human(UUID.randomUUID(), PlayerColor.RED)));
+            assertEquals(1, fixture.registry.roomsSnapshot().size());
+        } finally { release.countDown(); }
+    }
+
+    private static PlayerSpec human(UUID id, PlayerColor color) {
+        return new PlayerSpec(id, "Human", color, PlayerKind.HUMAN, null, List.of(), "default", "default");
+    }
+}

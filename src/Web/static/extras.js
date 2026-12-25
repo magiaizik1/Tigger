@@ -718,9 +718,9 @@ export function mountTutorial(root, api, onFinish) {
         }
         return ctx.run(async () => {
             accept(await ctx.request('/api/tutorial/step','POST',
-                {tutorialId: receipt.tutorialId, command, navigation}), receipt.tutorialId);
+                {tutorialId: receipt.tutorialId, expectedVersion: frame.version, command, navigation}), receipt.tutorialId);
         }, {message: 'Updating tutorial…', onError: error => {
-            if (uncertain(error) || error instanceof TypeError) {
+            if (uncertain(error) || error?.status === 409 || error instanceof TypeError) {
                 stateUnknown = true;
                 draw();
                 announce(ctx, 'The demo state could not be confirmed. Restart the tutorial safely.');

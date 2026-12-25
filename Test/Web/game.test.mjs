@@ -1,0 +1,317 @@
+import {test, beforeEach, afterEach} from 'node:test';
+import assert from 'node:assert/strict';
+import {mountGame, dispatchCommand, renderGame} from '../../src/Web/static/game.js';
+
+class Element {
+    constructor(document, tag, text = '') {
+        this.ownerDocument = document;
+        this.tagName = tag.toUpperCase();
+        this.children = [];
+        this.dataset = {};
+        this.attributes = {};
+        this.listeners = new Map();
+        this.style = new Map();
+        this.style.setProperty = (key, value) => this.style.set(key, value);
+        this.style.getPropertyValue = key => this.style.get(key) ?? '';
+        this.text = text;
+        this.value = '';
+        this.checked = false;
+        this.hidden = false;
+    }
+    append(...children) {
+        for (const node of children) {
+            node.parentNode = this;
+            this.children.push(node);
+        }
+    }
+    prepend(node) {
+        node.parentNode = this;
+        this.children.unshift(node);
+    }
+    replaceChildren(...children) {
+        for (const node of this.children) node.parentNode = undefined;
+        this.children = [];
+        this.text = '';
+        this.append(...children);
+    }
+    replaceChild(next, prior) {
+        const index = this.children.indexOf(prior);
+        if (index < 0) throw new Error('Not a child');
+        this.children[index] = next; next.parentNode = this; prior.parentNode = undefined;
+        return prior;
+    }
+    remove() {
+        if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(node => node !== this);
+        this.parentNode = undefined;
+    }
+    get isConnected() {
+        return this === this.ownerDocument.body || this === this.ownerDocument.head
+            || !!this.parentNode?.isConnected;
+    }
+    setAttribute(key, value) { this.attributes[key] = String(value); }
+    getAttribute(key) { return this.attributes[key]; }
+    addEventListener(type, callback) {
+        if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+        this.listeners.get(type).add(callback);
+    }
+    removeEventListener(type, callback) { this.listeners.get(type)?.delete(callback); }
+    emit(type, options = {}) {
+        const event = {target: this, isTrusted: false, preventDefault() { this.defaultPrevented = true; }, ...options};
+        for (const callback of this.listeners.get(type) || []) callback(event);
+        return event;
+    }
+    set textContent(text) {
+        this.replaceChildren();
+        this.text = String(text);
+        this.textWrites = (this.textWrites || 0) + 1;
+    }
+    get textContent() { return this.text + this.children.map(child => child.textContent).join(''); }
+    contains(node) {return node===this || this.children.some(child=>child.contains(node));}
+    focus(){this.ownerDocument.activeElement=this;}
+    querySelectorAll(selector) {
+        if(selector==='[data-focus-key]')return descendants(this).filter(n=>n.dataset.focusKey!==undefined);
+        return descendants(this).filter(n=>selector.toUpperCase().split(',').includes(n.tagName));
+    }
+    querySelector(selector) {
+        const key = selector.match(/^\[data-([a-z-]+)\]$/)?.[1]
+            ?.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+        return descendants(this).find(node => key && Object.hasOwn(node.dataset, key)) || null;
+    }
+}
+function descendants(root) {
+    return root.children.flatMap(child => [child, ...descendants(child)]);
+}
+function makeDocument() {
+    const doc = {
+        createElement(tag) { return new Element(this, tag); },
+        createTextNode(text) { return new Element(this, '#text', text); },
+        getElementById(id) { return [...descendants(this.head), ...descendants(this.body)].find(node => node.id === id); }
+    };
+    doc.head = doc.createElement('head');
+    doc.body = doc.createElement('body'); doc.activeElement=doc.body;
+    return doc;
+}
+
+const access = {textPercent:100,boardPercent:100,colorMode:'STANDARD',highContrast:false,
+    narration:false,sound:false,reducedMotion:true,keyboardHints:false,timingMode:'STANDARD'};
+const RED={profileId:'p1',name:'Magi',color:'RED',kind:'HUMAN'};
+const BLUE={profileId:'p2',name:'Roni',color:'BLUE',kind:'HUMAN'};
+const game=(version=1,more={})=>({gameId:'game-1',version,difficulty:'EASY',players:[RED,BLUE],
+    activePlayer:'RED',phase:'WAITING_FOR_ROLL',allowedCommands:['ROLL'],legalMoves:[],pending:null,
+    cells:[],tokens:[],lastAnswer:null,lastAnswerEventId:null,ranking:[],paused:false,abandoned:false,elapsedMillis:0,...more});
+const room=(version=1,more={})=>({code:'ABC123',roomVersion:version,started:true,game:game(version),
+    pauseVotes:[],recentEvents:[],...more});
+let root, handle, calls, poll, response;
+function mount(snapshot=room()){
+    const api={
+        async request(path,method,body,token){calls.push({path,method,body,token});return response(path,body);},
+        pollRoom(code,token,rv,gv,callback,signal){
+            poll={code,token,rv,gv,callback,signal};
+            return new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}));
+        }
+    };
+    handle=mountGame(root,{code:'ABC123',token:'seat-token',color:'RED',room:snapshot},api,access);
+    return handle;
+}
+beforeEach(()=>{
+    const doc=makeDocument();root=doc.createElement('main');doc.body.append(root);calls=[];
+    response=()=>({accepted:true,snapshot:game(2),events:[]});
+});
+afterEach(()=>{handle?.destroy();handle=undefined;});
+test('only authorized active actor can submit a command with current version and seat bearer',async()=>{
+    mount();assert.equal(await dispatchCommand('ROLL'),true);
+    assert.equal(calls.length,1);assert.equal(calls[0].token,'seat-token');
+    assert.equal(calls[0].body.expectedVersion,1);assert.equal(calls[0].body.actor,'RED');
+    assert.equal(calls[0].body.type,'ROLL');assert.match(calls[0].body.commandId,/^[a-f0-9-]{36}$/);
+    assert.equal(await dispatchCommand('ANSWER',0),false);
+    assert.equal(calls.length,1);
+});
+test('opponent turn and paused game cannot submit local moves',async()=>{
+    mount(room(1,{game:game(1,{activePlayer:'BLUE'})}));
+    assert.equal(await dispatchCommand('ROLL'),false);
+    renderGame(root,room(2,{game:game(2,{paused:true})}));
+    assert.equal(await dispatchCommand('ROLL'),false);assert.equal(calls.length,0);
+});
+test('stale poll and response cannot replace a newer game',async()=>{
+    mount();assert.equal(poll.callback(room(3,{game:game(3,{activePlayer:'BLUE'})})),true);
+    assert.equal(poll.callback(room(2)),false);
+    assert.equal(await dispatchCommand('ROLL'),false);
+    assert.match(root.textContent,/Roni/);
+});
+test('conflicted command applies the authoritative snapshot without retry',async()=>{
+    mount();response=()=>{const error=new Error('State changed.');error.snapshot=game(2,{activePlayer:'BLUE'});throw error;};
+    assert.equal(await dispatchCommand('ROLL'),false);
+    assert.equal(calls.length,1);assert.match(root.textContent,/Roni/);
+    assert.equal(await dispatchCommand('ROLL'),false);assert.equal(calls.length,1);
+});
+test('destroy aborts the polling connection and clears active dispatcher',async()=>{
+    mount();handle.destroy();assert.equal(poll.signal.aborted,true);
+    await assert.rejects(()=>dispatchCommand('ROLL'),/No active game/);
+});
+
+test('malformed higher versions do not poison the last valid snapshot',async()=>{
+    mount();
+    assert.equal(poll.callback(room(99,{game:game(99,{players:null})})),false);
+    assert.equal(poll.callback(room(2,{game:game(2,{activePlayer:'BLUE'})})),true);
+    assert.match(root.textContent,/Roni/);
+    assert.equal(await dispatchCommand('ROLL'),false);
+});
+test('a delayed command response cannot replace a newer poll',async()=>{
+    mount(); let resolve;
+    response=()=>new Promise(r=>{resolve=r;});
+    const command=dispatchCommand('ROLL');
+    assert.equal(poll.callback(room(3,{game:game(3,{activePlayer:'BLUE'})})),true);
+    resolve({accepted:true,snapshot:game(2),events:[]});
+    assert.equal(await command,true);
+    assert.match(root.textContent,/Roni/);
+    assert.equal(await dispatchCommand('ROLL'),false);
+});
+
+test('malformed nested DTOs cannot advance the current version', async()=>{
+    mount();
+    for (const fields of [
+        {cells:[{pathId:'COMMON', index:0, type:'NORMAL', x:0,y:0,w:2,h:0.1}]},
+        {tokens:[{tokenId:1,owner:'RED',state:'COMMON_PATH',x:0.1,y:0.1}]},
+        {lastAnswer:{questionId:1,selectedIndex:9,correctIndex:0,correct:false,movementDelta:-1},lastAnswerEventId:'event'},
+        {pending:{eventId:'pending',actor:'RED',type:'QUESTION',requiresAck:false,opponents:[],eligibleTokenIds:[null]}},
+    ]) assert.equal(poll.callback(room(99,{game:game(99,fields)})), false);
+    assert.equal(poll.callback(room(99,{recentEvents:[{kind:'ANSWERED',eventId:'invalid'}]})), false);
+    assert.equal(poll.callback(room(2)), true);
+    await dispatchCommand('ROLL');
+    assert.equal(calls[0].body.expectedVersion,2);
+});
+test('pending command rejects duplicate submission and restores focus', async()=>{
+    mount(); let resolve;
+    const roll=descendants(root).find(node=>node.dataset.focusKey==='ROLL');
+    roll.focus();
+    response=()=>new Promise(r=>{resolve=r;});
+    const command=dispatchCommand('ROLL');
+    assert.equal(await dispatchCommand('ROLL'),false);
+    assert.equal(calls.length,1);
+    resolve({accepted:true,snapshot:game(2),events:[]});
+    await command;
+    assert.equal(root.ownerDocument.activeElement.dataset.focusKey,'ROLL');
+    assert.equal(root.ownerDocument.activeElement.isConnected,true);
+});
+
+test('invalid reconnect response keeps the existing poll and valid state', async()=>{
+    mount();
+    const original=poll;
+    response=()=>room(99,{game:game(99,{players:null})});
+    const reconnect=descendants(root).find(node=>node.dataset.focusKey==='reconnect');
+    reconnect.emit('click');
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(original.signal.aborted,false);
+    assert.equal(poll,original);
+    assert.match(root.textContent,/Invalid reconnection response/);
+    assert.equal(original.callback(room(2,{game:game(2,{activePlayer:'BLUE'})})),true);
+    assert.match(root.textContent,/Roni/);
+    assert.equal(await dispatchCommand('ROLL'),false);
+});
+
+test('valid reconnect replaces the poll and resets its version cursors', async()=>{
+    mount(room(5));
+    const original=poll;
+    response=()=>room(2,{game:game(2,{activePlayer:'BLUE'})});
+    descendants(root).find(node=>node.dataset.focusKey==='reconnect').emit('click');
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(original.signal.aborted,true);
+    assert.notEqual(poll,original);
+    assert.equal(poll.rv,2);
+    assert.equal(poll.gv,2);
+    assert.equal(original.callback(room(99)),false);
+    assert.equal(poll.callback(room(3)),true);
+    assert.match(root.textContent,/Magi/);
+});
+
+async function modulesReady() {
+    for (let i=0; i<100; i++) {
+        if (descendants(root).some(node=>node.className==='bonus-board')) return;
+        await new Promise(resolve=>setTimeout(resolve,5));
+    }
+    assert.fail('Game modules failed to load');
+}
+const question = {id:7, topic:'REQUIREMENTS', difficulty:'EASY', text:'Which requirement?', options:['One','Two','Three','Four']};
+const pendingQuestion = (eventId, requiresAck=false) => ({eventId,actor:'RED',type:'QUESTION',
+    requiresAck,question:requiresAck?null:question,opponents:[],eligibleTokenIds:[]});
+const answer = {questionId:7,selectedIndex:1,correctIndex:1,correct:true,movementDelta:2};
+
+test('failed question rendering preserves confirmed feedback, tutor and focus',async()=>{
+    mount();await modulesReady();
+    assert.equal(poll.callback(room(2,{game:game(2,{pending:pendingQuestion('q1'),allowedCommands:['ANSWER']})})),true);
+    assert.equal(poll.callback(room(3,{game:game(3,{pending:pendingQuestion('q1',true),lastAnswer:answer,
+        lastAnswerEventId:'a1',allowedCommands:['ACK']})})),true);
+    const tutor=descendants(root).find(n=>n.tagName==='BUTTON' && n.textContent==='Ask Tutor');
+    assert.ok(tutor);tutor.emit('click');
+    const input=descendants(root).find(n=>n.tagName==='INPUT');
+    assert.ok(input);input.value='Keep my question';input.focus();
+    const doc=root.ownerDocument, original=doc.createElement;
+    doc.createElement=function(tag){if(tag==='h3')throw new Error('Renderer unavailable');return original.call(this,tag);};
+    try {
+        assert.equal(poll.callback(room(4,{game:game(4,{pending:pendingQuestion('q2'),allowedCommands:['ANSWER']})})),false);
+    } finally {doc.createElement=original;}
+    assert.equal(doc.activeElement,input);assert.equal(input.isConnected,true);
+    assert.equal(input.value,'Keep my question');
+    assert.match(root.textContent,/Correct!/);
+    assert.equal(poll.callback(room(4,{game:game(4,{pending:pendingQuestion('q2'),allowedCommands:['ANSWER']})})),true);
+    assert.equal(input.isConnected,false);
+    assert.equal(poll.callback(room(5,{game:game(5,{pending:pendingQuestion('q2',true),lastAnswer:answer,
+        lastAnswerEventId:'a2',allowedCommands:['ACK']})})),true);
+    assert.match(root.textContent,/Correct!/);
+});
+
+test('accessibility failures do not prevent acceptance or replacing the reconnect poll',async()=>{
+    mount();await modulesReady();
+    const live=root.querySelector('[data-access-live]');
+    Object.defineProperty(live,'textContent',{configurable:true,set(){throw new Error('Live region failed');}});
+    assert.equal(poll.callback(room(2,{game:game(2,{activePlayer:'BLUE'})})),true);
+    const old=poll;
+    const query=root.querySelector;
+    root.querySelector=function(selector){if(selector==='[data-access-live]')throw new Error('Accessibility unavailable');return query.call(this,selector);};
+    try{
+        response=()=>room(1);
+        descendants(root).find(node=>node.dataset.focusKey==='reconnect').emit('click');
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(old.signal.aborted,true);assert.equal(poll.gv,1);
+        assert.match(root.textContent,/Reconnected/);
+    }finally{root.querySelector=query;delete live.textContent;}
+});
+
+test('initial render failure releases waiting and permits another command or reconnect',async()=>{
+    mount();await modulesReady();
+    const doc=root.ownerDocument, original=doc.createElement;
+    doc.createElement=function(tag){if(tag==='div')throw new Error('Render failed');return original.call(this,tag);};
+    try {
+        assert.equal(await dispatchCommand('ROLL'),false);
+        assert.equal(calls.length,0);
+        descendants(root).find(node=>node.dataset.focusKey==='reconnect').emit('click');
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(calls.length,0);
+    } finally {doc.createElement=original;}
+    assert.equal(await dispatchCommand('ROLL'),true);
+    assert.equal(calls.length,1);
+});
+
+test('final DOM update failure rolls back the live controls and focus and keeps the prior version',async()=>{
+    mount();await modulesReady();
+    const roll=descendants(root).find(node=>node.dataset.focusKey==='ROLL');
+    roll.focus();
+    const sidebar=descendants(root).find(n=>n.className==='game-sidebar');
+    const oldBoard=descendants(root).find(n=>n.className==='tigger-board');
+    const original=sidebar.replaceChild;
+    let injected=false;
+    sidebar.replaceChild=function(next,prior){
+        if(!injected && next.className==='dice-panel'){injected=true;throw new Error('DOM commit failed');}
+        return original.call(this,next,prior);
+    };
+    try{
+        assert.equal(poll.callback(room(2,{game:game(2,{activePlayer:'BLUE'})})),false);
+    }finally{sidebar.replaceChild=original;}
+    assert.equal(injected,true);
+    assert.equal(root.ownerDocument.activeElement,roll);
+    assert.equal(roll.isConnected,true);
+    assert.equal(oldBoard.isConnected,true);
+    assert.match(root.textContent,/Magi/);
+    assert.equal(await dispatchCommand('ROLL'),true);
+    assert.equal(calls[0].body.expectedVersion,1);
+});
