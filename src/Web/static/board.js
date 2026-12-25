@@ -1,0 +1,219 @@
+// Board and dice presentation: the server owns every position and legal action.
+const boards = new WeakMap();
+const palette = {
+    STANDARD: ['#d94a4a','#4387de','#49a659','#f5d04f'],
+    PROTAN: ['#d55e00','#0072b2','#009e73','#f0e442'],
+    DEUTAN: ['#e69f00','#0072b2','#cc79a7','#56b4e9'],
+    TRITAN: ['#d55e00','#009e73','#cc79a7','#f0e442'],
+    MONOCHROME: ['#4b4b4b','#858585','#bdbdbd','#f2f2f2']
+};
+const colors = ['RED','BLUE','GREEN','YELLOW'];
+const marks = {RED:'●',BLUE:'■',GREEN:'▲',YELLOW:'◆'};
+const symbols = {START:'▶',SAFE:'★',ARROW:'➜',SURPRISE:'!',HOME:'⌂'};
+const positionKey = (pathId,index) => JSON.stringify([pathId,index]);
+const unit = number => Number.isFinite(number) && number >= 0 && number <= 1;
+const percent = number => (number * 100) + '%';
+
+function element(parent, tag, className, text) {
+    const node = parent.ownerDocument.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    parent.append(node);
+    return node;
+}
+function playerColor(color, mode) {
+    const i = colors.indexOf(color);
+    return i < 0 ? '#a19bad' : (palette[mode] || palette.STANDARD)[i];
+}
+function installStyle(doc) {
+    if (!doc.head || doc.getElementById('tigger-board-style')) return;
+    const style = doc.createElement('style');
+    style.id = 'tigger-board-style';
+    style.textContent = `
+.bonus-board {position:relative;aspect-ratio:1/1;width:100%;min-width:280px;
+  overflow:hidden;isolation:isolate;box-sizing:border-box;border:2px solid #80664a;
+  border-radius:.55rem;background:#19243b;color:#fbf2db}
+.bonus-board[data-high-contrast="true"] {background:#000;border-color:#fff}
+.bonus-cell {position:absolute;box-sizing:border-box;border:1px solid #87929f;
+  display:flex;align-items:center;justify-content:center;text-align:center;
+  font-size:clamp(.42rem,1.4vw,.83rem);font-weight:700;color:#202a39;overflow:hidden}
+.bonus-board[data-high-contrast="true"] .bonus-cell {color:#fff !important;background:#202020 !important;border-color:#fff}
+.bonus-cell[data-preview="true"] {outline:2px solid #ffed6d;outline-offset:-2px;z-index:1;box-shadow:inset 0 0 0 2px #111}
+.bonus-token {position:absolute;transform:translate(-50%,-50%);z-index:3;box-sizing:border-box;
+  display:grid;place-items:center;border:0!important;background:transparent!important;padding:0!important;
+  font-weight:bold;line-height:1;color:#fff;cursor:default;min-width:0;min-height:0}
+.bonus-token:not(:disabled) {cursor:pointer;outline:2px solid #ffed6d;outline-offset:2px;border-radius:50%;z-index:4}
+.bonus-token:not(:disabled):focus-visible {outline:3px solid white;outline-offset:3px}
+.bonus-token-shape {width:100%;height:100%;display:grid;place-items:center;box-sizing:border-box;
+  border:1px solid #182332;box-shadow:inset 0 0 0 1px #fffc;line-height:1;
+  font-size:clamp(.45rem,1.35vw,.9rem);color:#fff;text-shadow:0 1px 2px #000}
+.bonus-board[data-high-contrast="true"] .bonus-token-shape {outline:2px solid white}
+.bonus-board-player-list {display:flex;gap:.6em;flex-wrap:wrap;margin:.35em 0}
+.bonus-board-player {border:1px solid currentColor;border-radius:.45em;padding:.3em .5em}
+.bonus-board-player[data-active="true"] {outline:2px solid #f7cd6a;outline-offset:1px;font-weight:bold}
+.bonus-board-player[data-active="true"][data-motion="true"] {animation:bonus-turn 2s ease-in-out infinite}
+@keyframes bonus-turn {50% {box-shadow:0 0 9px #f7cd6a}}
+.bonus-dice {display:flex;gap:.75em;flex-wrap:wrap;align-items:center}
+.bonus-die {display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(3,1fr);
+  background:#fffaf0;border:1px solid #857257;border-radius:.6em;box-shadow:0 3px 0 #8f806f;
+  padding:.5em;gap:.2em;width:3.7em;height:3.7em;box-sizing:border-box}
+.bonus-die[data-motion="true"] {animation:bonus-die-in .24s ease-out}
+.bonus-die-dot {border-radius:50%;background:#20283a;aspect-ratio:1/1;width:100%;align-self:center}
+.bonus-die-dot[data-visible="false"] {visibility:hidden}
+@keyframes bonus-die-in {from {transform:rotate(-10deg) scale(.9)} to {transform:rotate(0) scale(1)}}
+@media (prefers-reduced-motion:reduce){.bonus-die,.bonus-board-player{animation:none!important}}
+`;
+    doc.head.append(style);
+}
+
+function cellLabel(cell) {
+    return [cell.pathId, 'square ' + cell.index, cell.type,
+        cell.owner, cell.questionDifficulty].filter(Boolean).join(', ');
+}
+function cellColor(cell, mode) {
+    if (cell.owner) return playerColor(cell.owner, mode);
+    switch (cell.type) {
+        case 'SAFE': return '#c3dfd0';
+        case 'SURPRISE': return '#efca82';
+        case 'QUESTION': return {EASY:'#baded4',MEDIUM:'#bdd1f0',HARD:'#efbcc1'}[cell.questionDifficulty] || '#ede0c7';
+        case 'ARROW': return '#d6c6ee';
+        default: return '#eee9dd';
+    }
+}
+function shape(color) {
+    return {RED:'circle(48%)',BLUE:'inset(3%)',GREEN:'polygon(50% 0,100% 100%,0 100%)',
+        YELLOW:'polygon(50% 0,100% 50%,50% 100%,0 50%)'}[color] || 'circle(48%)';
+}
+
+export function renderBoard(container, snapshot, accessProfile = {}, onToken) {
+    if (!snapshot || !Array.isArray(snapshot.cells) || !Array.isArray(snapshot.tokens))
+        throw new TypeError('A game snapshot is required.');
+    installStyle(container.ownerDocument);
+    const prior = boards.get(container);
+    const focus = container.ownerDocument.activeElement;
+    const focusedToken = prior && container.contains(focus) ? focus?.dataset.tokenId : null;
+    const profile = accessProfile ?? {};
+    const mode = profile.colorMode ?? 'STANDARD';
+    const motion = profile.reducedMotion !== true;
+    const closed = snapshot.paused || snapshot.abandoned || snapshot.phase === 'GAME_FINISHED';
+    const allowed = new Set(snapshot.allowedCommands ?? []);
+    const legal = new Map();
+    if (!closed && allowed.has('SELECT_TOKEN'))
+        for (const move of snapshot.legalMoves ?? []) legal.set(move.tokenId, move);
+    const opponent = new Set(!closed && allowed.has('SELECT_OPPONENT_TOKEN')
+        ? snapshot.pending?.eligibleTokenIds ?? [] : []);
+    container.replaceChildren();
+    const stage = element(container, 'div', 'bonus-board');
+    stage.dataset.highContrast = String(profile.highContrast === true);
+    stage.setAttribute('role','group');
+    stage.setAttribute('aria-label',snapshot.difficulty + ' game board');
+    const cells = new Map();
+    let narrowest = .1;
+    for (const cell of snapshot.cells) {
+        if (!unit(cell.x) || !unit(cell.y) || !unit(cell.w) || !unit(cell.h) ||
+                !cell.w || !cell.h || cell.x+cell.w>1.000001 || cell.y+cell.h>1.000001) continue;
+        narrowest = Math.min(narrowest,cell.w,cell.h);
+        const text = cell.type === 'QUESTION' ? '?' + (cell.questionDifficulty?.[0] ?? '') :
+            (symbols[cell.type] ?? (cell.owner ? (marks[cell.owner] ?? '') : ''));
+        const node = element(stage,'div','bonus-cell',text);
+        Object.assign(node.style,{left:percent(cell.x),top:percent(cell.y),width:percent(cell.w),
+            height:percent(cell.h),backgroundColor:cellColor(cell,mode)});
+        node.dataset.pathId = cell.pathId;
+        node.dataset.squareIndex = String(cell.index);
+        node.setAttribute('role','img');
+        node.setAttribute('aria-label',cellLabel(cell));
+        node.title = cellLabel(cell);
+        cells.set(positionKey(cell.pathId,cell.index),node);
+    }
+    const tokens = new Map();
+    const state = {cells, legal, tokens, stage};
+    boards.set(container,state);
+    for (const token of snapshot.tokens) {
+        if (!unit(token.x) || !unit(token.y)) continue;
+        const size = Math.max(.027, Math.min(.045,narrowest*.75));
+        const button = element(stage,'button','bonus-token');
+        button.type = 'button';
+        button.dataset.tokenId = String(token.tokenId);
+        button.dataset.focusKey = 'board-token-' + token.tokenId;
+        const canSelect = typeof onToken === 'function' &&
+            token.state !== 'FINISHED' && (legal.has(token.tokenId) || opponent.has(token.tokenId));
+        button.disabled = !canSelect;
+        button.setAttribute('aria-label',token.owner + ' token ' + token.tokenId + ', ' + token.state
+            + (canSelect ? ', selectable' : ''));
+        Object.assign(button.style,{left:percent(token.x),top:percent(token.y),
+            width:percent(size),height:percent(size)});
+        const marker = element(button,'span','bonus-token-shape',marks[token.owner] ?? '?');
+        marker.setAttribute('aria-hidden','true');
+        marker.dataset.playerColor = token.owner;
+        marker.dataset.accessToken = '';
+        marker.style.backgroundColor = playerColor(token.owner,mode);
+        marker.style.clipPath = shape(token.owner);
+        if (canSelect) {
+            const active = () => boards.get(container) === state && !button.disabled && container.contains(button);
+            button.addEventListener('click', () => { if (active()) onToken(token.tokenId); });
+            const preview = () => { if (active()) showMovePreview(container,legal.get(token.tokenId) ?? null); };
+            button.addEventListener('pointerenter',preview);
+            button.addEventListener('focus',preview);
+            button.addEventListener('pointerleave',()=>{if(active())showMovePreview(container,null);});
+            button.addEventListener('blur',()=>{if(active())showMovePreview(container,null);});
+        }
+        tokens.set(String(token.tokenId),button);
+    }
+    const list = element(container,'div','bonus-board-player-list');
+    for (const player of snapshot.players ?? []) {
+        const current = !closed && player.color === (snapshot.pending?.actor ?? snapshot.activePlayer);
+        const label = element(list,'span','bonus-board-player',
+            (marks[player.color] ?? '') + ' ' + player.name + ' (' + player.color + ')'
+            + (current ? ' — current turn' : '') + ' · ' + player.finishedTokens + '/4');
+        label.dataset.active = String(current);
+        label.dataset.motion = String(motion);
+        label.style.borderColor = playerColor(player.color,mode);
+        if (current) label.setAttribute('aria-current','true');
+    }
+    if (focusedToken != null && tokens.has(focusedToken) && !tokens.get(focusedToken).disabled)
+        tokens.get(focusedToken).focus();
+}
+
+/** Only display the path transmitted by the current authoritative snapshot. */
+export function showMovePreview(container, move) {
+    const state = boards.get(container);
+    if (!state) return;
+    for (const node of state.cells.values()) node.dataset.preview = 'false';
+    if (!move) return;
+    const authorized = state.legal.get(move.tokenId);
+    if (!authorized) return;
+    for (const pos of authorized.path ?? []) {
+        const cell = state.cells.get(positionKey(pos.pathId,pos.squareIndex));
+        if (cell) cell.dataset.preview = 'true';
+    }
+    if (authorized.destination) {
+        const cell = state.cells.get(positionKey(authorized.destination.pathId,authorized.destination.squareIndex));
+        if (cell) cell.dataset.preview = 'true';
+    }
+}
+const pips = {1:[4],2:[0,8],3:[0,4,8],4:[0,2,6,8],5:[0,2,4,6,8],6:[0,2,3,5,6,8]};
+function die(parent, value, title, motion) {
+    if (!Object.hasOwn(pips,value)) return;
+    const block = element(parent,'div','bonus-die-block');
+    const face = element(block,'div','bonus-die');
+    face.dataset.motion = String(motion);
+    face.setAttribute('role','img');
+    face.setAttribute('aria-label',title + ': ' + value);
+    for (let i=0;i<9;i++) {
+        const dot = element(face,'span','bonus-die-dot');
+        dot.dataset.visible = String(pips[value].includes(i));
+        dot.setAttribute('aria-hidden','true');
+    }
+    element(block,'span','bonus-die-caption',title + ': ' + value);
+}
+
+export function renderDice(container, roll, reducedMotion = false) {
+    installStyle(container.ownerDocument);
+    container.replaceChildren();
+    if (!roll) { element(container,'p',null,'Roll the dice to begin.'); return; }
+    const row = element(container,'div','bonus-dice');
+    die(row,roll.regular,'Regular die',!reducedMotion);
+    if (roll.multiplier != null)
+        die(row,roll.multiplier,roll.kind === 'SPECIAL' ? 'UltraBoost' : 'Multiplier',!reducedMotion);
+    element(container,'p',null,'Common steps: ' + roll.commonSteps + ' · Home steps: ' + roll.homeSteps);
+}

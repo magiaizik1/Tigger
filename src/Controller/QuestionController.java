@@ -8,7 +8,9 @@ import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
+import java.util.HashSet;
 import java.util.function.Consumer;
 import java.util.function.IntSupplier;
 import java.util.function.Supplier;
@@ -20,6 +22,12 @@ import javax.swing.JTextArea;
 import javax.swing.SwingUtilities;
 
 import Model.*;
+import Model.BonusContracts.*;
+import Model.LearningContracts.TutorRequest;
+import Model.LearningContracts.TutorReply;
+import javax.swing.SwingWorker;
+import java.util.UUID;
+import java.util.function.Function;
 import View.OpponentSelectionView;
 import View.QuestionView;
 
@@ -74,6 +82,206 @@ public final class QuestionController {
     private final Set<LandingResolution> completed =
             Collections.newSetFromMap(new IdentityHashMap<>());
 
+    private Function<Command, Result> dispatch;
+    private Consumer<UUID> tutorAction;
+    private GameSnapshot frame;
+    private PendingDto observedQuestion;
+    private UUID occurrenceAnswer;
+    private final Set<UUID> seenAnswers = new HashSet<>();
+    private boolean submitting;
+
+    private UUID confirmedEvent;
+    private SwingWorker<TutorReply, Void> tutorJob;
+
+    /** Wire the tutor panel's close action here to invalidate in-flight replies. */
+    public void closeTutor() {
+        requireEdt();
+        if (tutorJob != null) tutorJob.cancel(true);
+        tutorJob = null;
+    }
+
+    /** Resolve the answered question through the live engine, never through form input. */
+    public void askTutor(TutorRequest request, TutorService tutor,
+                         Function<UUID, Optional<Question>> answeredQuestion,
+                         Consumer<TutorReply> reply, Consumer<String> error) {
+        requireEdt();
+        if (confirmedEvent == null || !confirmedEvent.equals(request.eventId()))
+            throw new IllegalStateException("No matching confirmed answer");
+        if (tutorJob != null) throw new IllegalStateException("Tutor request already pending");
+        var actor = frame.pending().actor();
+        UUID profile = frame.players().stream().filter(p -> p.color() == actor && p.kind() == PlayerKind.HUMAN)
+                .findFirst().orElseThrow().profileId();
+        var answer = frame.lastAnswer();
+        tutorJob = new SwingWorker<>() {
+            @Override protected TutorReply doInBackground() {
+                var question = answeredQuestion.apply(request.eventId()).orElseThrow();
+                if (question.getId() != answer.questionId() || question.getCorrectOptionIndex() != answer.correctIndex())
+                    throw new IllegalStateException("Answer no longer available");
+                return tutor.ask(profile, question, request);
+            }
+
+            @Override protected void done() {
+                if (tutorJob != this || isCancelled()) return;
+                tutorJob = null;
+                try {
+                    reply.accept(get());
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    error.accept("Tutor request interrupted.");
+                } catch (java.util.concurrent.ExecutionException failure) {
+                    error.accept("Could not load the explanation. Please try again.");
+                }
+            }
+        };
+        tutorJob.execute();
+    }
+
+    public void setDispatch(Function<Command, Result> action) {
+        requireEdt();
+        dispatch = action;
+        if (frame != null) renderFrame();
+    }
+
+    /** The host opens the tutor with an ANSWERED event ID, never a pending ID. */
+    public void setTutorAction(Consumer<UUID> action) {
+        requireEdt();
+        tutorAction = action;
+        if (frame != null) renderFrame();
+    }
+
+    public void presentSnapshot(GameSnapshot snapshot) {
+        requireEdt();
+        Objects.requireNonNull(snapshot);
+        if (game != null || frame != null && !frame.gameId().equals(snapshot.gameId()))
+            throw new IllegalStateException("Reset between games.");
+        if (frame != null && snapshot.version() <= frame.version()) return;
+        // Track event identity once per version, independently of UI redraws.
+        PendingDto next = snapshot.pending();
+        UUID answerId = snapshot.lastAnswerEventId();
+        boolean fresh = answerId != null && seenAnswers.add(answerId);
+        if (observedQuestion != null && (next == null || next.type() != PendingEventType.QUESTION
+                || !observedQuestion.eventId().equals(next.eventId())
+                || observedQuestion.actor() != next.actor()
+                || next.question() != null && !observedQuestion.question().equals(next.question()))) {
+            observedQuestion = null;
+            occurrenceAnswer = null;
+        }
+        if (next != null && next.type() == PendingEventType.QUESTION && !next.requiresAck()) {
+            observedQuestion = next;
+            occurrenceAnswer = null;
+        } else if (observedQuestion != null && occurrenceAnswer == null && fresh
+                && !answerId.equals(next.eventId()) && snapshot.lastAnswer() != null
+                && snapshot.lastAnswer().questionId() == observedQuestion.question().id()) {
+            occurrenceAnswer = answerId;
+        }
+        frame = snapshot;
+        renderFrame();
+    }
+
+    private void renderFrame() {
+        closeTutor();
+        confirmedEvent = null;
+        long ticket = ++generation;
+        PendingDto pending = frame.pending();
+        if (pending == null || frame.abandoned() || frame.phase() == TurnPhase.GAME_FINISHED) {
+            clearHost();
+            return;
+        }
+        if (frame.paused()) {
+            install(new EventPanel("Game paused."));
+            return;
+        }
+        boolean human = frame.players().stream().anyMatch(player ->
+                player.color() == pending.actor() && player.kind() == PlayerKind.HUMAN);
+        if (!human) {
+            install(new EventPanel("Waiting for " + pending.actor() + "."));
+            return;
+        }
+        var allowed = frame.allowedCommands();
+        if (pending.requiresAck()) {
+            var answer = frame.lastAnswer();
+            if (answer != null && occurrenceAnswer != null && occurrenceAnswer.equals(frame.lastAnswerEventId())
+                    && answer.questionId() == observedQuestion.question().id()) {
+                showConfirmed(observedQuestion.question(), answer, occurrenceAnswer, ticket);
+            } else {
+                var notice = new EventPanel(frame.notice() == null ? "Continue game" : frame.notice());
+                if (allowed.contains(CommandType.ACK) && dispatch != null)
+                    notice.addAction("Continue", () -> send(ticket, CommandType.ACK, null, null));
+                install(notice);
+            }
+            return;
+        }
+
+        QuestionDto lastQuestion = pending.question();
+        if (lastQuestion != null) {
+            var view = new QuestionView(index -> send(ticket, CommandType.ANSWER, index, null));
+            view.setQuestionContext(lastQuestion.topic() + " · " + lastQuestion.difficulty());
+            view.showQuestion(lastQuestion.text(), lastQuestion.options());
+            if (!allowed.contains(CommandType.ANSWER) || dispatch == null) view.disableAnswers();
+            install(view);
+            return;
+        }
+
+        var panel = new EventPanel(frame.notice() == null ? "Choose an action" : frame.notice());
+        if (dispatch != null && allowed.contains(CommandType.SELECT_OPPONENT)) {
+            for (var target : pending.opponents())
+                panel.addAction(target.name(), () -> send(ticket, CommandType.SELECT_OPPONENT, null, target));
+        } else if (dispatch != null && allowed.contains(CommandType.OPPONENT_ROLL)) {
+            panel.addAction("Roll for opponent", () -> send(ticket, CommandType.OPPONENT_ROLL, null, null));
+        } else if (dispatch != null && allowed.contains(CommandType.SELECT_OPPONENT_TOKEN)) {
+            for (int token : pending.eligibleTokenIds())
+                panel.addAction("Token " + token, () -> send(ticket, CommandType.SELECT_OPPONENT_TOKEN, token, null));
+        } else {
+            clearHost(); // Special movement belongs to the board controls.
+            return;
+        }
+        install(panel);
+    }
+
+    private void showConfirmed(QuestionDto question, AnswerDto answer, UUID eventId, long ticket) {
+        confirmedEvent = eventId;
+        var panel = new JPanel(new BorderLayout());
+        var view = new QuestionView(index -> {});
+        view.setQuestionContext(question.topic() + " · " + question.difficulty()
+                + " · Your answer: " + (char) ('A' + answer.selectedIndex()));
+        view.showQuestion(question.text(), question.options(), answer.correctIndex());
+        view.showFeedback(answer.correct());
+        if (dispatch != null && frame.allowedCommands().contains(CommandType.ACK))
+            view.showContinue(() -> send(ticket, CommandType.ACK, null, null));
+        panel.add(view, BorderLayout.CENTER);
+        if (tutorAction != null) {
+            JButton ask = new JButton("Ask Tutor");
+            ask.addActionListener(e -> {
+                if (ticket == generation && !submitting && eventId.equals(frame.lastAnswerEventId()))
+                    tutorAction.accept(eventId);
+            });
+            panel.add(ask, BorderLayout.SOUTH);
+        }
+        install(panel);
+    }
+
+    private void send(long ticket, CommandType type, Integer value, PlayerColor target) {
+        if (ticket != generation || submitting || dispatch == null || frame == null
+                || frame.paused() || !frame.allowedCommands().contains(type)) return;
+        var source = frame;
+        var command = new Command(UUID.randomUUID(), source.version(), source.pending().actor(), type, value, target);
+        submitting = true;
+        try {
+            var result = Objects.requireNonNull(dispatch.apply(command));
+            if (ticket != generation) return; // A listener may have synchronously presented the new frame.
+            var next = result.snapshot();
+            if (next != null && source.gameId().equals(next.gameId()) && next.version() > source.version())
+                presentSnapshot(next);
+            else renderFrame();
+            if (!result.accepted()) report(new IllegalStateException(result.message()));
+        } catch (RuntimeException error) {
+            if (ticket == generation) renderFrame();
+            report(error);
+        } finally {
+            submitting = false;
+        }
+    }
+
     private Game game;
     private long generation;
 
@@ -114,7 +322,7 @@ public final class QuestionController {
         Objects.requireNonNull(game);
         Objects.requireNonNull(resolution);
 
-        if (this.game != null && this.game != game) {
+        if (frame != null || this.game != null && this.game != game) {
             throw new IllegalStateException("Reset between games.");
         }
 
@@ -698,6 +906,12 @@ public final class QuestionController {
 
         generation++;
 
+        closeTutor();
+        confirmedEvent = null;
+        frame = null;
+        observedQuestion = null;
+        occurrenceAnswer = null;
+        seenAnswers.clear();
         game = null;
         displayed = null;
         feedbackView = null;
