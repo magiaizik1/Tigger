@@ -1,6 +1,6 @@
 package Model;
 
-import Model.BonusContracts.*;
+import Model.BonusContracts.GameSnapshot;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -19,19 +19,11 @@ public final class ReplayService {
         return factory.replayFrames(load(gameId));
     }
 
-    /** Restored games wait for explicit resume. Journal a real PAUSE if needed
-     * so a later replay can reproduce the original saved version and this pause. */
+    /** Restored games wait for explicit resume without accumulating active time. */
     public GameEngine resume(UUID gameId) {
         GameJournal journal = load(gameId);
         if (journal.isFinished()) throw new IllegalStateException("Completed games are replay-only.");
-        GameEngine engine = factory.restore(journal);
-        GameSnapshot frame = engine.snapshot();
-        if (!frame.paused()) {
-            Result result = engine.dispatch(new Command(UUID.randomUUID(), frame.version(), null,
-                    CommandType.PAUSE, null, null));
-            if (!result.accepted()) throw new IllegalStateException("Could not pause restored game.");
-        }
-        return engine;
+        return factory.restorePaused(journal);
     }
 
     private GameJournal load(UUID gameId) {
