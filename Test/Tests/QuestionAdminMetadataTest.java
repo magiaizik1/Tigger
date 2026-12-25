@@ -42,6 +42,23 @@ class QuestionAdminMetadataTest {
     }
 
     @Test
+    void oneValidCitationCannotAuthorizeAnAdditionalUnverifiedSource() {
+        var mixed = List.of(refs.getFirst(), new SourceRef("fixture.pdf", 99, "Topic"));
+        var original = new Question(1, "Original", options, 1, Difficulty.EASY, TopicId.REVIEWS, refs);
+        repository.data = List.of(original);
+        var impact = QuestionBankImpact.from(repository.data);
+        var preview = new QuestionBankImpact.Preview(impact, impact);
+        var edit = new Question(1, "Edited", options, 1, Difficulty.EASY);
+        assertThrows(IllegalArgumentException.class, () ->
+                service.addDraft(session, "Draft", options, 1, Difficulty.EASY, TopicId.REVIEWS, mixed));
+        assertThrows(IllegalArgumentException.class, () ->
+                service.updateWithSources(session, original, edit, preview, TopicId.REVIEWS, mixed));
+        assertEquals(0, repository.writes);
+        assertEquals(refs, repository.data.getFirst().getSources());
+        assertEquals("Original", repository.data.getFirst().getText());
+    }
+
+    @Test
     void authorizedDraftPersistsOnlyAfterExplicitSubmission() {
         service.addDraft(session, "Q", options, 1, Difficulty.HARD, TopicId.REVIEWS, refs);
         assertEquals(1, repository.writes);
