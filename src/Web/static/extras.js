@@ -134,6 +134,28 @@ function restoreFocus(container, saved) {
         heading.focus({preventScroll:true});
     }
 }
+async function answerWithFocus(ctx, index, submit) {
+    const result = await submit(index);
+    if (!ctx.alive() || ctx.busy) return result;
+
+    const doc = ctx.frame.ownerDocument;
+    const active = doc.activeElement;
+    if (active && active !== doc.body && active !== doc.documentElement
+            && active.isConnected && !active.disabled) return result;
+
+    const buttons = Array.from(ctx.body.querySelectorAll('button'))
+        .filter(node => !node.disabled);
+    const target = buttons.find(node => node.dataset.focusKey === 'answer-continue')
+        ?? buttons.find(node => node.dataset.answerIndex === String(index))
+        ?? buttons.find(node => node.dataset.focusKey === 'Restart tutorial')
+        ?? ctx.body.querySelector('h3');
+
+    if (target) {
+        if (target.tagName === 'H3') target.tabIndex = -1;
+        target.focus({preventScroll:true});
+    }
+    return result;
+}
 function renderInto(container, render) {
     const saved = captureFocus(container);
     container.replaceChildren();
@@ -610,9 +632,10 @@ export function mountPractice(root, api, onTutor, onReport, options = {}) {
             const tutorHost = element(section, 'div');
             // learning.js uses its own per-question feedback state; replay only the DTO
             // when rendering an already-confirmed answer, not the answer action.
-            renderQuestion(question, q, answer, {textPercent: 100});
+            renderQuestion(question, q, index => answerWithFocus(ctx, index, answer), {textPercent: 100});
             question.querySelectorAll('button').forEach((node,i) => {
                 node.dataset.focusKey = 'practice-question-' + current.sessionId + '-' + current.questionNumber + '-' + i;
+                node.dataset.answerIndex = String(i);
             });
             if (current.lastAnswer) renderAnswerFeedback(question, current.lastAnswer, () => showTutor(tutorHost));
             else if (lockedAnswer !== null) {
@@ -623,7 +646,7 @@ export function mountPractice(root, api, onTutor, onReport, options = {}) {
             readButton(row, () => q.text + '. ' + q.options.map((option, i) => 'ABCD'[i] + '. ' + option).join('. ')
                 + (current.lastAnswer ? '. ' + (current.lastAnswer.correct ? 'Correct.' : 'Incorrect.')
                     + ' Correct answer: ' + q.options[current.lastAnswer.correctIndex] : ''));
-            if (current.lastAnswer) button(row, current.questionNumber === current.total ? 'Finish practice' : 'Next', next);
+            if (current.lastAnswer) button(row, current.questionNumber === current.total ? 'Finish practice' : 'Next', next, {key:'answer-continue'});
             button(row, 'Refresh', refresh);
             button(row, 'Practice setup', setup);
         });
@@ -701,6 +724,8 @@ export function mountTutorial(root, api, onFinish) {
                 stateUnknown = true;
                 draw();
                 announce(ctx, 'The demo state could not be confirmed. Restart the tutorial safely.');
+            } else if (type === 'ANSWER') {
+                draw();
             }
         }});
     }
@@ -739,7 +764,12 @@ export function mountTutorial(root, api, onFinish) {
                 if (textValue(frame.notice)) element(section,'p',frame.notice);
                 if (state.step === 'QUESTION' && lastQuestion) {
                     const questionHost = element(section,'div');
-                    renderQuestion(questionHost,lastQuestion,index => step(null,'ANSWER',index),{textPercent:100});
+                    renderQuestion(questionHost, lastQuestion,
+                        index => answerWithFocus(ctx, index, i => step(null,'ANSWER',i)),
+                        {textPercent:100});
+                    questionHost.querySelectorAll('button').forEach((node,i) => {
+                        node.dataset.answerIndex = String(i);
+                    });
                     if (frame.lastAnswer?.questionId === lastQuestion.id && allowed.has('ACK'))
                         renderAnswerFeedback(questionHost,frame.lastAnswer);
                     else if (!allowed.has('ANSWER'))
@@ -759,7 +789,7 @@ export function mountTutorial(root, api, onFinish) {
                                 {key:'choose-token-' + token.tokenId});
                     }
                 }
-                if (allowed.has('ACK')) button(row,'Next',() => void step(null,'ACK'));
+                if (allowed.has('ACK')) button(row,'Next',() => void step(null,'ACK'),{key:'answer-continue'});
                 if (!state.completed && ['SETUP','ACCESSIBILITY'].includes(state.step)) {
                     if (state.step === 'ACCESSIBILITY')
                         element(section,'p','Use the accessibility settings in the menu to change text size, colors, motion and reading preferences.');
