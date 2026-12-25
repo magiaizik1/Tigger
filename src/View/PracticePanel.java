@@ -67,7 +67,10 @@ public final class PracticePanel extends JPanel {
     private Busy busy = Busy.NONE;
     private PracticeSnapshot current;
     private PracticeResult result;
-    private UUID retiredSessionId;
+    // Every asynchronous operation has a unique identity, including retries.
+    private UUID activeRequestId;
+    private UUID resultRequestId;
+    private UUID dispatchingRequestId;
     private Integer pendingAnswer;
     private boolean retryAnswer;
     private boolean retryNext;
@@ -126,7 +129,12 @@ public final class PracticePanel extends JPanel {
         read.addActionListener(e -> {
             if (read.isEnabled() && readAloudAction != null) readAloudAction.accept(narrationText());
         });
-        back.addActionListener(e -> { if (back.isEnabled()) returnAction.run(); });
+        back.addActionListener(e -> {
+            if (back.isEnabled()) {
+                resultRequestId = null;
+                returnAction.run();
+            }
+        });
         report.addActionListener(e -> { if (report.isEnabled()) reportAction.run(); });
         again.addActionListener(e -> { if (again.isEnabled()) showSetup(); });
 
@@ -215,8 +223,8 @@ public final class PracticePanel extends JPanel {
 
     /** Return to setup; no session or persistence operation is performed here. */
     public void showSetup() {
-        if (result != null) retiredSessionId = result.sessionId();
-        else if (current != null) retiredSessionId = current.sessionId();
+        activeRequestId = null;
+        resultRequestId = null;
         current = null;
         result = null;
         busy = Busy.NONE;
@@ -263,39 +271,87 @@ public final class PracticePanel extends JPanel {
         return -1;
     }
 
+    /**
+     * Capture this ID on the EDT inside start/answer/next callbacks, BEFORE
+     * scheduling a worker. Deliver the same ID with every response/error.
+     */
+    public UUID activeRequestId() {
+        return activeRequestId;
+    }
+
     private void runAction(Busy operation, Runnable action, String message, String failureMessage) {
         if (busy != Busy.NONE || action == null) return;
+        UUID requestId = UUID.randomUUID();
+        activeRequestId = requestId;
+        resultRequestId = null;
         busy = operation;
         setStatus(message);
         refreshControls();
+        UUID previous = dispatchingRequestId;
+        dispatchingRequestId = requestId;
         try {
             action.run();
         } catch (RuntimeException failure) {
-            // Synchronous callbacks are supported too; async controllers use showError.
-            showError(failureMessage);
+            showError(requestId, failureMessage);
+        } finally {
+            dispatchingRequestId = previous;
         }
     }
 
-    /** The controller calls this on EDT when a start/answer/next operation fails. */
+    /** Legacy shortcut is safe only for a synchronous callback on the EDT. */
     public void showError(String message) {
+        showError(dispatchingRequestId, message);
+    }
+
+    /** Call on EDT with the ID captured when the operation was started. */
+    public void showError(UUID requestId, String message) {
         Objects.requireNonNull(message, "Error message is required.");
+        if (requestId == null) return;
+        if (!requestId.equals(activeRequestId)) {
+            if (requestId.equals(resultRequestId) && result == null && current != null && current.finished()) {
+                resultRequestId = null;
+                setStatus(message);
+            }
+            return;
+        }
         if (busy == Busy.ANSWER) retryAnswer = pendingAnswer != null;
         if (busy == Busy.NEXT) retryNext = true;
+        activeRequestId = null;
         busy = Busy.NONE;
         setStatus(message);
         refreshControls();
     }
 
+    /** Legacy shortcut is safe only during the synchronous request callback. */
     public void render(PracticeSnapshot snapshot) {
+        render(dispatchingRequestId, snapshot);
+    }
+
+    public void render(UUID requestId, PracticeSnapshot snapshot) {
         Objects.requireNonNull(snapshot, "Practice snapshot is required.");
-        if (snapshot.sessionId().equals(retiredSessionId) || isStale(snapshot)
-                || (result != null && result.sessionId().equals(snapshot.sessionId()))) return;
+        if (requestId == null || !requestId.equals(activeRequestId)) return;
+        if (busy == Busy.START) {
+            if (current != null || screen != Screen.SETUP) return;
+        } else {
+            if (current == null || !current.sessionId().equals(snapshot.sessionId())
+                    || snapshot.total() != current.total() || isStale(snapshot)
+                    || snapshot.equals(current)) return;
+            if (busy == Busy.ANSWER) {
+                if (snapshot.finished() || snapshot.questionNumber() != current.questionNumber()
+                        || snapshot.lastAnswer() == null || pendingAnswer == null
+                        || snapshot.lastAnswer().selectedIndex() != pendingAnswer) return;
+            } else if (busy == Busy.NEXT) {
+                if (current.lastAnswer() == null || snapshot.lastAnswer() != null
+                        || (snapshot.finished()
+                            ? current.questionNumber() != current.total()
+                            : snapshot.questionNumber() != current.questionNumber() + 1)) return;
+            } else return;
+        }
+        activeRequestId = null;
+        resultRequestId = snapshot.finished() ? requestId : null;
         boolean sameQuestion = current != null && current.sessionId().equals(snapshot.sessionId())
                 && current.questionNumber() == snapshot.questionNumber()
                 && !current.finished() && !snapshot.finished();
-        // A repeated read of the old snapshot must not unlock an in-flight action.
-        boolean unchanged = snapshot.equals(current);
-        if (unchanged && (busy != Busy.NONE || retryAnswer || retryNext)) return;
         boolean resetAnswer = !sameQuestion || snapshot.lastAnswer() != null;
         current = snapshot;
         result = null;
@@ -353,10 +409,18 @@ public final class PracticePanel extends JPanel {
         }
     }
 
+    /** Synchronous shortcut; asynchronous result retrieval must pass the request ID. */
     public void renderResult(PracticeResult value) {
+        renderResult(dispatchingRequestId, value);
+    }
+
+    public void renderResult(UUID requestId, PracticeResult value) {
         Objects.requireNonNull(value, "Practice result is required.");
-        if (value.sessionId().equals(retiredSessionId)
-                || (current != null && !current.sessionId().equals(value.sessionId()))) return;
+        if (requestId == null || !requestId.equals(resultRequestId)
+                || current == null || !current.finished()
+                || !current.sessionId().equals(value.sessionId())
+                || current.total() != value.total() || current.correct() != value.correct()) return;
+        resultRequestId = null;
         result = value;
         busy = Busy.NONE;
         pendingAnswer = null;
