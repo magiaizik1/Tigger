@@ -10,6 +10,15 @@ import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.nio.file.Path;
 import java.time.ZoneOffset;
+import java.time.Clock;
+import java.util.Map;
+import java.util.UUID;
+import java.util.Objects;
+import java.util.concurrent.*;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+import java.awt.Desktop;
+import java.awt.Dialog;
 import java.util.List;
 import java.util.Random;
 import java.util.logging.Level;
@@ -19,6 +28,9 @@ import javax.swing.JFrame;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
+import javax.swing.JButton;
+import javax.swing.JDialog;
+import javax.swing.SwingWorker;
 
 import Model.AdminAuthConfig;
 import Model.AdminAuthService;
@@ -51,6 +63,11 @@ import View.GameSetupView;
 import View.GameView;
 import View.QuestionAdminView;
 import View.StartView;
+import Model.*;
+import Model.BonusContracts.*;
+import Model.ExtraContracts.*;
+import View.*;
+import Web.WebLauncher;
 
 /** Application composition root. Rules remain in Model; all Swing work is on EDT. */
 public final class Main {
@@ -68,19 +85,21 @@ public final class Main {
     private Main() { }
 
     public static void main(String[] args) {
-        // Configuration I/O is deliberately outside the EDT.
+        // Load repositories and initialize durable services away from the EDT.
         configuredAuth = loadAdminAuth();
-        var catalog = loadCourseCatalog();
-        SwingUtilities.invokeLater(() -> createAndShowApplication(catalog));
-    }
-
-    private static TopicCatalog loadCourseCatalog() {
         try {
-            return CourseCorpus.loadBundled().catalog();
-        } catch (StorageException unavailable) {
-            System.getLogger(Main.class.getName()).log(System.Logger.Level.WARNING,
-                    "Course sources unavailable. Question edits are disabled.", unavailable);
-            return new TopicCatalog(java.util.Map.of(), java.util.Map.of());
+            QuestionRepository questions = DefaultQuestionRepository.getInstance();
+            GameHistoryRepository history = new CsvGameHistoryRepository(Path.of("Game.csv"), ZoneOffset.UTC);
+            CourseCorpus corpus = CourseCorpus.loadBundled();
+            DesktopBonus bonus = new DesktopBonus(questions, history, corpus,
+                    Path.of(System.getProperty("user.home"), ".tigger", "desktop"));
+            SwingUtilities.invokeLater(() -> openApplication(questions, history, configuredAuth,
+                    new Dice(), corpus.catalog(), bonus));
+        } catch (RuntimeException failure) {
+            System.getLogger(Main.class.getName()).log(System.Logger.Level.ERROR,
+                    "Could not initialize TIGGER.", failure);
+            SwingUtilities.invokeLater(() -> JOptionPane.showMessageDialog(null,
+                    "Unable to initialize the game: " + failure.getMessage(), "TIGGER", JOptionPane.ERROR_MESSAGE));
         }
     }
 
@@ -89,21 +108,21 @@ public final class Main {
         return AdminAuthConfig.load().orElse(null);
     }
 
-    private static void createAndShowApplication(TopicCatalog catalog) {
-        openApplication(DefaultQuestionRepository.getInstance(),
-                new CsvGameHistoryRepository(Path.of("Game.csv"), ZoneOffset.UTC),
-                configuredAuth, new Dice(), catalog);
-    }
-
     /** Composition entry used by desktop startup and integration tests.
      * Dependencies are supplied without changing production event listeners. */
     static ApplicationWindow openApplication(QuestionRepository repository,
             GameHistoryRepository history, AdminAuthService auth, Dice dice) {
-        return openApplication(repository, history, auth, dice, null);
+        return openApplication(repository, history, auth, dice, null, null);
+    }
+
+    /** Bonus integration tests exercise the very same composition root as Main.main. */
+    static ApplicationWindow openBonusApplication(QuestionRepository repository, GameHistoryRepository history,
+            AdminAuthService auth, DesktopBonus bonus) {
+        return openApplication(repository, history, auth, new Dice(), bonus.corpus.catalog(), bonus);
     }
 
     private static ApplicationWindow openApplication(QuestionRepository repository,
-            GameHistoryRepository history, AdminAuthService auth, Dice dice, TopicCatalog catalog) {
+            GameHistoryRepository history, AdminAuthService auth, Dice dice, TopicCatalog catalog, DesktopBonus bonus) {
         if (!SwingUtilities.isEventDispatchThread()) {
             throw new IllegalStateException("Application creation must run on the EDT");
         }
@@ -154,6 +173,8 @@ public final class Main {
                         catalog == null ? new QuestionAdminService(repository, configured)
                                 : new QuestionAdminService(repository, configured, catalog),
                         configured, loginView, adminView);
+                if (bonus != null) controller.setSuggestionService(
+                        new QuestionSuggestionService(bonus.corpus, repository, configured, bonus.learning));
                 controller.setNavigationActions(() -> cards.show(screens, ADMIN),
                         () -> cards.show(screens, START));
             }
@@ -209,6 +230,10 @@ public final class Main {
         });
         setupController.setOnGameStarted(() -> cards.show(screens, GAME));
         gameView.setReturnToMenuAction(() -> {
+            if (bonus != null && controller.bonusSnapshot() != null) {
+                bonus.returnFromGame();
+                return;
+            }
             // Confirm only unfinished games. The controller owns the save guard.
             Game current = controller.getGame();
             if (current != null && !current.isFinished()
@@ -229,6 +254,8 @@ public final class Main {
         JFrame frame = new JFrame("TIGGER - Ludo Game");
         frame.setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE);
         frame.setContentPane(screens);
+        if (bonus != null) bonus.wire(frame, screens, cards, controller, eventController, eventHost,
+                startView, setupView, gameView);
         frame.addWindowListener(new WindowAdapter() {
             @Override
             public void windowClosing(WindowEvent event) {
@@ -236,6 +263,11 @@ public final class Main {
                     JOptionPane.showMessageDialog(frame, "Please wait for the storage operation to finish.");
                     return;
                 }
+                GameSnapshot currentBonus = controller.bonusSnapshot();
+                if (currentBonus != null && currentBonus.phase() != TurnPhase.GAME_FINISHED
+                        && JOptionPane.showConfirmDialog(frame,
+                            "Pause and save the unfinished game before exiting?", "Exit",
+                            JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return;
                 Game current = controller.getGame();
                 if (current != null && !current.isFinished()
                         && JOptionPane.showConfirmDialog(frame,
@@ -257,9 +289,10 @@ public final class Main {
                     publication.detach();
                     controller.setStateChangedAction(null);
                     controller.setGameView(null);
+                    if (bonus != null) bonus.close();
                     frame.dispose();
                 });
-                if (!left && resultSaveInProgress(controller, gameView)) {
+                if (!left && (currentBonus != null || resultSaveInProgress(controller, gameView))) {
                     JOptionPane.showMessageDialog(frame, "Please wait for the game result to finish saving.");
                 }
             }
@@ -292,6 +325,8 @@ public final class Main {
 
     // UI-only status helper for exit feedback; the controller authorizes departure.
     static boolean resultSaveInProgress(GameController controller, GameView view) {
+        if (controller.bonusSnapshot() != null)
+            return view.isSavePending() || controller.bonusSnapshot().phase() == TurnPhase.GAME_FINISHED && !view.isResultDisplayed();
         Game game = controller.getGame();
         return resultSaveInProgress(game == null ? null : game.getTurnManager().getPhase(),
                 view.isResultDisplayed(), view.isSavePending());
@@ -299,6 +334,486 @@ public final class Main {
 
     static boolean resultSaveInProgress(TurnPhase phase, boolean displayed, boolean pending) {
         return pending || (phase == TurnPhase.GAME_FINISHED && !displayed);
+    }
+
+    /** Owns the desktop bonus services and all screen transitions. Model work and disk I/O
+     * run off EDT; visible navigation and callback registration remain on EDT. */
+    static final class DesktopBonus implements AutoCloseable {
+        private final QuestionRepository questions;
+        final CourseCorpus corpus;
+        final LearningAnalyticsService learning;
+        final AchievementService achievements;
+        final PlayerProfileRepository profiles;
+        final SavedGameRepository saves;
+        final EngineFactory factory;
+        final ReplayService replays;
+        final TournamentService tournaments;
+        final TutorService tutor;
+        final AccessibilityPreferences preferences;
+        final SpeechService speech = new SpeechService();
+        final SoundService sound = new SoundService();
+        final AccessibilityCoordinator access;
+        final ExecutorService storage = Executors.newSingleThreadExecutor(task -> thread(task, "tigger-desktop-storage"));
+        final ScheduledExecutorService botExecutor = Executors.newSingleThreadScheduledExecutor(task -> thread(task, "tigger-desktop-bots"));
+        final BotTurnRunner bots;
+        final SessionEventCoordinator coordinator;
+        final WebLauncher web = new WebLauncher();
+        private JFrame frame;
+        private JPanel screens;
+        private CardLayout cards;
+        private GameController controller;
+        private QuestionController questionController;
+        private JPanel eventHost;
+        private GameSetupView setup;
+        private GameView game;
+        private SavedGamesPanel savedPanel;
+        private ProfilePanel profilePanel;
+        private PracticePanel practicePanel;
+        private LearningReportPanel reportPanel;
+        private TutorialPanel tutorialPanel;
+        private TournamentPanel tournamentPanel;
+        private TutorialController tutorial;
+        private PracticeSession practice;
+        private UUID profileId, practiceProfile, tournamentId;
+        private Runnable reportBack = () -> {};
+        private long navigation;
+        private boolean working, closed;
+        private JDialog tutorDialog;
+        private UUID tutorEvent;
+
+        DesktopBonus(QuestionRepository questions, GameHistoryRepository history, CourseCorpus corpus, Path root) {
+            this.questions = Objects.requireNonNull(questions);
+            this.corpus = Objects.requireNonNull(corpus);
+            Clock clock = Clock.systemUTC();
+            learning = new LearningAnalyticsService(root.resolve("learning.sqlite"));
+            achievements = new AchievementService(root.resolve("learning.sqlite"), clock);
+            profiles = new PlayerProfileRepository(root.resolve("profiles"), clock);
+            saves = new SavedGameRepository(root.resolve("saves"));
+            factory = new EngineFactory(questions, clock, System::nanoTime, learning);
+            replays = new ReplayService(factory, saves);
+            tournaments = new TournamentService(root.resolve("tournaments"), factory, achievements);
+            tutor = new TutorService(new OfflineTutorProvider(corpus));
+            preferences = new AccessibilityPreferences(root.resolve("access.properties"));
+            preferences.load();
+            access = new AccessibilityCoordinator(preferences, speech, sound);
+            bots = new BotTurnRunner(botExecutor, Map.of(BotLevel.EASY, new EasyBotPolicy(),
+                    BotLevel.MEDIUM, new TacticalBotPolicy(BotLevel.MEDIUM),
+                    BotLevel.HARD, new TacticalBotPolicy(BotLevel.HARD)), new Random());
+            coordinator = new SessionEventCoordinator(learning, achievements, history, saves,
+                    (gameId, ranking) -> {
+                        for (TournamentSnapshot tournament : tournaments.list()) {
+                            for (TournamentMatch match : tournament.matches()) {
+                                if (gameId.equals(match.gameId())) {
+                                    tournaments.recordResult(tournament.tournamentId(), match.matchId(), gameId, ranking);
+                                    return;
+                                }
+                            }
+                        }
+                    }, storage);
+        }
+
+        private static Thread thread(Runnable task, String name) {
+            Thread t = new Thread(task, name);
+            t.setDaemon(true);
+            return t;
+        }
+
+        private void wire(JFrame frame, JPanel screens, CardLayout cards, GameController controller,
+                          QuestionController questionController, JPanel eventHost, StartView start,
+                          GameSetupView setup, GameView game) {
+            this.frame = frame; this.screens = screens; this.cards = cards; this.controller = controller;
+            this.questionController = questionController; this.eventHost = eventHost; this.setup = setup; this.game = game;
+            controller.configureBonus(factory, bots, coordinator, result -> {
+                access.onGameSnapshot(result.snapshot(), result.events());
+                access.applyQuestionScale(eventHost);
+                if (tutorDialog != null && (result.snapshot().paused()
+                        || result.snapshot().pending() == null
+                        || !Objects.equals(tutorEvent, result.snapshot().lastAnswerEventId()))) closeTutorDialog();
+            });
+
+            setup.enableSessions();
+            for (int i = 0; i < 4; i++) {
+                StudyTopicsPanel topics = new StudyTopicsPanel(corpus.catalog());
+                setup.setTopicPanel(i, topics, topics::getPreferences, topics::setPreferences);
+            }
+            setup.setAccessibilityAction(this::openAccessibility);
+            start.setNewGameAction(() -> {
+                setup.clearValidationError();
+                tournamentId = null;
+                go(SETUP);
+                setup.setBusy(true);
+                work(profiles::listLocal, list -> { setup.setProfileOptions(list); setup.setBusy(false); },
+                        message -> { setup.setBusy(false); setup.showValidationError(message); });
+            });
+            game.setAccessibilityAction(this::openAccessibility);
+            questionController.setTutorAction(this::openGameTutor);
+
+            savedPanel = new SavedGamesPanel();
+            screens.add(savedPanel, "saved");
+            savedPanel.setReturnAction(() -> go(START));
+            savedPanel.setResumeAction(id -> work(() -> restore(id), session -> {
+                tournamentId = null;
+                controller.installBonusGame(session.engine(), session.frames());
+                go(GAME);
+            }, this::error));
+            savedPanel.setReplayAction(id -> work(() -> replays.frames(id), savedPanel::showFrames, this::error));
+            savedPanel.setDeleteAction(id -> work(() -> { saves.delete(id); return saves.list(); }, savedPanel::render, this::error));
+            start.setResumeAction(this::openSaves);
+            start.setReplayAction(this::openSaves);
+            game.setReplayAction(() -> {
+                GameSnapshot snapshot = controller.bonusSnapshot();
+                if (snapshot == null || !tryLeaveGame(controller, () -> {})) return;
+                closeTutorDialog();
+                go("saved");
+                work(() -> new ReplayView(saves.list(), replays.frames(snapshot.gameId())), value -> {
+                    savedPanel.render(value.saves());
+                    savedPanel.selectGame(snapshot.gameId());
+                    savedPanel.showFrames(value.frames());
+                }, this::error);
+            });
+
+            profilePanel = new ProfilePanel(profiles.allowedAvatars(), profiles.allowedTokenStyles());
+            StudyTopicsPanel profileTopics = new StudyTopicsPanel(corpus.catalog());
+            profilePanel.setTopicEditor(profileTopics, profileTopics::setPreferences, profileTopics::getPreferences);
+            screens.add(withBack(profilePanel, () -> go(START)), "profile");
+            profilePanel.setSelectAction(this::showProfile);
+            profilePanel.setCreateAction(() -> {
+                String name = JOptionPane.showInputDialog(frame, "Profile name");
+                if (name != null) work(() -> profiles.create(name, "default", "default"),
+                        created -> refreshProfiles(created.profileId()), profilePanel::showError);
+            });
+            profilePanel.setSaveAction(edited -> work(() -> {
+                profiles.update(edited); return edited;
+            }, saved -> refreshProfiles(saved.profileId()), profilePanel::showError));
+            profilePanel.setDeleteAction(() -> {
+                UUID selected = profileId;
+                if (selected != null) work(() -> { profiles.delete(selected); return profiles.listLocal(); }, list -> {
+                    profileId = null; profilePanel.setProfiles(list); profilePanel.render(null, List.of());
+                }, profilePanel::showError);
+            });
+            profilePanel.setReportAction(() -> { if (profileId != null) openReport(profileId, () -> openProfiles()); });
+            start.setProfileAction(this::openProfiles);
+
+            reportPanel = new LearningReportPanel();
+            reportPanel.setTopicLabeler(corpus.catalog()::label);
+            screens.add(withBack(reportPanel, () -> reportBack.run()), "report");
+            reportPanel.setPracticeAction(topics -> openPractice(practiceProfile, topics));
+            game.setReportAction(() -> {
+                GameSnapshot snapshot = controller.bonusSnapshot();
+                if (snapshot == null) return;
+                List<PlayerDto> humans = snapshot.players().stream().filter(p -> p.kind() == PlayerKind.HUMAN).toList();
+                if (humans.isEmpty()) { error("No human player report is available."); return; }
+                String[] labels = humans.stream().map(p -> p.name() + " (" + p.color() + ")").toArray(String[]::new);
+                Object selected = JOptionPane.showInputDialog(frame, "Choose the player to view their report", "Learning report",
+                        JOptionPane.QUESTION_MESSAGE, null, labels, labels[0]);
+                if (selected == null) return;
+                int index = java.util.Arrays.asList(labels).indexOf(selected);
+                if (index >= 0 && tryLeaveGame(controller, () -> {})) openReport(humans.get(index).profileId(), () -> go(START));
+            });
+
+            practicePanel = new PracticePanel(new StudyTopicsPanel(corpus.catalog()));
+            practicePanel.setTopicLabeler(corpus.catalog()::label);
+            practicePanel.setReadAloudAction(access::narrateText);
+            screens.add(practicePanel, "practice");
+            practicePanel.setReturnAction(() -> { practice = null; closeTutorDialog(); go(START); });
+            practicePanel.setStartAction((topics, difficulty, count) -> {
+                UUID request = practicePanel.activeRequestId();
+                UUID profile = practiceProfile;
+                work(() -> new PracticeSession(profile, topics, difficulty, count, questions, new Random(), learning, achievements),
+                        session -> { practice = session; practicePanel.render(request, session.snapshot()); },
+                        message -> practicePanel.showError(request, message));
+            });
+            practicePanel.setAnswerAction(index -> practiceAction(session -> session.submit(index)));
+            practicePanel.setNextAction(() -> practiceAction(PracticeSession::next));
+            practicePanel.setTutorAction(this::openPracticeTutor);
+            practicePanel.setReportAction(() -> openReport(practiceProfile, () -> openPractice(practiceProfile, List.of())));
+            start.setPracticeAction(() -> chooseProfile(id -> openPractice(id, List.of())));
+
+            tutorial = new TutorialController(factory);
+            tutorialPanel = new TutorialPanel();
+            screens.add(tutorialPanel, "tutorial");
+            tutorialPanel.setAction(command -> tutorialAction(() -> tutorial.advance(command)));
+            tutorialPanel.setBackAction(() -> tutorialAction(tutorial::back));
+            tutorialPanel.setSkipAction(() -> tutorialAction(tutorial::skip));
+            tutorialPanel.setReturnAction(() -> go(START));
+            tutorialPanel.setReadAloudAction(access::narrateText);
+            start.setTutorialAction(() -> { go("tutorial"); tutorialAction(tutorial::start); });
+
+            tournamentPanel = new TournamentPanel();
+            screens.add(tournamentPanel, "tournament");
+            tournamentPanel.setReturnAction(() -> { tournamentId = null; go(START); });
+            tournamentPanel.setCreateAction((entrants, difficulty) ->
+                    work(() -> tournaments.create(entrants, difficulty), this::renderTournament, tournamentPanel::showError));
+            tournamentPanel.setResumeAction(id -> work(() -> tournaments.get(id), this::renderTournament, tournamentPanel::showError));
+            tournamentPanel.setSaveAction(id -> work(() -> { tournaments.save(id); return tournaments.get(id); },
+                    this::renderTournament, tournamentPanel::showError));
+            tournamentPanel.setPlayMatchAction(match -> {
+                UUID id = tournamentId;
+                if (id == null) return;
+                work(() -> {
+                    TournamentMatch pending = tournaments.nextMatch(id).orElseThrow();
+                    if (!pending.matchId().equals(match)) throw new IllegalStateException("This match has changed.");
+                    if (pending.gameId() != null) {
+                        if (saves.load(pending.gameId()).isPresent()) return restore(pending.gameId());
+                        tournaments.unbindGame(id, match, pending.gameId());
+                    }
+                    return new RestoredSession(tournaments.createMatchEngine(id, match), List.of());
+                }, session -> { controller.installBonusGame(session.engine(), session.frames()); go(GAME); }, tournamentPanel::showError);
+            });
+            start.setTournamentAction(this::openTournaments);
+            start.setAccessibilityAction(this::openAccessibility);
+            start.setOnlineAction(this::openWeb);
+            access.applyTo(screens, preferences.current());
+            practicePanel.setAccessProfile(preferences.current());
+            tutorialPanel.setAccessProfile(preferences.current());
+            tournamentPanel.setAccessProfile(preferences.current());
+        }
+
+        private record RestoredSession(GameEngine engine, List<GameSnapshot> frames) {}
+        private RestoredSession restore(UUID id) {
+            return new RestoredSession(replays.resume(id), replays.frames(id));
+        }
+        private record ReplayView(List<SavedGameRepository.SaveInfo> saves, List<GameSnapshot> frames) {}
+        private record ProfileView(Profile profile, List<Achievement> achievements) {}
+        private record TournamentView(List<Profile> profiles, List<TournamentSnapshot> tournaments) {}
+        private record TutorialView(TutorialState state, GameSnapshot snapshot) {}
+        private record PracticeView(PracticeSnapshot snapshot, PracticeResult result) {}
+
+        private JPanel withBack(JPanel content, Runnable action) {
+            JPanel panel = new JPanel(new BorderLayout());
+            JButton back = new JButton("Back");
+            back.addActionListener(event -> action.run());
+            panel.add(content, BorderLayout.CENTER); panel.add(back, BorderLayout.SOUTH);
+            return panel;
+        }
+
+        private void go(String card) {
+            closeTutorDialog();
+            navigation++;
+            working = false;
+            cards.show(screens, card);
+            access.applyQuestionScale(screens);
+        }
+
+        private void error(String message) {
+            JOptionPane.showMessageDialog(frame, message, "TIGGER", JOptionPane.ERROR_MESSAGE);
+        }
+
+        /** Ignore stale responses after leaving a page; do not run blocking persistence on EDT. */
+        private <T> void work(Supplier<T> operation, Consumer<T> success, Consumer<String> failure) {
+            if (working || closed) { failure.accept("Please wait for the current operation."); return; }
+            long ticket = navigation;
+            working = true;
+            new SwingWorker<T, Void>() {
+                @Override protected T doInBackground() { return operation.get(); }
+                @Override protected void done() {
+                    if (closed || ticket != navigation) return;
+                    working = false;
+                    try { success.accept(get()); }
+                    catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); failure.accept("Operation interrupted."); }
+                    catch (ExecutionException problem) {
+                        Throwable cause = problem.getCause();
+                        failure.accept(cause == null || cause.getMessage() == null ? "Operation failed." : cause.getMessage());
+                    } catch (RuntimeException problem) { failure.accept(problem.getMessage() == null ? "Operation failed." : problem.getMessage()); }
+                }
+            }.execute();
+        }
+
+        private void openSaves() { go("saved"); work(saves::list, savedPanel::render, this::error); }
+
+        private void openProfiles() { go("profile"); refreshProfiles(profileId); }
+
+        private void refreshProfiles(UUID preferred) {
+            work(profiles::listLocal, list -> {
+                profilePanel.setProfiles(list);
+                UUID selected = list.stream().anyMatch(p -> p.profileId().equals(preferred)) ? preferred
+                        : list.isEmpty() ? null : list.getFirst().profileId();
+                if (selected == null) { profileId = null; profilePanel.render(null, List.of()); }
+                else showProfile(selected);
+            }, profilePanel::showError);
+        }
+
+        private void showProfile(UUID id) {
+            if (id == null) { profileId = null; profilePanel.render(null, List.of()); return; }
+            work(() -> new ProfileView(profiles.find(id).orElseThrow(), achievements.list(id)), value -> {
+                profileId = value.profile().profileId();
+                profilePanel.render(value.profile(), value.achievements());
+            }, profilePanel::showError);
+        }
+
+        private void chooseProfile(Consumer<UUID> action) {
+            work(profiles::listLocal, list -> {
+                if (list.isEmpty()) { error("Create a player profile first."); openProfiles(); return; }
+                String[] labels = list.stream().map(p -> p.name() + " · " + p.profileId().toString().substring(0, 8)).toArray(String[]::new);
+                Object selected = JOptionPane.showInputDialog(frame, "Select a player profile", "Player profile",
+                        JOptionPane.QUESTION_MESSAGE, null, labels, labels[0]);
+                int index = java.util.Arrays.asList(labels).indexOf(selected);
+                if (index >= 0) action.accept(list.get(index).profileId());
+            }, this::error);
+        }
+
+        private void openReport(UUID id, Runnable back) {
+            practiceProfile = id;
+            reportBack = back;
+            go("report");
+            reportPanel.render(null);
+            work(() -> learning.report(id), reportPanel::render, this::error);
+        }
+
+        private void openPractice(UUID id, List<TopicId> topics) {
+            practice = null;
+            practiceProfile = id;
+            go("practice");
+            practicePanel.showSetup(topics);
+        }
+
+        private void practiceAction(java.util.function.Function<PracticeSession, PracticeSnapshot> action) {
+            UUID request = practicePanel.activeRequestId();
+            PracticeSession session = practice;
+            if (session == null) { practicePanel.showError(request, "Start a practice session first."); return; }
+            work(() -> {
+                PracticeSnapshot snapshot = action.apply(session);
+                return new PracticeView(snapshot, snapshot.finished() ? session.result() : null);
+            }, value -> {
+                practicePanel.render(request, value.snapshot());
+                if (value.result() != null) practicePanel.renderResult(request, value.result());
+            }, message -> practicePanel.showError(request, message));
+        }
+
+        private static QuestionDto questionDto(Question q) {
+            return new QuestionDto(q.getId(), q.getTopic(), q.getDifficulty(), q.getText(), q.getOptions());
+        }
+
+        private TutorPanel newTutor(UUID eventId, Question q) {
+            closeTutorDialog();
+            TutorPanel panel = new TutorPanel();
+            tutorEvent = eventId;
+            tutorDialog = new JDialog(frame, "Ask Tutor", Dialog.ModalityType.MODELESS);
+            tutorDialog.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
+            tutorDialog.setContentPane(panel);
+            tutorDialog.setSize(620, 530);
+            tutorDialog.setLocationRelativeTo(frame);
+            JDialog dialog = tutorDialog;
+            panel.setCloseAction(this::closeTutorDialog);
+            dialog.addWindowListener(new WindowAdapter() {
+                @Override public void windowClosed(WindowEvent event) {
+                    if (tutorDialog == dialog) closeTutorDialog();
+                }
+            });
+            panel.open(eventId, questionDto(q));
+            access.applyQuestionScale(panel);
+            return panel;
+        }
+
+        private void openGameTutor(UUID eventId) {
+            var question = controller.bonusAnsweredQuestion(eventId);
+            if (question.isEmpty()) { error("This answer is no longer available."); return; }
+            TutorPanel panel = newTutor(eventId, question.get());
+            panel.setRequestAction((requestId, request) -> questionController.askTutor(request, tutor,
+                    controller::bonusAnsweredQuestion, reply -> panel.appendReply(requestId, reply),
+                    message -> panel.showRequestError(requestId, message)));
+            tutorDialog.setVisible(true);
+        }
+
+        private void openPracticeTutor(UUID eventId) {
+            PracticeSession session = practice;
+            if (session == null || !eventId.equals(session.lastAnswerEventId())) return;
+            Question q = session.answeredQuestion(eventId).orElseThrow();
+            UUID user = practiceProfile;
+            TutorPanel panel = newTutor(eventId, q);
+            JDialog dialog = tutorDialog;
+            panel.setRequestAction((requestId, request) -> new SwingWorker<Model.LearningContracts.TutorReply, Void>() {
+                @Override protected Model.LearningContracts.TutorReply doInBackground() { return tutor.ask(user, q, request); }
+                @Override protected void done() {
+                    if (tutorDialog != dialog || practice != session) return;
+                    try { panel.appendReply(requestId, get()); }
+                    catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); panel.showRequestError(requestId, "Interrupted."); }
+                    catch (ExecutionException failure) { panel.showRequestError(requestId, "Could not load the explanation."); }
+                }
+            }.execute());
+            dialog.setVisible(true);
+        }
+
+        private void closeTutorDialog() {
+            if (questionController != null) questionController.closeTutor();
+            var dialog = tutorDialog;
+            tutorDialog = null; tutorEvent = null;
+            if (dialog != null) dialog.dispose();
+        }
+
+        private void tutorialAction(Supplier<TutorialState> action) {
+            work(() -> new TutorialView(action.get(), tutorial.demoSnapshot()),
+                    value -> tutorialPanel.render(value.state(), value.snapshot()), tutorialPanel::showError);
+        }
+
+        private void openTournaments() {
+            go("tournament");
+            tournamentPanel.showSetup();
+            work(() -> new TournamentView(profiles.listLocal(), tournaments.list()), value -> {
+                tournamentPanel.setAvailableProfiles(value.profiles());
+                tournamentPanel.setSavedTournaments(value.tournaments());
+                if (tournamentId != null) value.tournaments().stream().filter(t -> t.tournamentId().equals(tournamentId))
+                        .findFirst().ifPresent(this::renderTournament);
+            }, tournamentPanel::showError);
+        }
+
+        private void renderTournament(TournamentSnapshot value) {
+            tournamentId = value.tournamentId();
+            tournamentPanel.render(value);
+        }
+
+        private void returnFromGame() {
+            if (!tryLeaveGame(controller, () -> {})) return;
+            closeTutorDialog();
+            access.resetGameTracking();
+            if (tournamentId != null) openTournaments(); else go(START);
+        }
+
+        private void openAccessibility() {
+            AccessibilityPanel panel = new AccessibilityPanel(preferences.current());
+            JDialog dialog = new JDialog(frame, "Accessibility", Dialog.ModalityType.APPLICATION_MODAL);
+            dialog.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
+            panel.setCancelAction(dialog::dispose);
+            panel.setApplyAction(value -> work(() -> { preferences.save(value); return value; }, profile -> {
+                access.applyTo(screens, profile);
+                practicePanel.setAccessProfile(profile);
+                tutorialPanel.setAccessProfile(profile);
+                tournamentPanel.setAccessProfile(profile);
+                dialog.dispose();
+            }, this::error));
+            dialog.setContentPane(panel);
+            dialog.pack();
+            dialog.setLocationRelativeTo(frame);
+            dialog.setVisible(true);
+        }
+
+        private void openWeb() {
+            work(web::startLocal, address -> {
+                try {
+                    if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
+                        Desktop.getDesktop().browse(address);
+                        return;
+                    }
+                } catch (java.io.IOException unavailable) { /* Show the real address instead. */ }
+                JOptionPane.showMessageDialog(frame, "Open this address in your browser:\n" + address);
+            }, this::error);
+        }
+
+        @Override public void close() {
+            if (closed) return;
+            closed = true;
+            navigation++;
+            closeTutorDialog();
+            bots.stop();
+            botExecutor.shutdownNow();
+            storage.shutdown();
+            speech.close();
+            sound.close();
+            // Web shutdown can drain storage; never wait for it on EDT.
+            Thread cleanup = thread(web::close, "tigger-web-shutdown");
+            cleanup.setDaemon(false);
+            cleanup.start();
+        }
     }
 
     /** Creates a publisher for each game; subscriptions never cross games. */
