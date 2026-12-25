@@ -30,6 +30,32 @@ class TournamentPanelTest {
         return List.copyOf(result);
     }
 
+    @Test void eightPlayerOpeningRoundDispatchesOnlyOneMatchUntilRefresh() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            var panel = new TournamentPanel();
+            var players = profiles(8);
+            var matches = new ArrayList<TournamentMatch>();
+            for (int i = 0; i < 4; i++) {
+                matches.add(match(players.get(i), players.get(7 - i), null, null));
+            }
+            var requests = new ArrayList<UUID>();
+            panel.setPlayMatchAction(requests::add);
+            panel.render(state(players, GameMode.LOCAL, null, TournamentStatus.IN_PROGRESS,
+                    matches, List.of()));
+            click(panel, "tournamentPlay");
+            click(panel, "tournamentPlay");
+            assertEquals(List.of(matches.getFirst().matchId()), requests);
+            var first = matches.getFirst();
+            matches.set(0, new TournamentMatch(first.matchId(), first.profileIds(),
+                    UUID.randomUUID(), null, first.profileIds().reversed(), true));
+            panel.render(state(players, GameMode.LOCAL, null, TournamentStatus.IN_PROGRESS,
+                    matches, List.of()));
+            assertTrue(raw(panel, "matchOutcome" + first.matchId()).contains("Winner: Player 8"));
+            click(panel, "tournamentPlay");
+            assertEquals(List.of(first.matchId(), matches.get(1).matchId()), requests);
+        });
+    }
+
     @Test void creationRequiresFourToEightSelectedProfilesAndPreservesSeedOrder() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             TournamentPanel panel = new TournamentPanel();
