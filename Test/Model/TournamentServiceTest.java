@@ -62,6 +62,33 @@ class TournamentServiceTest {
         return service.recordResult(id, m.matchId(), game, m.profileIds());
     }
 
+    @Test void fivePlayerBracketSurvivesRestartAndDuplicateDeliveryAfterEveryRound() {
+        Fixture f = fixture();
+        var players = entrants(5);
+        var state = f.service.create(players, Difficulty.MEDIUM);
+        UUID id = state.tournamentId();
+        var service = f.service;
+        for (int played = 0; played < 4; played++) {
+            var match = service.nextMatch(id).orElseThrow();
+            assertEquals(2, match.profileIds().size());
+            UUID game = UUID.randomUUID();
+            service.bindGame(id, match.matchId(), game);
+            var ranking = match.profileIds().reversed();
+            state = service.recordResult(id, match.matchId(), game, ranking);
+            service = new TournamentService(f.storage, f.factory, f.achievements);
+            assertEquals(state, service.get(id));
+            assertEquals(state, service.recordResult(id, match.matchId(), game, ranking));
+            assertEquals(played + 1, service.get(id).matches().stream()
+                    .filter(m -> m.finished() && m.gameId() != null).count());
+        }
+        assertTrue(service.nextMatch(id).isEmpty());
+        assertEquals(TournamentStatus.FINISHED, state.status());
+        assertEquals(new HashSet<>(ids(players)), new HashSet<>(state.finalRanking()));
+        assertEquals(3, state.matches().stream().filter(m -> m.gameId() == null).count());
+        assertEquals(1, players.stream().flatMap(p -> f.achievements.list(p.profileId()).stream())
+                .filter(a -> a.id().equals("tournament_champion")).count());
+    }
+
     @Test void allEntrantCountsProduceExactlyNMinusOneGamesAndFullRanking() {
         Fixture f = fixture();
         for (int count = 4; count <= 8; count++) {
