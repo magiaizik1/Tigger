@@ -24,7 +24,7 @@ public final class OnlineJsonCodec {
             AccessProfile.class);
     private static final Set<String> HTTP_RECORDS = Set.of("CreateRoom", "JoinRoom", "Ready", "LobbyUpdate",
             "Pause", "RegisterProfile", "PracticeStart", "PracticeAnswer", "PracticeNext", "TutorialStepRequest",
-            "TournamentStart", "TournamentJoin", "Empty");
+            "TournamentStart", "TournamentJoin", "Empty", "ErrorResponse");
 
     public String encode(Object dto) {
         StringBuilder out = new StringBuilder();

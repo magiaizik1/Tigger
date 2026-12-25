@@ -133,6 +133,26 @@ class AccessibilityCoordinatorTest {
         assertEquals(1, audio.spoken.size());
     }
 
+    @Test void reenablingNarrationRepeatsOnlyCurrentlyConfirmedFeedback() {
+        AccessibilityCoordinator c = coordinator();
+        JPanel root = new JPanel();
+        c.applyTo(root, profile(100, 100, false, false, true, false));
+        PendingDto asking = pending(false);
+        c.onGameSnapshot(frame(GAME, 1, asking, null, null, false, false), List.of());
+        GameEvent answered = answerEvent(true);
+        PendingDto ack = new PendingDto(asking.eventId(), PendingEventType.QUESTION,
+                asking.actor(), null, List.of(), List.of(), true);
+        GameSnapshot feedback = frame(GAME, 2, ack, answered.answer(), answered.eventId(), false, false);
+        c.onGameSnapshot(feedback, List.of(answered));
+        c.onGameSnapshot(feedback, List.of());
+        c.applyTo(root, profile(100, 100, false, true, true, false));
+        assertTrue(audio.last().contains("Answer correct. Correct option: 2."));
+        c.applyTo(root, profile(100, 100, false, false, true, false));
+        c.onGameSnapshot(frame(GAME, 3, pending(false), answered.answer(), answered.eventId(), false, false), List.of());
+        c.applyTo(root, profile(100, 100, false, true, true, false));
+        assertFalse(audio.last().contains("Correct option"));
+    }
+
     @Test void unrelatedAcknowledgementNeverNarratesHistoricalFeedbackOnRestore() {
         AccessibilityCoordinator c = coordinator();
         c.applyTo(new JPanel(), profile(100, 100, false, true, false, false));

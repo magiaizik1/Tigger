@@ -58,6 +58,8 @@ public final class WebLauncher implements AutoCloseable {
         RoomAuthenticator auth=new RoomAuthenticator(random,clock);
         RoomRegistry registry=new RoomRegistry(random,persistence);
         io=Executors.newSingleThreadExecutor(task->{Thread t=new Thread(task,"tigger-web-storage");t.setDaemon(true);return t;});
+        // Match the desktop launcher: both intentionally use the working-directory
+        // history file (README, data storage). Separate working dirs remain isolated.
         SessionEventCoordinator coordinator=new SessionEventCoordinator(learning,achievements,
                 new CsvGameHistoryRepository(Path.of("Game.csv"),ZoneOffset.UTC),checkpoints,tournamentResults(tournaments),io);
         OnlineRoomService rooms=new OnlineRoomService(registry,factory,auth,coordinator,tournaments,persistence);
@@ -69,7 +71,14 @@ public final class WebLauncher implements AutoCloseable {
             server=new OnlineServer(rooms,stream,new OnlineJsonCodec(),profiles,corpus.catalog(),
                     new TutorService(new OfflineTutorProvider(corpus)),learning,achievements,tournaments,questions,
                     factory,new ReplayService(factory,journals));
-        }catch(RuntimeException failure){rooms.close();io.shutdownNow();io=null;throw failure;}
+        } catch (RuntimeException failure) {
+            try { rooms.close(); } catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
+            finally {
+                try { io.shutdownNow(); } catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
+                io = null;
+            }
+            throw failure;
+        }
     }
 
     /**

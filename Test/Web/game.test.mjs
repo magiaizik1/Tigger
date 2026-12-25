@@ -34,6 +34,12 @@ class Element {
         this.text = '';
         this.append(...children);
     }
+    replaceChild(next, prior) {
+        const index = this.children.indexOf(prior);
+        if (index < 0) throw new Error('Not a child');
+        this.children[index] = next; next.parentNode = this; prior.parentNode = undefined;
+        return prior;
+    }
     remove() {
         if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(node => node !== this);
         this.parentNode = undefined;
@@ -216,4 +222,57 @@ test('valid reconnect replaces the poll and resets its version cursors', async()
     assert.equal(original.callback(room(99)),false);
     assert.equal(poll.callback(room(3)),true);
     assert.match(root.textContent,/Magi/);
+});
+
+async function modulesReady() {
+    for (let i=0; i<100; i++) {
+        if (descendants(root).some(node=>node.className==='bonus-board')) return;
+        await new Promise(resolve=>setTimeout(resolve,5));
+    }
+    assert.fail('Game modules failed to load');
+}
+const question = {id:7, topic:'REQUIREMENTS', difficulty:'EASY', text:'Which requirement?', options:['One','Two','Three','Four']};
+const pendingQuestion = (eventId, requiresAck=false) => ({eventId,actor:'RED',type:'QUESTION',
+    requiresAck,question:requiresAck?null:question,opponents:[],eligibleTokenIds:[]});
+const answer = {questionId:7,selectedIndex:1,correctIndex:1,correct:true,movementDelta:2};
+
+test('failed question rendering preserves confirmed feedback, tutor and focus',async()=>{
+    mount();await modulesReady();
+    assert.equal(poll.callback(room(2,{game:game(2,{pending:pendingQuestion('q1'),allowedCommands:['ANSWER']})})),true);
+    assert.equal(poll.callback(room(3,{game:game(3,{pending:pendingQuestion('q1',true),lastAnswer:answer,
+        lastAnswerEventId:'a1',allowedCommands:['ACK']})})),true);
+    const tutor=descendants(root).find(n=>n.tagName==='BUTTON' && n.textContent==='Ask Tutor');
+    assert.ok(tutor);tutor.emit('click');
+    const input=descendants(root).find(n=>n.tagName==='INPUT');
+    assert.ok(input);input.value='Keep my question';input.focus();
+    const doc=root.ownerDocument, original=doc.createElement;
+    doc.createElement=function(tag){if(tag==='h3')throw new Error('Renderer unavailable');return original.call(this,tag);};
+    try {
+        assert.equal(poll.callback(room(4,{game:game(4,{pending:pendingQuestion('q2'),allowedCommands:['ANSWER']})})),false);
+    } finally {doc.createElement=original;}
+    assert.equal(doc.activeElement,input);assert.equal(input.isConnected,true);
+    assert.equal(input.value,'Keep my question');
+    assert.match(root.textContent,/Correct!/);
+    assert.equal(poll.callback(room(4,{game:game(4,{pending:pendingQuestion('q2'),allowedCommands:['ANSWER']})})),true);
+    assert.equal(input.isConnected,false);
+    assert.equal(poll.callback(room(5,{game:game(5,{pending:pendingQuestion('q2',true),lastAnswer:answer,
+        lastAnswerEventId:'a2',allowedCommands:['ACK']})})),true);
+    assert.match(root.textContent,/Correct!/);
+});
+
+test('accessibility failures do not prevent acceptance or replacing the reconnect poll',async()=>{
+    mount();await modulesReady();
+    const live=root.querySelector('[data-access-live]');
+    Object.defineProperty(live,'textContent',{configurable:true,set(){throw new Error('Live region failed');}});
+    assert.equal(poll.callback(room(2,{game:game(2,{activePlayer:'BLUE'})})),true);
+    const old=poll;
+    const query=root.querySelector;
+    root.querySelector=function(selector){if(selector==='[data-access-live]')throw new Error('Accessibility unavailable');return query.call(this,selector);};
+    try{
+        response=()=>room(1);
+        descendants(root).find(node=>node.dataset.focusKey==='reconnect').emit('click');
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(old.signal.aborted,true);assert.equal(poll.gv,1);
+        assert.match(root.textContent,/Reconnected/);
+    }finally{root.querySelector=query;delete live.textContent;}
 });

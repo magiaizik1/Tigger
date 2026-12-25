@@ -74,6 +74,7 @@ public final class OnlineServer implements AutoCloseable {
     public record TournamentStart(Difficulty difficulty) {}
     public record TournamentJoin(String inviteCode) {}
     public record Empty() {}
+    public record ErrorResponse(String errorCode, String message, GameSnapshot snapshot) {}
     private record OwnedPractice(UUID owner, PracticeSession session) {}
     private record OwnedTutorial(UUID id, TutorialController controller) {}
 
@@ -444,11 +445,10 @@ public final class OnlineServer implements AutoCloseable {
         x.sendResponseHeaders(status,bytes.length);x.getResponseBody().write(bytes);
     }
     private void error(HttpExchange x,int status,String code)throws IOException{
-        Map<String,Object> output=new LinkedHashMap<>();output.put("errorCode",code);
-        output.put("message",switch(status){case 400->"Invalid request.";case 401,403->"Authorization required.";
+        String message = switch(status){case 400->"Invalid request.";case 401,403->"Authorization required.";
             case 404->"Resource not found.";case 409->"Action is not currently available.";
-            case 429->"Too many requests.";default->"Request could not be completed.";});
-        output.put("snapshot",null);json(x,status,output);
+            case 429->"Too many requests.";default->"Request could not be completed.";};
+        json(x,status,new ErrorResponse(code,message,null));
     }
     private static void requireMethod(String actual,String expected){if(!actual.equals(expected))throw new HttpFailure(405,"INVALID_INPUT");}
     private static final class HttpFailure extends RuntimeException{

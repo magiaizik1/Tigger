@@ -132,6 +132,21 @@ class RoomRegistryTest {
         }
     }
 
+    @Test void initializationCompletesBeforeRoomIsPublishedAndFailureLeavesNoRoom() {
+        RoomRegistry registry = new RoomRegistry(new SecureRandom(), clock, List::of);
+        OnlineRoom room = registry.create(owner(), LOBBY, HASH, candidate -> {
+            assertTrue(registry.find(candidate.code()).isEmpty());
+            candidate.setConnected(candidate.ownerProfile(), false, clock.instant());
+        });
+        assertTrue(registry.find(room.code()).isPresent());
+        assertTrue(room.snapshotFor(room.ownerProfile()).connected().isEmpty());
+        assertThrows(IllegalStateException.class, () -> registry.create(owner(), LOBBY, HASH, candidate -> {
+            assertTrue(registry.find(candidate.code()).isEmpty());
+            throw new IllegalStateException("Initialization failed");
+        }));
+        assertEquals(List.of(room), registry.roomsSnapshot());
+    }
+
     private static PlayerSpec owner() {
         return new PlayerSpec(UUID.randomUUID(), "Player", PlayerColor.RED, PlayerKind.HUMAN,
                 null, List.of(), "default", "default");

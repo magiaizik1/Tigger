@@ -64,9 +64,9 @@ public final class OnlineRoomService implements AutoCloseable {
     private final ScheduledExecutorService botExecutor = Executors.newScheduledThreadPool(2, task -> {
         Thread thread = new Thread(task, "tigger-online-bot"); thread.setDaemon(true); return thread;
     });
-    private final Map<String, Running> running = new ConcurrentHashMap<>();
-    private final Map<String, MatchBinding> matches = new ConcurrentHashMap<>();
-    private final Set<String> reservedOwners = ConcurrentHashMap.newKeySet();
+    private final Map<OnlineRoom, Running> running = new ConcurrentHashMap<>();
+    private final Map<OnlineRoom, MatchBinding> matches = new ConcurrentHashMap<>();
+    private final Set<OnlineRoom> reservedOwners = ConcurrentHashMap.newKeySet();
     private volatile RoomEventStream stream;
     private volatile boolean closed;
 
@@ -92,18 +92,20 @@ public final class OnlineRoomService implements AutoCloseable {
         this.stream = Objects.requireNonNull(stream);
     }
 
-    public JoinReceipt createRoom(LobbySpec lobby, PlayerSpec owner) {
+    public synchronized JoinReceipt createRoom(LobbySpec lobby, PlayerSpec owner) {
         if (closed) throw new IllegalStateException("Room service closed.");
         String token = auth.newToken();
-        OnlineRoom room = registry.create(owner, lobby, auth.hash(token));
-        return new JoinReceipt(room.code(), token, owner.color(), owner.profileId(), room.snapshotFor(owner.profileId()));
+        RoomSnapshot[] initial = new RoomSnapshot[1];
+        OnlineRoom room = registry.create(owner, lobby, auth.hash(token),
+                candidate -> initial[0] = candidate.snapshotFor(owner.profileId()));
+        return new JoinReceipt(room.code(), token, owner.color(), owner.profileId(), initial[0]);
     }
 
     public JoinReceipt join(String code, PlayerSpec player) {
         OnlineRoom room = room(code);
         synchronized (room) {
             present(room);
-            MatchBinding binding = matches.get(room.code());
+            MatchBinding binding = matches.get(room);
             if (binding != null) {
                 if (!tournaments.authorizeMatch(binding.tournamentId(), binding.matchId(), player.profileId()))
                     throw new SecurityException("Match membership required.");
@@ -113,9 +115,9 @@ public final class OnlineRoomService implements AutoCloseable {
                         .orElseThrow(() -> new SecurityException("Match membership required."));
             }
             String token = auth.newToken();
-            if (binding != null && room.isOwner(player.profileId()) && reservedOwners.contains(room.code())) {
+            if (binding != null && room.isOwner(player.profileId()) && reservedOwners.contains(room)) {
                 room.claimReservedOwner(player, auth.hash(token), now());
-                reservedOwners.remove(room.code());
+                reservedOwners.remove(room);
             } else {
                 room.addHuman(player, auth.hash(token), now());
             }
@@ -150,7 +152,7 @@ public final class OnlineRoomService implements AutoCloseable {
         OnlineRoom room = room(code);
         synchronized (room) {
             UUID id = member(room, token);
-            if (matches.containsKey(room.code())) throw new IllegalStateException("Tournament lobby is fixed.");
+            if (matches.containsKey(room)) throw new IllegalStateException("Tournament lobby is fixed.");
             room.updateLobby(id, lobby, now()); changed(room);
             return room.snapshotFor(id);
         }
@@ -162,7 +164,7 @@ public final class OnlineRoomService implements AutoCloseable {
             UUID id = member(room, token);
             SessionSpec spec = room.sessionSpecForStart(id);
             GameEngine engine = factory.create(spec);
-            MatchBinding binding = matches.get(room.code());
+            MatchBinding binding = matches.get(room);
             if (binding != null) tournaments.bindGame(binding.tournamentId(), binding.matchId(), engine.snapshot().gameId());
             room.start(id, engine, now());
             attach(room);
@@ -207,8 +209,11 @@ public final class OnlineRoomService implements AutoCloseable {
     }
 
     public RoomSnapshot reconnect(String code, String token) {
-        if (closed) throw new IllegalStateException("Room service closed.");
-        OnlineRoom room = registry.recover(code, token, auth);
+        OnlineRoom room;
+        synchronized (this) {
+            if (closed) throw new IllegalStateException("Room service closed.");
+            room = registry.recover(code, token, auth);
+        }
         synchronized (room) {
             UUID id = member(room, token);
             room.setConnected(id, true, now());
@@ -228,7 +233,11 @@ public final class OnlineRoomService implements AutoCloseable {
         synchronized (room) {
             UUID id = member(room, token);
             if (!room.started()) {
-                if (room.isOwner(id)) { registry.remove(room.code()); matches.remove(room.code()); reservedOwners.remove(room.code()); }
+                if (room.isOwner(id)) {
+                    MatchBinding binding = matches.get(room);
+                    if (binding != null) tournaments.unbindOnlineRoom(binding.tournamentId(), binding.matchId(), room.code());
+                    registry.remove(room.code()); matches.remove(room); reservedOwners.remove(room);
+                }
                 else room.leaveLobby(id, now());
             } else {
                 GameEngine engine = engine(room);
@@ -264,7 +273,8 @@ public final class OnlineRoomService implements AutoCloseable {
         }
     }
 
-    public JoinReceipt createMatchRoom(UUID tournamentId, UUID matchId, UUID host) {
+    public synchronized JoinReceipt createMatchRoom(UUID tournamentId, UUID matchId, UUID host) {
+        if (closed) throw new IllegalStateException("Room service closed.");
         var tournament = tournaments.get(tournamentId);
         if (!Objects.equals(tournament.hostProfileId(), host))
             throw new SecurityException("Tournament host required.");
@@ -272,37 +282,33 @@ public final class OnlineRoomService implements AutoCloseable {
         PlayerSpec owner = spec.players().stream().filter(p -> p.profileId().equals(host)).findFirst()
                 .orElseGet(() -> spec.players().getFirst());
         boolean hostPlays = owner.profileId().equals(host);
-        synchronized (matches) {
-            JoinReceipt receipt = createRoom(new LobbySpec(spec.difficulty(), 2, List.of()), owner);
-            OnlineRoom room = room(receipt.code());
-            try {
-                if (!hostPlays) {
-                    room.setConnected(owner.profileId(), false, now());
-                    reservedOwners.add(room.code());
-                }
-                tournaments.bindOnlineRoom(tournamentId, matchId, receipt.code());
-                matches.put(receipt.code(), new MatchBinding(tournamentId, matchId));
-                // The host can distribute the invitation without receiving any
-                // other participant's seat bearer. The reserved owner claims it
-                // through their own authenticated join request.
-                return hostPlays ? receipt : new JoinReceipt(receipt.code(), null, null, host,
-                        room.snapshotFor(owner.profileId()));
-            } catch (RuntimeException failure) {
-                reservedOwners.remove(receipt.code());
-                registry.remove(receipt.code());
-                throw failure;
-            }
-        }
+        String token = auth.newToken();
+        RoomSnapshot[] initial = new RoomSnapshot[1];
+        OnlineRoom room = registry.create(owner, new LobbySpec(spec.difficulty(), 2, List.of()),
+                auth.hash(token), candidate -> {
+                    if (!hostPlays) candidate.setConnected(owner.profileId(), false, now());
+                    initial[0] = candidate.snapshotFor(owner.profileId());
+                    tournaments.bindOnlineRoom(tournamentId, matchId, candidate.code());
+                    matches.put(candidate, new MatchBinding(tournamentId, matchId));
+                    if (!hostPlays) reservedOwners.add(candidate);
+                });
+        // Only a participating host receives a seat bearer.
+        return new JoinReceipt(room.code(), hostPlays ? token : null,
+                hostPlays ? owner.color() : null, host, initial[0]);
     }
 
-    public void restoreSavedRooms() { registry.restoreSavedRooms(); }
+    public synchronized void restoreSavedRooms() {
+        if (closed) throw new IllegalStateException("Room service closed.");
+        registry.restoreSavedRooms();
+    }
     public void checkJoinAttempt(String clientKey) { auth.checkJoinAttempt(clientKey); }
     private void checkPresence() {
+        if (closed) return;
         try {
             Instant now = now();
             for (OnlineRoom room : registry.roomsSnapshot()) {
                 synchronized (room) {
-                    if (!registry.contains(room)) continue;
+                    if (closed || !registry.contains(room)) continue;
                     List<OnlineRoom.Seat> expired = room.seats().stream()
                             .filter(seat -> seat.player().kind() == PlayerKind.HUMAN && seat.connected()
                                     && seat.lastSeen().isBefore(now.minusSeconds(60))).toList();
@@ -322,11 +328,18 @@ public final class OnlineRoomService implements AutoCloseable {
                 }
             }
             registry.expireEmptyRooms(java.time.Duration.ofMinutes(15));
-            for (String code : List.copyOf(matches.keySet())) {
-                if (registry.find(code).isEmpty()) { matches.remove(code); reservedOwners.remove(code); }
+            for (OnlineRoom room : List.copyOf(matches.keySet())) {
+                if (!registry.contains(room)) {
+                    MatchBinding binding = matches.get(room);
+                    if (binding != null && !room.started()) {
+                        try { tournaments.unbindOnlineRoom(binding.tournamentId(), binding.matchId(), room.code()); }
+                        catch (RuntimeException failure) { continue; }
+                    }
+                    matches.remove(room); reservedOwners.remove(room);
+                }
             }
-            for (String code : List.copyOf(running.keySet())) {
-                if (registry.find(code).isEmpty()) detach(code);
+            for (OnlineRoom room : List.copyOf(running.keySet())) {
+                if (!registry.contains(room)) detach(room);
             }
         } catch (RuntimeException failure) {
             System.getLogger(OnlineRoomService.class.getName()).log(System.Logger.Level.WARNING,
@@ -337,7 +350,13 @@ public final class OnlineRoomService implements AutoCloseable {
     private synchronized void attach(OnlineRoom room) {
         if (closed) throw new IllegalStateException("Room service closed.");
         GameEngine engine = engine(room);
-        if (terminal(engine.snapshot()) || running.containsKey(room.code())) return;
+        present(room);
+        // The registry may recover the same saved game before the presence
+        // sweep removes its old runner. Detach that exact instance first.
+        for (OnlineRoom prior : List.copyOf(running.keySet())) {
+            if (prior != room && prior.code().equals(room.code())) detach(prior);
+        }
+        if (terminal(engine.snapshot()) || running.containsKey(room)) return;
         EngineSession session = new EngineSession(engine);
         coordinator.attach(session);
         BotTurnRunner runner = new BotTurnRunner(botExecutor, Map.of(BotLevel.EASY, new EasyBotPolicy(),
@@ -345,23 +364,31 @@ public final class OnlineRoomService implements AutoCloseable {
                 BotLevel.HARD, new TacticalBotPolicy(BotLevel.HARD)), new Random());
         Consumer<Result> listener = result -> {
             synchronized (room) {
+                if (closed || !registry.contains(room) || !running.containsKey(room)) return;
                 room.acceptEngineResult(result, now());
                 changed(room);
-                if (terminal(result.snapshot())) detach(room.code());
+                if (terminal(result.snapshot())) detach(room);
                 else runner.onResult(result);
             }
         };
-        running.put(room.code(), new Running(engine, session, runner, listener));
-        engine.addListener(listener);
-        runner.start(engine);
+        running.put(room, new Running(engine, session, runner, listener));
+        try {
+            engine.addListener(listener);
+            runner.start(engine);
+        } catch (RuntimeException failure) {
+            detach(room);
+            throw failure;
+        }
     }
 
-    private void detach(String code) {
-        Running value = running.remove(code);
+    private synchronized void detach(OnlineRoom room) {
+        Running value = running.remove(room);
         if (value == null) return;
-        value.runner().stop();
-        value.engine().removeListener(value.listener());
-        coordinator.detach(value.session());
+        try { value.runner().stop(); }
+        finally {
+            try { value.engine().removeListener(value.listener()); }
+            finally { coordinator.detach(value.session()); }
+        }
     }
 
     private static void system(GameEngine engine, CommandType action) {
@@ -373,7 +400,10 @@ public final class OnlineRoomService implements AutoCloseable {
     private OnlineRoom room(String code) {
         if (closed) throw new IllegalStateException("Room service closed.");
         return registry.find(code).orElseThrow(() -> new NoSuchElementException("Room not found.")); }
-    private void present(OnlineRoom room) { if (!registry.contains(room)) throw new NoSuchElementException("Room not found."); }
+    private void present(OnlineRoom room) {
+        if (closed) throw new IllegalStateException("Room service closed.");
+        if (!registry.contains(room)) throw new NoSuchElementException("Room not found.");
+    }
     private UUID member(OnlineRoom room, String token) {
         present(room);
         UUID id = auth.requireRoomMember(room, token);
@@ -393,15 +423,26 @@ public final class OnlineRoomService implements AutoCloseable {
     private Instant now() { return clock.instant(); }
 
     @Override public void close() {
-        List<String> codes;
+        List<OnlineRoom> rooms;
         synchronized (this) {
             if (closed) return;
             closed = true;
-            codes = List.copyOf(running.keySet());
+            rooms = List.copyOf(running.keySet());
         }
-        for (String code : codes) detach(code);
-        matches.clear();
-        reservedOwners.clear();
-        botExecutor.shutdownNow();
+        RuntimeException failure = null;
+        try {
+            for (OnlineRoom room : rooms) {
+                try { detach(room); }
+                catch (RuntimeException cleanup) {
+                    if (failure == null) failure = cleanup;
+                    else failure.addSuppressed(cleanup);
+                }
+            }
+        } finally {
+            matches.clear();
+            reservedOwners.clear();
+            botExecutor.shutdownNow();
+        }
+        if (failure != null) throw failure;
     }
 }

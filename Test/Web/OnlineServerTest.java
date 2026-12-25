@@ -71,9 +71,60 @@ class OnlineServerTest {
             var cmd=new Command(UUID.randomUUID(),room.game().version(),PlayerColor.BLUE,CommandType.ROLL,null,null);
             var rejected=send(address,path+"/commands","POST",codec.encode(cmd),receipt.token());
             assertEquals(403,rejected.statusCode());
-            assertEquals("{\"errorCode\":\"UNAUTHORIZED\",\"message\":\"Authorization required.\",\"snapshot\":null}", rejected.body());
+            var error = codec.decode(rejected.body(), OnlineServer.ErrorResponse.class);
+            assertEquals("UNAUTHORIZED", error.errorCode());
+            assertEquals("Authorization required.", error.message());
+            assertNull(error.snapshot());
         }
     }
+    @Test void tournamentAndLearningRoutesRejectUnauthorizedOrRevokedProfiles() throws Exception {
+        try (Fixture fixture = new Fixture(dir)) {
+            URI address = fixture.server.start(new InetSocketAddress("127.0.0.1", 0));
+            var host = fixture.register(address, "Host");
+            var member = fixture.register(address, "Member");
+            var outsider = fixture.register(address, "Outsider");
+            UUID id = fixture.tournaments.createOnline(host.profile().profileId(), Difficulty.EASY).tournamentId();
+            fixture.tournaments.join(id, fixture.tournaments.inviteCode(id, host.profile().profileId()), member.profile());
+            String path = "/api/tournaments/" + id;
+            assertEquals(403, send(address, path, "GET", null, outsider.token()).statusCode());
+            assertEquals(200, send(address, path, "GET", null, member.token()).statusCode());
+            assertEquals(403, send(address, path + "/start", "POST", "{}", member.token()).statusCode());
+            assertEquals(200, send(address, "/api/profile/report", "GET", null, member.token()).statusCode());
+            assertEquals(204, send(address, "/api/profile/session", "DELETE", null, member.token()).statusCode());
+            assertEquals(403, send(address, "/api/profile/report", "GET", null, member.token()).statusCode());
+            assertEquals(403, send(address, path, "GET", null, member.token()).statusCode());
+        }
+    }
+
+    @Test void practiceRejectsDelayedAnswerAfterAdvancingOrReplacingSession() throws Exception {
+        var bank = java.util.stream.IntStream.rangeClosed(1, 2).mapToObj(i ->
+                new Question(i, "Question " + i, List.of("A", "B", "C", "D"), 1, Difficulty.EASY,
+                        TopicId.REQUIREMENTS, List.of(new Model.LearningContracts.SourceRef("fixture.pdf", 1, "Fixture")))).toList();
+        try (Fixture fixture = new Fixture(dir, bank)) {
+            URI address = fixture.server.start(new InetSocketAddress("127.0.0.1", 0));
+            String token = fixture.register(address, "Learner").token();
+            String start = codec.encode(new OnlineServer.PracticeStart(List.of(TopicId.REQUIREMENTS), Difficulty.EASY, 5));
+            var opened = send(address, "/api/practice", "POST", start, token);
+            assertEquals(200, opened.statusCode());
+            var first = codec.decode(opened.body(), PracticeSnapshot.class);
+            String path = "/api/practice/" + first.sessionId();
+            String answer = codec.encode(new OnlineServer.PracticeAnswer(1, first.questionNumber()));
+            var answered = send(address, path + "/answer", "POST", answer, token);
+            assertEquals(200, answered.statusCode());
+            var feedback = codec.decode(answered.body(), PracticeSnapshot.class);
+            assertEquals(409, send(address, path + "/answer", "POST", answer, token).statusCode());
+            var advanced = send(address, path + "/next", "POST",
+                    codec.encode(new OnlineServer.PracticeNext(feedback.lastAnswerEventId())), token);
+            assertEquals(200, advanced.statusCode());
+            assertEquals(409, send(address, path + "/answer", "POST", answer, token).statusCode());
+            var current = codec.decode(send(address, path, "GET", null, token).body(), PracticeSnapshot.class);
+            assertEquals(2, current.questionNumber());
+            assertNull(current.lastAnswer());
+            assertEquals(200, send(address, "/api/practice", "POST", start, token).statusCode());
+            assertEquals(403, send(address, path + "/answer", "POST", answer, token).statusCode());
+        }
+    }
+
     private static PlayerSpec player(Profile p,PlayerColor color){
         return new PlayerSpec(p.profileId(),p.name(),color,PlayerKind.HUMAN,null,p.preferredTopics(),p.avatarId(),p.tokenStyle());
     }
@@ -86,25 +137,29 @@ class OnlineServerTest {
     static final class Fixture implements AutoCloseable{
         final ExecutorService io=Executors.newSingleThreadExecutor();
         final OnlineServer server;
+        final OnlineRoomService rooms;
+        final RoomRegistry registry;
+        final TournamentService tournaments;
         final OnlineJsonCodec codec=new OnlineJsonCodec();
-        Fixture(Path dir){
+        Fixture(Path dir) { this(dir, List.of()); }
+        Fixture(Path dir, List<Question> bank){
             Clock clock=Clock.systemUTC();
             QuestionRepository questions=new QuestionRepository(){
-                public List<Question> loadAll(){return List.of();}
+                public List<Question> loadAll(){return bank;}
                 public void saveAll(List<Question> values){throw new UnsupportedOperationException();}
             };
             LearningAnalyticsService learning=new LearningAnalyticsService(dir.resolve("learning.sqlite"));
             AchievementService achievements=new AchievementService(dir.resolve("learning.sqlite"),clock);
             EngineFactory factory=new EngineFactory(questions,clock,System::nanoTime,learning);
-            TournamentService tournaments=new TournamentService(dir.resolve("tournaments"),factory,achievements);
+            tournaments=new TournamentService(dir.resolve("tournaments"),factory,achievements);
             SavedGameRepository saves=new SavedGameRepository(dir.resolve("room-journals"));
             SavedGameRepository checkpoints=new SavedGameRepository(dir.resolve("checkpoints"));
             RoomPersistence persistence=new RoomPersistence(dir.resolve("rooms"),saves,factory);
             SecureRandom random=new SecureRandom();RoomAuthenticator auth=new RoomAuthenticator(random,clock);
-            RoomRegistry registry=new RoomRegistry(random,persistence);
+            registry=new RoomRegistry(random,persistence);
             SessionEventCoordinator coordinator=new SessionEventCoordinator(learning,achievements,
                     new CsvGameHistoryRepository(dir.resolve("Game.csv"),ZoneOffset.UTC),checkpoints,WebLauncher.tournamentResults(tournaments),io);
-            OnlineRoomService rooms=new OnlineRoomService(registry,factory,auth,coordinator,tournaments,persistence);
+            rooms=new OnlineRoomService(registry,factory,auth,coordinator,tournaments,persistence);
             RoomEventStream stream=new RoomEventStream(rooms);rooms.setEventStream(stream);
             WebProfileSessionService profiles=new WebProfileSessionService(new PlayerProfileRepository(dir.resolve("profiles"),clock),auth,dir.resolve("sessions.tsv"));
             CourseCorpus corpus=CourseCorpus.loadBundled();
@@ -117,6 +172,6 @@ class OnlineServerTest {
             assertEquals(200,response.statusCode());
             return codec.decode(response.body(),WebProfileSessionService.ProfileReceipt.class);
         }
-        public void close(){server.stop();io.shutdownNow();}
+        public void close(){try { server.stop(); } finally { io.shutdownNow(); }}
     }
 }

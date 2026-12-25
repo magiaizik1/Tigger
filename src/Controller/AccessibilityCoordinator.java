@@ -25,6 +25,7 @@ public final class AccessibilityCoordinator {
     private final Set<UUID> retiredGames = new HashSet<>();
     private volatile AccessProfile profile;
     private GameSnapshot lastSnapshot;
+    private UUID confirmedFeedbackEvent;
 
     /** The caller loads and saves preferences through AccessibilityPreferences. */
     public AccessibilityCoordinator(AccessibilityPreferences prefs, SpeechService speech, SoundService sound) {
@@ -51,7 +52,7 @@ public final class AccessibilityCoordinator {
                 if (enableNarration && lastSnapshot != null && audio.narrationAvailable()) {
                     List<String> current = new ArrayList<>();
                     addStateText(lastSnapshot, null, List.of(),
-                            currentAnswerFeedback(lastSnapshot, null, List.of()), current);
+                            confirmedFeedbackEvent != null, current, true);
                     if (!current.isEmpty()) audio.speak(String.join(" ", current), true);
                 }
             }
@@ -136,13 +137,21 @@ public final class AccessibilityCoordinator {
         if (newGame) {
             if (previous != null) retiredGames.add(previous.gameId());
             announcedEvents.clear();
+            confirmedFeedbackEvent = null;
             audio.stop();
             previous = null;
         }
         lastSnapshot = state;
         audio.configure(profile);
 
-        boolean answerFeedback = currentAnswerFeedback(state, previous, received);
+        boolean answerFeedback = currentAnswerFeedback(state, previous, received)
+                || confirmedFeedbackEvent != null && confirmedFeedbackEvent.equals(state.lastAnswerEventId())
+                && previous != null && previous.pending() != null && state.pending() != null
+                && previous.pending().equals(state.pending())
+                && received.stream().noneMatch(event -> event.eventId().equals(confirmedFeedbackEvent)
+                    && (event.kind() != EventKind.ANSWERED || event.actor() != state.pending().actor()
+                        || !Objects.equals(event.answer(), state.lastAnswer())));
+        confirmedFeedbackEvent = answerFeedback ? state.lastAnswerEventId() : null;
         List<String> spoken = new ArrayList<>();
         List<GameEvent> fresh = new ArrayList<>();
         for (GameEvent event : received) {
@@ -163,7 +172,7 @@ public final class AccessibilityCoordinator {
             if (!message.isBlank() && !spoken.contains(message)) spoken.add(message);
         }
 
-        addStateText(state, previous, fresh, answerFeedback, spoken);
+        addStateText(state, previous, fresh, answerFeedback, spoken, false);
         if (profile.narration() && audio.narrationAvailable()) {
             boolean replace = newGame || previous.activePlayer() != state.activePlayer()
                     || !Objects.equals(previous.pending(), state.pending())
@@ -216,7 +225,7 @@ public final class AccessibilityCoordinator {
     }
 
     private void addStateText(GameSnapshot state, GameSnapshot previous, List<GameEvent> events,
-                              boolean answerFeedback, List<String> spoken) {
+                              boolean answerFeedback, List<String> spoken, boolean repeatCurrentFeedback) {
         if (state.abandoned()) {
             if (previous == null || !previous.abandoned()) add(spoken, "Game abandoned.");
             return;
@@ -253,7 +262,7 @@ public final class AccessibilityCoordinator {
                 || !state.pending().eventId().equals(previous.pending().eventId()))) {
             add(spoken, questionText(state.pending().question()));
         }
-        if (answerFeedback && announcedEvents.add(state.lastAnswerEventId())) {
+        if (answerFeedback && (repeatCurrentFeedback || announcedEvents.add(state.lastAnswerEventId()))) {
             add(spoken, answerText(state.lastAnswer()));
         }
         if (previous == null || !state.allowedCommands().equals(previous.allowedCommands())
@@ -340,6 +349,7 @@ public final class AccessibilityCoordinator {
     /** Call before entering a new session or replaying/resuming a previously opened game. */
     public synchronized void resetGameTracking() {
         lastSnapshot = null;
+        confirmedFeedbackEvent = null;
         announcedEvents.clear();
         retiredGames.clear();
         audio.stop();
