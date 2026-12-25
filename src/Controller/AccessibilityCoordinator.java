@@ -3,6 +3,7 @@ package Controller;
 import Model.AccessProfile;
 import Model.AccessibilityPreferences;
 import Model.BonusContracts.*;
+import Model.PendingEventType;
 import Model.PlayerColor;
 import Model.TurnPhase;
 import View.*;
@@ -49,7 +50,8 @@ public final class AccessibilityCoordinator {
                 audio.configure(value);
                 if (enableNarration && lastSnapshot != null && audio.narrationAvailable()) {
                     List<String> current = new ArrayList<>();
-                    addStateText(lastSnapshot, null, List.of(), current);
+                    addStateText(lastSnapshot, null, List.of(),
+                            currentAnswerFeedback(lastSnapshot, null, List.of()), current);
                     if (!current.isEmpty()) audio.speak(String.join(" ", current), true);
                 }
             }
@@ -140,6 +142,7 @@ public final class AccessibilityCoordinator {
         lastSnapshot = state;
         audio.configure(profile);
 
+        boolean answerFeedback = currentAnswerFeedback(state, previous, received);
         List<String> spoken = new ArrayList<>();
         List<GameEvent> fresh = new ArrayList<>();
         for (GameEvent event : received) {
@@ -147,7 +150,8 @@ public final class AccessibilityCoordinator {
             // Historical feedback must not reveal an answer to a newly pending question
             // with the very same question ID.
             if (event.answer() != null && (unanswered(state)
-                    || !event.eventId().equals(state.lastAnswerEventId()))) continue;
+                    || !event.eventId().equals(state.lastAnswerEventId())
+                    || (state.pending() != null && state.pending().requiresAck() && !answerFeedback))) continue;
             if (event.kind() == EventKind.TURN_CHANGED && event.actor() != state.activePlayer()) continue;
             fresh.add(event);
         }
@@ -159,7 +163,7 @@ public final class AccessibilityCoordinator {
             if (!message.isBlank() && !spoken.contains(message)) spoken.add(message);
         }
 
-        addStateText(state, previous, fresh, spoken);
+        addStateText(state, previous, fresh, answerFeedback, spoken);
         if (profile.narration() && audio.narrationAvailable()) {
             boolean replace = newGame || previous.activePlayer() != state.activePlayer()
                     || !Objects.equals(previous.pending(), state.pending())
@@ -176,8 +180,43 @@ public final class AccessibilityCoordinator {
         return state.pending() != null && state.pending().question() != null && !state.pending().requiresAck();
     }
 
+    /**
+     * An ACK is also used for non-question actions. A snapshot's last answer
+     * may belong to a previous player or question occurrence.
+     */
+    private static boolean currentAnswerFeedback(GameSnapshot state, GameSnapshot previous,
+                                                 List<GameEvent> events) {
+        PendingDto pending = state.pending();
+        AnswerDto answer = state.lastAnswer();
+        if (pending == null || !pending.requiresAck() || pending.type() != PendingEventType.QUESTION
+                || answer == null) return false;
+
+        // If the accepted answer event was supplied, its actor and payload must
+        // agree with the acknowledgement gate.
+        if (events.stream().anyMatch(event -> event.eventId().equals(state.lastAnswerEventId())
+                && (event.kind() != EventKind.ANSWERED || event.actor() != pending.actor()
+                || !answer.equals(event.answer())))) return false;
+
+        PendingDto prior = previous == null ? null : previous.pending();
+        boolean sameOccurrence = prior != null && prior.eventId().equals(pending.eventId());
+        if (sameOccurrence && (prior.actor() != pending.actor() || prior.type() != PendingEventType.QUESTION
+                || (prior.question() != null && prior.question().id() != answer.questionId()))) return false;
+
+        // An old answer ID cannot be carried forward into a different gate or
+        // become the result of a question we observed still awaiting input.
+        if (previous != null && Objects.equals(previous.lastAnswerEventId(), state.lastAnswerEventId())
+                && (!sameOccurrence || !prior.requiresAck())) return false;
+
+        // SnapshotMapper can include the answered question on a restored gate.
+        // Otherwise require an observed unanswered question with the same
+        // occurrence, actor and question ID, rather than guessing on reconnect.
+        if (pending.question() != null) return pending.question().id() == answer.questionId();
+        return sameOccurrence && !prior.requiresAck() && prior.question() != null
+                && prior.question().id() == answer.questionId();
+    }
+
     private void addStateText(GameSnapshot state, GameSnapshot previous, List<GameEvent> events,
-                              List<String> spoken) {
+                              boolean answerFeedback, List<String> spoken) {
         if (state.abandoned()) {
             if (previous == null || !previous.abandoned()) add(spoken, "Game abandoned.");
             return;
@@ -214,8 +253,7 @@ public final class AccessibilityCoordinator {
                 || !state.pending().eventId().equals(previous.pending().eventId()))) {
             add(spoken, questionText(state.pending().question()));
         }
-        if (state.pending() != null && state.pending().requiresAck() && state.lastAnswer() != null
-                && announcedEvents.add(state.lastAnswerEventId())) {
+        if (answerFeedback && announcedEvents.add(state.lastAnswerEventId())) {
             add(spoken, answerText(state.lastAnswer()));
         }
         if (previous == null || !state.allowedCommands().equals(previous.allowedCommands())

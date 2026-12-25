@@ -25,6 +25,8 @@ class AccessibilityCoordinatorTest {
     private static final UUID GAME = new UUID(0, 1);
     private static final PlayerDto RED = new PlayerDto(new UUID(0, 2), "Magi", PlayerColor.RED,
             PlayerKind.HUMAN, "avatar", "standard", 0);
+    private static final PlayerDto BLUE = new PlayerDto(new UUID(0, 3), "Roni", PlayerColor.BLUE,
+            PlayerKind.HUMAN, "avatar", "standard", 0);
     private static final QuestionDto QUESTION = new QuestionDto(7, TopicId.REQUIREMENTS,
             Difficulty.EASY, "Which requirement?", List.of("One", "Two", "Three", "Four"));
 
@@ -104,7 +106,8 @@ class AccessibilityCoordinatorTest {
         assertEquals(1, audio.spoken.size());
 
         GameEvent answered = answerEvent(true);
-        GameSnapshot feedback = frame(GAME, 2, pending(true), answered.answer(), answered.eventId(), false, false);
+        GameSnapshot feedback = frame(GAME, 2, new PendingDto(pending.eventId(), PendingEventType.QUESTION,
+                PlayerColor.RED, null, List.of(), List.of(), true), answered.answer(), answered.eventId(), false, false);
         c.onGameSnapshot(feedback, List.of(answered));
         assertTrue(audio.last().contains("Answer correct. Correct option: 2."));
         assertEquals(2, audio.spoken.size());
@@ -128,6 +131,80 @@ class AccessibilityCoordinatorTest {
         assertTrue(audio.last().contains("Answer incorrect. Correct option: 2."));
         c.onGameSnapshot(feedback, List.of(answered));
         assertEquals(1, audio.spoken.size());
+    }
+
+    @Test void unrelatedAcknowledgementNeverNarratesHistoricalFeedbackOnRestore() {
+        AccessibilityCoordinator c = coordinator();
+        c.applyTo(new JPanel(), profile(100, 100, false, true, false, false));
+        GameEvent old = answerEvent(false);
+        PendingDto unrelated = new PendingDto(UUID.randomUUID(), PendingEventType.SPECIAL_TURN,
+                PlayerColor.BLUE, null, List.of(), List.of(), true);
+        GameSnapshot restored = frame(GAME, 9, unrelated, old.answer(), old.eventId(), false, false);
+        c.onGameSnapshot(restored, List.of());
+        assertTrue(audio.last().contains("Roni (BLUE)"));
+        assertTrue(audio.last().contains("Continue."));
+        assertFalse(audio.last().contains("Correct option"));
+        c.resetGameTracking();
+        c.onGameSnapshot(restored, List.of(old));
+        assertFalse(audio.last().contains("Correct option"));
+    }
+
+    @Test void unrelatedAcknowledgementDoesNotPlayHistoricalAnswerSound() {
+        AccessibilityCoordinator c = coordinator();
+        c.applyTo(new JPanel(), profile(100, 100, false, false, true, false));
+        GameEvent old = answerEvent(true);
+        PendingDto unrelated = new PendingDto(UUID.randomUUID(), PendingEventType.SPECIAL_TURN,
+                PlayerColor.RED, null, List.of(), List.of(), true);
+        c.onGameSnapshot(frame(GAME, 9, unrelated, old.answer(), old.eventId(), false, false), List.of(old));
+        assertTrue(audio.sounds.isEmpty());
+    }
+
+    @Test void observedQuestionAcknowledgementAnnouncesNewAnswerWithoutRecentEvents() {
+        AccessibilityCoordinator c = coordinator();
+        c.applyTo(new JPanel(), profile(100, 100, false, true, false, false));
+        PendingDto asking = pending(false);
+        c.onGameSnapshot(frame(GAME, 1, asking, null, null, false, false), List.of());
+        GameEvent answered = answerEvent(true);
+        PendingDto ack = new PendingDto(asking.eventId(), PendingEventType.QUESTION,
+                asking.actor(), null, List.of(), List.of(), true);
+        GameSnapshot feedback = frame(GAME, 2, ack, answered.answer(), answered.eventId(), false, false);
+        c.onGameSnapshot(feedback, List.of());
+        assertTrue(audio.last().contains("Answer correct. Correct option: 2."));
+        int count = audio.spoken.size();
+        c.onGameSnapshot(feedback, List.of(answered));
+        assertEquals(count, audio.spoken.size());
+    }
+
+    @Test void unobservedQuestionAckWithoutQuestionOrActorEvidenceIsNotFeedback() {
+        AccessibilityCoordinator c = coordinator();
+        c.applyTo(new JPanel(), profile(100, 100, false, true, false, false));
+        GameEvent old = answerEvent(true);
+        PendingDto ack = new PendingDto(UUID.randomUUID(), PendingEventType.QUESTION,
+                PlayerColor.BLUE, null, List.of(), List.of(), true);
+        c.onGameSnapshot(frame(GAME, 9, ack, old.answer(), old.eventId(), false, false), List.of(old));
+        assertFalse(audio.last().contains("Correct option"));
+    }
+
+    @Test void aRepeatedQuestionCannotReuseItsPreviousAnswerEvent() {
+        AccessibilityCoordinator c = coordinator();
+        c.applyTo(new JPanel(), profile(100, 100, false, true, false, false));
+        GameEvent old = answerEvent(true);
+        PendingDto asking = pending(false);
+        c.onGameSnapshot(frame(GAME, 1, asking, old.answer(), old.eventId(), false, false), List.of());
+        PendingDto ack = new PendingDto(asking.eventId(), PendingEventType.QUESTION,
+                asking.actor(), QUESTION, List.of(), List.of(), true);
+        c.onGameSnapshot(frame(GAME, 2, ack, old.answer(), old.eventId(), false, false), List.of(old));
+        assertFalse(audio.last().contains("Correct option"));
+    }
+
+    @Test void answerEventForDifferentActorCannotOverrideMatchingQuestionPayload() {
+        AccessibilityCoordinator c = coordinator();
+        c.applyTo(new JPanel(), profile(100, 100, false, true, false, false));
+        GameEvent old = answerEvent(true);
+        PendingDto ack = new PendingDto(UUID.randomUUID(), PendingEventType.QUESTION,
+                PlayerColor.BLUE, QUESTION, List.of(), List.of(), true);
+        c.onGameSnapshot(frame(GAME, 9, ack, old.answer(), old.eventId(), false, false), List.of(old));
+        assertFalse(audio.last().contains("Correct option"));
     }
 
     @Test void soundsFallbackWhenNarrationUnavailableAndDoNotRepeat() {
@@ -183,7 +260,7 @@ class AccessibilityCoordinatorTest {
 
     private static PendingDto pending(boolean ack) {
         return new PendingDto(UUID.randomUUID(), PendingEventType.QUESTION, PlayerColor.RED,
-                ack ? null : QUESTION, List.of(), List.of(), ack);
+                QUESTION, List.of(), List.of(), ack);
     }
 
     private static GameEvent answerEvent(boolean correct) {
@@ -198,8 +275,8 @@ class AccessibilityCoordinatorTest {
         Set<CommandType> commands = finished ? Set.of() : paused ? Set.of(CommandType.RESUME)
                 : pending == null ? Set.of(CommandType.ROLL)
                 : Set.of(pending.requiresAck() ? CommandType.ACK : CommandType.ANSWER);
-        return new GameSnapshot(game, version, Difficulty.EASY, List.of(RED), List.of(), List.of(),
-                PlayerColor.RED, phase, null, List.of(), commands, pending, answer, answerId,
+        return new GameSnapshot(game, version, Difficulty.EASY, List.of(RED, BLUE), List.of(), List.of(),
+                pending == null ? PlayerColor.RED : pending.actor(), phase, null, List.of(), commands, pending, answer, answerId,
                 finished ? List.of(PlayerColor.RED) : List.of(), paused, false, 65000, "", Instant.EPOCH);
     }
 
