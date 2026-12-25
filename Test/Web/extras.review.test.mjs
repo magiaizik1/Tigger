@@ -3,7 +3,7 @@
 // without browser layout or a live HTTP server. A real browser smoke test is still required.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {mountPractice, mountTournament} from '../../src/Web/static/extras.js';
+import {mountPractice, mountTournament, mountTutorial} from '../../src/Web/static/extras.js';
 
 const uuid = n => '00000000-0000-4000-8000-' + String(n).padStart(12,'0');
 class Element {
@@ -123,6 +123,7 @@ test('a pending selection survives setup, remount and storage reload, then clear
     try {
         await f.settle(); await f.click('Start practice'); await f.click('A. One');
         assert.deepEqual(tries,[0]); assert.equal(f.find('B. Two').disabled,true);
+        assert.equal(f.doc.activeElement,f.find('A. One'));
         await f.click('Practice setup'); await f.click('Resume last practice');
         assert.equal(f.find('A. One').disabled,false); assert.equal(f.find('B. Two').disabled,true);
         handle.destroy(); f.root.replaceChildren();
@@ -133,6 +134,7 @@ test('a pending selection survives setup, remount and storage reload, then clear
         assert.equal(f.find('B. Two').disabled,true);
         await f.click('A. One'); assert.deepEqual(tries,[0,0]);
         assert.match(f.root.textContent,/Correct!/);
+        assert.equal(f.doc.activeElement,f.find('Finish practice'));
         assert.equal(sessionStorage.getItem('tigger.practice.pending.'+profile.profileId),null);
     } finally {handle.destroy();}
 });
@@ -243,4 +245,43 @@ test('poll backoff is capped and finished tournaments stop scheduling',async()=>
         await clock.tick();assert.equal(clock.count(),0);
         assert.match(f.root.textContent,/Final ranking/);
     } finally{handle?.destroy();clock.restore();}
+});
+
+test('tutorial restores focus for retry and confirmed feedback', async () => {
+    const f = fixture(), profile = player(98), tutorialId = uuid(98);
+    const frame = {
+        gameId: uuid(99), version: 1, difficulty:'EASY',
+        players:[], cells:[], tokens:[], legalMoves:[], ranking:[],
+        activePlayer:'RED', allowedCommands:['ANSWER'],
+        pending:{actor:'RED', question}
+    };
+    const receipt = {
+        tutorialId,
+        state:{step:'QUESTION', instruction:'Choose an answer', completed:false},
+        demoSnapshot:frame
+    };
+    let attempts = 0;
+    const api = {async request(path) {
+        if (path === '/api/profile') return profile;
+        if (path === '/api/tutorial/start') return receipt;
+        if (path === '/api/tutorial/step') {
+            if (++attempts === 1) throw fail(400,'REJECTED');
+            return {...receipt, demoSnapshot:{...frame, version:2,
+                allowedCommands:['ACK'],
+                lastAnswer:{questionId:5,selectedIndex:0,correctIndex:0,
+                    correct:true,movementDelta:0}}};
+        }
+        throw Error('unexpected ' + path);
+    }};
+    const handle = mountTutorial(f.root,api);
+    try {
+        await f.settle();
+        await f.click('Start tutorial');
+        await f.click('A. One');
+        assert.equal(f.doc.activeElement,f.find('A. One'));
+        await f.click('A. One');
+        assert.equal(f.doc.activeElement,f.find('Next'));
+    } finally {
+        handle.destroy();
+    }
 });
