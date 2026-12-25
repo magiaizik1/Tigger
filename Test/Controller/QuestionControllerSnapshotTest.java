@@ -31,13 +31,18 @@ class QuestionControllerSnapshotTest {
     }
 
     private GameSnapshot frame(long version, boolean feedback, boolean paused, PlayerKind kind) {
-        var seat = new PlayerDto(game, "Alex", PlayerColor.RED, kind, "default", "default", 0);
-        var gate = new PendingDto(pending, PendingEventType.QUESTION, PlayerColor.RED,
+        return frame(version, feedback, paused, kind, pending, PlayerColor.RED, answered);
+    }
+
+    private GameSnapshot frame(long version, boolean feedback, boolean paused, PlayerKind kind,
+                               UUID occurrence, PlayerColor actor, UUID event) {
+        var seat = new PlayerDto(game, "Alex", actor, kind, "default", "default", 0);
+        var gate = new PendingDto(occurrence, PendingEventType.QUESTION, actor,
                 question, List.of(), List.of(), feedback);
         return new GameSnapshot(game, version, Difficulty.HARD, List.of(seat), List.of(), List.of(),
-                PlayerColor.RED, TurnPhase.WAITING_FOR_EVENT, null, List.of(),
+                actor, TurnPhase.WAITING_FOR_EVENT, null, List.of(),
                 Set.of(feedback ? CommandType.ACK : CommandType.ANSWER), gate,
-                feedback ? new AnswerDto(7, 1, 2, false, -3) : null, feedback ? answered : null,
+                feedback ? new AnswerDto(7, 1, 2, false, -3) : null, feedback ? event : null,
                 List.of(), paused, false, 100, "", Instant.EPOCH);
     }
 
@@ -118,6 +123,46 @@ class QuestionControllerSnapshotTest {
                     && request.conversationId().equals(r.conversationId())), e -> completed.complete(false));
         });
         assertTrue(completed.get(5, TimeUnit.SECONDS));
+    }
+
+    @Test void feedbackMustMatchTheObservedOccurrenceAndActor() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            var controller = controller();
+            controller.setTutorAction(id -> fail("Unexpected tutor"));
+            controller.presentSnapshot(frame(1, true, false, PlayerKind.HUMAN));
+            assertNull(find(host, "Ask Tutor"));
+            controller.presentSnapshot(frame(2, false, false, PlayerKind.HUMAN));
+            controller.presentSnapshot(frame(3, true, false, PlayerKind.HUMAN,
+                    UUID.randomUUID(), PlayerColor.RED, UUID.randomUUID()));
+            assertNull(find(host, "Ask Tutor"));
+            controller.presentSnapshot(frame(4, false, false, PlayerKind.HUMAN));
+            controller.presentSnapshot(frame(5, true, false, PlayerKind.HUMAN,
+                    pending, PlayerColor.BLUE, UUID.randomUUID()));
+            assertNull(find(host, "Ask Tutor"));
+        });
+    }
+
+    @Test void repeatedQuestionRejectsHistoricalAnswerAndPinsFreshEventAcrossPause() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            var controller = controller();
+            var opened = new AtomicReference<UUID>();
+            controller.setTutorAction(opened::set);
+            controller.presentSnapshot(frame(1, false, false, PlayerKind.HUMAN));
+            controller.presentSnapshot(frame(2, true, false, PlayerKind.HUMAN));
+            assertNotNull(find(host, "Ask Tutor"));
+            UUID next = UUID.randomUUID(), fresh = UUID.randomUUID();
+            controller.presentSnapshot(frame(3, false, false, PlayerKind.HUMAN, next, PlayerColor.RED, null));
+            controller.presentSnapshot(frame(4, true, false, PlayerKind.HUMAN, next, PlayerColor.RED, answered));
+            assertNull(find(host, "Ask Tutor"));
+            controller.presentSnapshot(frame(5, true, false, PlayerKind.HUMAN, next, PlayerColor.RED, fresh));
+            controller.presentSnapshot(frame(6, true, true, PlayerKind.HUMAN, next, PlayerColor.RED, fresh));
+            assertNull(find(host, "Ask Tutor"));
+            controller.presentSnapshot(frame(7, true, false, PlayerKind.HUMAN, next, PlayerColor.RED, fresh));
+            find(host, "Ask Tutor").doClick(0);
+            assertEquals(fresh, opened.get());
+            controller.presentSnapshot(frame(8, true, false, PlayerKind.HUMAN, next, PlayerColor.RED, UUID.randomUUID()));
+            assertNull(find(host, "Ask Tutor"));
+        });
     }
 
     @Test void rejectedAnswerAllowsRetryWithoutRevealingFeedback() throws Exception {

@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.HashSet;
 import java.util.function.Consumer;
 import java.util.function.IntSupplier;
 import java.util.function.Supplier;
@@ -84,9 +85,9 @@ public final class QuestionController {
     private Function<Command, Result> dispatch;
     private Consumer<UUID> tutorAction;
     private GameSnapshot frame;
-    private QuestionDto lastQuestion;
-    private UUID previousAnswer;
-    private PlayerColor questionActor;
+    private PendingDto observedQuestion;
+    private UUID occurrenceAnswer;
+    private final Set<UUID> seenAnswers = new HashSet<>();
     private boolean submitting;
 
     private UUID confirmedEvent;
@@ -154,6 +155,25 @@ public final class QuestionController {
         if (game != null || frame != null && !frame.gameId().equals(snapshot.gameId()))
             throw new IllegalStateException("Reset between games.");
         if (frame != null && snapshot.version() <= frame.version()) return;
+        // Track event identity once per version, independently of UI redraws.
+        PendingDto next = snapshot.pending();
+        UUID answerId = snapshot.lastAnswerEventId();
+        boolean fresh = answerId != null && seenAnswers.add(answerId);
+        if (observedQuestion != null && (next == null || next.type() != PendingEventType.QUESTION
+                || !observedQuestion.eventId().equals(next.eventId())
+                || observedQuestion.actor() != next.actor()
+                || next.question() != null && !observedQuestion.question().equals(next.question()))) {
+            observedQuestion = null;
+            occurrenceAnswer = null;
+        }
+        if (next != null && next.type() == PendingEventType.QUESTION && !next.requiresAck()) {
+            observedQuestion = next;
+            occurrenceAnswer = null;
+        } else if (observedQuestion != null && occurrenceAnswer == null && fresh
+                && !answerId.equals(next.eventId()) && snapshot.lastAnswer() != null
+                && snapshot.lastAnswer().questionId() == observedQuestion.question().id()) {
+            occurrenceAnswer = answerId;
+        }
         frame = snapshot;
         renderFrame();
     }
@@ -164,7 +184,6 @@ public final class QuestionController {
         long ticket = ++generation;
         PendingDto pending = frame.pending();
         if (pending == null || frame.abandoned() || frame.phase() == TurnPhase.GAME_FINISHED) {
-            lastQuestion = null;
             clearHost();
             return;
         }
@@ -175,19 +194,15 @@ public final class QuestionController {
         boolean human = frame.players().stream().anyMatch(player ->
                 player.color() == pending.actor() && player.kind() == PlayerKind.HUMAN);
         if (!human) {
-            lastQuestion = null;
             install(new EventPanel("Waiting for " + pending.actor() + "."));
             return;
         }
         var allowed = frame.allowedCommands();
         if (pending.requiresAck()) {
             var answer = frame.lastAnswer();
-            QuestionDto question = pending.question();
-            if (question == null && pending.type() == PendingEventType.QUESTION && pending.actor() == questionActor)
-                question = lastQuestion;
-            if (answer != null && question != null && answer.questionId() == question.id()
-                    && !Objects.equals(previousAnswer, frame.lastAnswerEventId())) {
-                showConfirmed(question, answer, frame.lastAnswerEventId(), ticket);
+            if (answer != null && occurrenceAnswer != null && occurrenceAnswer.equals(frame.lastAnswerEventId())
+                    && answer.questionId() == observedQuestion.question().id()) {
+                showConfirmed(observedQuestion.question(), answer, occurrenceAnswer, ticket);
             } else {
                 var notice = new EventPanel(frame.notice() == null ? "Continue game" : frame.notice());
                 if (allowed.contains(CommandType.ACK) && dispatch != null)
@@ -197,9 +212,7 @@ public final class QuestionController {
             return;
         }
 
-        previousAnswer = frame.lastAnswerEventId();
-        lastQuestion = pending.question();
-        questionActor = pending.actor();
+        QuestionDto lastQuestion = pending.question();
         if (lastQuestion != null) {
             var view = new QuestionView(index -> send(ticket, CommandType.ANSWER, index, null));
             view.setQuestionContext(lastQuestion.topic() + " · " + lastQuestion.difficulty());
@@ -896,9 +909,9 @@ public final class QuestionController {
         closeTutor();
         confirmedEvent = null;
         frame = null;
-        previousAnswer = null;
-        questionActor = null;
-        lastQuestion = null;
+        observedQuestion = null;
+        occurrenceAnswer = null;
+        seenAnswers.clear();
         game = null;
         displayed = null;
         feedbackView = null;
