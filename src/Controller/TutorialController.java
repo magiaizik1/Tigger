@@ -77,6 +77,9 @@ public final class TutorialController {
     private TutorialState state;
     private String instruction;
     private boolean complete;
+    // Public tutorial version identifies a presentation/checkpoint, NOT the
+    // private engine journal version. Never reuse it after back or restart.
+    private long tutorialVersion = -1;
 
     private record Checkpoint(GameJournal journal, String instruction) {}
 
@@ -120,7 +123,7 @@ public final class TutorialController {
         // commands (for example PAUSE or ABANDON) are not tutorial actions.
         if (acceptedIds.contains(completedAction.commandId())) return state;
         GameSnapshot before = demoEngine.snapshot();
-        if (completedAction.expectedVersion() != before.version())
+        if (completedAction.expectedVersion() != tutorialVersion)
             return reject("That action is no longer current. Use the displayed demo.");
         if (!allowedForStep(step, completedAction.type(), before))
             return reject("Complete the action described in the instruction.");
@@ -133,7 +136,12 @@ public final class TutorialController {
                 m -> m.tokenId() == completedAction.value() && m.destinationState() == TokenState.FINISHED))
             return reject("Choose the token that can reach the finish.");
 
-        Result result = demoEngine.dispatch(completedAction);
+        // Only translate after validating the tutorial checkpoint. The engine
+        // still validates its own version, actor, command and legal action.
+        Command engineAction = new Command(completedAction.commandId(), before.version(),
+                completedAction.actor(), completedAction.type(), completedAction.value(),
+                completedAction.targetColor());
+        Result result = demoEngine.dispatch(engineAction);
         if (!result.accepted()) return reject(result.message());
         remember(completedAction.commandId());
 
@@ -246,6 +254,7 @@ public final class TutorialController {
         GameEngine restored = factory.restore(saved.journal());
         checkpoints.keySet().removeIf(step -> step.ordinal() > previous.ordinal());
         demoEngine = restored;
+        tutorialVersion = Math.incrementExact(tutorialVersion);
         instruction = saved.instruction();
         state = new TutorialState(previous, instruction, false);
         return state;
@@ -260,10 +269,21 @@ public final class TutorialController {
 
     /** Immutable demo state for Swing or Web. Never expose the engine or its journal. */
     public synchronized GameSnapshot demoSnapshot() {
-        return demoEngine == null ? null : demoEngine.snapshot();
+        return demoEngine == null ? null : withVersion(demoEngine.snapshot(), tutorialVersion);
+    }
+
+    // Package-private for tests comparing checkpoint geometry/state without
+    // conflating it with the unique presentation version.
+    static GameSnapshot withVersion(GameSnapshot frame, long version) {
+        return new GameSnapshot(frame.gameId(), version, frame.difficulty(), frame.players(),
+                frame.cells(), frame.tokens(), frame.activePlayer(), frame.phase(), frame.roll(),
+                frame.legalMoves(), frame.allowedCommands(), frame.pending(), frame.lastAnswer(),
+                frame.lastAnswerEventId(), frame.ranking(), frame.paused(), frame.abandoned(),
+                frame.elapsedMillis(), frame.notice(), frame.startedAt());
     }
 
     private TutorialState enter(TutorialStep step, String text) {
+        tutorialVersion = Math.incrementExact(tutorialVersion);
         instruction = text;
         state = new TutorialState(step, text, false);
         checkpoints.put(step, new Checkpoint(demoEngine.journal(), text));
@@ -271,6 +291,7 @@ public final class TutorialController {
     }
 
     private TutorialState show(String text) {
+        tutorialVersion = Math.incrementExact(tutorialVersion);
         instruction = text;
         state = new TutorialState(state.step(), text, false);
         return state;
