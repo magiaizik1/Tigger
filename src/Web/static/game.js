@@ -191,8 +191,8 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
             if (!alive()) return;
             if (close) { if (terminal(game)) storageRemove(SEAT_KEY); destroy(); options.onLeave?.(); return; }
             if (action === 'reconnect') {
-                // Only a fresh authenticated reconnect response may reset version cursors.
-                polling?.abort();
+                // Keep the existing poll alive until a fresh authenticated snapshot
+                // has been accepted. startPoll replaces it only after recovery succeeds.
                 if (!acceptRoom(response, response?.recentEvents, true)) throw new Error('Invalid reconnection response.');
                 stopAccessibleFeedback();
                 applyAccessProfile(root, profile, game.gameId);

@@ -187,3 +187,33 @@ test('pending command rejects duplicate submission and restores focus', async()=
     assert.equal(root.ownerDocument.activeElement.dataset.focusKey,'ROLL');
     assert.equal(root.ownerDocument.activeElement.isConnected,true);
 });
+
+test('invalid reconnect response keeps the existing poll and valid state', async()=>{
+    mount();
+    const original=poll;
+    response=()=>room(99,{game:game(99,{players:null})});
+    const reconnect=descendants(root).find(node=>node.dataset.focusKey==='reconnect');
+    reconnect.emit('click');
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(original.signal.aborted,false);
+    assert.equal(poll,original);
+    assert.match(root.textContent,/Invalid reconnection response/);
+    assert.equal(original.callback(room(2,{game:game(2,{activePlayer:'BLUE'})})),true);
+    assert.match(root.textContent,/Roni/);
+    assert.equal(await dispatchCommand('ROLL'),false);
+});
+
+test('valid reconnect replaces the poll and resets its version cursors', async()=>{
+    mount(room(5));
+    const original=poll;
+    response=()=>room(2,{game:game(2,{activePlayer:'BLUE'})});
+    descendants(root).find(node=>node.dataset.focusKey==='reconnect').emit('click');
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(original.signal.aborted,true);
+    assert.notEqual(poll,original);
+    assert.equal(poll.rv,2);
+    assert.equal(poll.gv,2);
+    assert.equal(original.callback(room(99)),false);
+    assert.equal(poll.callback(room(3)),true);
+    assert.match(root.textContent,/Magi/);
+});
