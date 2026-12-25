@@ -1,6 +1,13 @@
 package View;
 
 import Model.Difficulty;
+import Model.BonusContracts.*;
+import Model.ExtraContracts.Profile;
+import Model.TopicId;
+import java.util.UUID;
+import java.util.Objects;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 import Model.PlayerColor;
 import Model.PlayerConfig;
 
@@ -70,7 +77,182 @@ public class GameSetupView extends JPanel {
     private JLabel errorLabel;
     private JPanel playersPanel;
 
+    private final List<Seat> seats = new ArrayList<>();
+    private final JButton accessibility = new JButton("Accessibility");
+    private boolean busy;
+    private final java.util.Set<Component> lockedTopics =
+            java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+
+    private void lockTopicInputs(Component component) {
+        if (component.isEnabled()) {
+            lockedTopics.add(component);
+            component.setEnabled(false);
+        }
+        if (component instanceof java.awt.Container container)
+            for (var child : container.getComponents()) lockTopicInputs(child);
+    }
+
+    /** Keep the original setup usable until the host enables session creation. */
+    private boolean sessionMode;
+
+    private final class Seat {
+        final UUID guestId = UUID.randomUUID();
+        final UUID botId = UUID.randomUUID();
+        final JComboBox<PlayerKind> kind = new JComboBox<>(PlayerKind.values());
+        final JComboBox<BotLevel> level = new JComboBox<>(BotLevel.values());
+        final JComboBox<Profile> profile = new JComboBox<>();
+        final JPanel topics = new JPanel(new BorderLayout());
+        final int index;
+        Supplier<List<TopicId>> readTopics;
+        Consumer<List<TopicId>> writeTopics;
+        String guestName = "";
+        List<TopicId> guestTopics = List.of();
+        Profile selected;
+        boolean refreshing;
+
+        Seat(int index) {
+            this.index = index;
+            topics.setOpaque(false);
+            profile.addItem(null);
+            profile.setRenderer(new DefaultListCellRenderer() {
+                @Override public Component getListCellRendererComponent(JList<?> list, Object value,
+                        int row, boolean selected, boolean focus) {
+                    String caption = value instanceof Profile p
+                            ? p.name() + " · " + p.avatarId() + " · " + p.profileId().toString().substring(0, 8)
+                            : "Guest";
+                    return super.getListCellRendererComponent(list, caption, row, selected, focus);
+                }
+            });
+            for (var box : List.of(kind, level, profile)) styleComboBox(box);
+            String prefix = "Player " + (index + 1);
+            kind.getAccessibleContext().setAccessibleName(prefix + " type");
+            level.getAccessibleContext().setAccessibleName(prefix + " bot level");
+            profile.getAccessibleContext().setAccessibleName(prefix + " profile");
+            kind.addActionListener(e -> {
+                if (isBot() && selected != null) profile.setSelectedIndex(0);
+                updateEnabled();
+            });
+            profile.addActionListener(e -> {
+                if (!refreshing) select((Profile) profile.getSelectedItem());
+            });
+        }
+
+        boolean isBot() { return kind.getSelectedItem() == PlayerKind.BOT; }
+
+        void select(Profile next) {
+            if (Objects.equals(selected, next)) return;
+            if (selected == null && next != null) {
+                guestName = index < nameFields.size() ? nameFields.get(index).getText() : savedNames.get(index);
+                if (readTopics != null) guestTopics = List.copyOf(readTopics.get());
+            }
+            selected = next;
+            String name = next == null ? guestName : next.name();
+            savedNames.set(index, name);
+            if (index < nameFields.size()) nameFields.get(index).setText(name);
+            if (writeTopics != null) writeTopics.accept(next == null ? guestTopics : next.preferredTopics());
+        }
+
+        void updateEnabled() {
+            kind.setEnabled(!busy);
+            level.setEnabled(!busy && isBot());
+            profile.setEnabled(!busy && !isBot());
+        }
+
+        JPanel controls() {
+            JPanel panel = new JPanel(new BorderLayout(0, 6));
+            panel.setOpaque(false);
+            JPanel options = new JPanel(new GridLayout(1, 3, 8, 0));
+            options.setOpaque(false);
+            options.add(createLabeledField("TYPE", kind));
+            options.add(createLabeledField("BOT LEVEL", level));
+            options.add(createLabeledField("PROFILE", profile));
+            panel.add(options, BorderLayout.NORTH);
+            panel.add(topics, BorderLayout.CENTER);
+            updateEnabled();
+            return panel;
+        }
+
+        PlayerSpec spec(PlayerConfig config) {
+            Profile p = isBot() ? null : selected;
+            UUID id = isBot() ? botId : p == null ? guestId : p.profileId();
+            List<TopicId> ranked = readTopics != null ? readTopics.get()
+                    : p == null ? List.of() : p.preferredTopics();
+            return new PlayerSpec(id, config.getName(), config.getColor(), (PlayerKind) kind.getSelectedItem(),
+                    isBot() ? (BotLevel) level.getSelectedItem() : null, ranked,
+                    p == null ? "default" : p.avatarId(), p == null ? "default" : p.tokenStyle());
+        }
+    }
+
+    public SessionSpec getSessionSpec() {
+        var configs = getPlayerConfigs();
+        var players = new ArrayList<PlayerSpec>();
+        for (int i = 0; i < configs.size(); i++) players.add(seats.get(i).spec(configs.get(i)));
+        return new SessionSpec(GameMode.LOCAL, getSelectedDifficulty(), players);
+    }
+
+    public void setProfileOptions(List<Profile> profiles) {
+        var options = List.copyOf(profiles);
+        if (options.stream().map(Profile::profileId).distinct().count() != options.size())
+            throw new IllegalArgumentException("Duplicate profile ID");
+        enableSessions();
+        for (Seat seat : seats) {
+            Profile previous = seat.selected;
+            seat.refreshing = true;
+            try {
+                seat.profile.removeAllItems();
+                seat.profile.addItem(null);
+                options.forEach(seat.profile::addItem);
+                seat.profile.setSelectedIndex(0);
+                if (previous != null) {
+                    Profile next = options.stream().filter(p -> p.profileId().equals(previous.profileId()))
+                            .findFirst().orElse(null);
+                    seat.profile.setSelectedItem(next);
+                    if (!previous.equals(next)) seat.select(next);
+                }
+            } finally {
+                seat.refreshing = false;
+            }
+        }
+    }
+
+    /** Bind StudyTopicsPanel via panel::getPreferences and panel::setPreferences. */
+    public void setTopicPanel(int slotIndex, JPanel panel, Supplier<List<TopicId>> read,
+                              Consumer<List<TopicId>> write) {
+        Objects.checkIndex(slotIndex, 4);
+        Objects.requireNonNull(panel);
+        Objects.requireNonNull(read);
+        Objects.requireNonNull(write);
+        enableSessions();
+        Seat seat = seats.get(slotIndex);
+        for (Seat other : seats) {
+            if (other != seat && other.topics.isAncestorOf(panel))
+                throw new IllegalArgumentException("A topic panel belongs to one seat only.");
+        }
+        seat.topics.removeAll();
+        seat.topics.add(panel);
+        if (busy) lockTopicInputs(panel);
+        seat.readTopics = read;
+        seat.writeTopics = write;
+        if (seat.selected != null) write.accept(seat.selected.preferredTopics());
+        seat.topics.revalidate();
+        seat.topics.repaint();
+    }
+
+    public void enableSessions() {
+        if (sessionMode) return;
+        sessionMode = true;
+        rebuildPlayerFields(getSelectedPlayerCount());
+        setBusy(busy);
+    }
+
+    public void setAccessibilityAction(Runnable action) {
+        for (ActionListener listener : accessibility.getActionListeners()) accessibility.removeActionListener(listener);
+        accessibility.setVisible(action != null);
+        if (action != null) accessibility.addActionListener(e -> action.run());
+    }
+
     public GameSetupView() {
+        for (int i = 0; i < 4; i++) seats.add(new Seat(i));
         initializeComponents();
     }
 
@@ -218,6 +400,8 @@ public class GameSetupView extends JPanel {
         actionPanel.setOpaque(false);
         backButton = new JButton("BACK");
         NavigationButtonStyle.apply(backButton);
+        accessibility.setVisible(false);
+        actionPanel.add(accessibility);
         actionPanel.add(backButton);
         actionPanel.add(startButton);
 
@@ -253,7 +437,7 @@ public class GameSetupView extends JPanel {
 
         PlayerColor[] availableColors = PlayerColor.values();
 
-        while (savedNames.size() < count) {
+        while (savedNames.size() < 4) {
             int index = savedNames.size();
             savedNames.add("");
             savedColors.add(availableColors[index]);
@@ -345,6 +529,7 @@ public class GameSetupView extends JPanel {
 
         card.add(playerLabel, BorderLayout.WEST);
         card.add(fields, BorderLayout.CENTER);
+        if (sessionMode) card.add(seats.get(playerNumber - 1).controls(), BorderLayout.SOUTH);
 
         // Color selection updates decoration only.
         // Duplicate-color validation remains in GameSettings.
@@ -456,6 +641,15 @@ public class GameSetupView extends JPanel {
     }
 
     public void setBusy(boolean busy) {
+        if (!busy) {
+            lockedTopics.forEach(input -> input.setEnabled(true));
+            lockedTopics.clear();
+        } else {
+            for (Seat seat : seats) lockTopicInputs(seat.topics);
+        }
+        this.busy = busy;
+        for (Seat seat : seats) seat.updateEnabled();
+        accessibility.setEnabled(!busy);
         startButton.setEnabled(!busy);
         playerCountComboBox.setEnabled(!busy);
         difficultyComboBox.setEnabled(!busy);
