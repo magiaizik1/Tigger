@@ -176,6 +176,20 @@ public final class SavedGamesPanel extends JPanel {
         });
     }
 
+    /** Select a known saved game by UUID, for example after the final-result Replay action. */
+    public void selectGame(UUID gameId) {
+        Objects.requireNonNull(gameId);
+        onEdt(() -> {
+            for (int index = 0; index < model.size(); index++) {
+                if (model.get(index).gameId().equals(gameId)) {
+                    saves.setSelectedIndex(index);
+                    return;
+                }
+            }
+            saves.clearSelection();
+        });
+    }
+
     public void showFrame(GameSnapshot state) { showFrames(List.of(Objects.requireNonNull(state))); }
 
     /** Displays ordered frames supplied by the controller, not reconstructed by the UI. */

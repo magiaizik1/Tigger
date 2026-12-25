@@ -50,6 +50,19 @@ class SavedGamesPanelTest {
         });
     }
 
+    @Test void directReplaySelectsTheRequestedUuidRatherThanFirstCatalogEntry() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            SavedGamesPanel panel = new SavedGamesPanel();
+            panel.render(List.of(ACTIVE, FINISHED));
+            panel.selectGame(SECOND);
+            assertEquals(FINISHED, list(panel).getSelectedValue());
+            panel.showFrames(List.of(frame(SECOND, 0), frame(SECOND, 1)));
+            assertTrue(labelContains(panel, "Version 0"));
+            panel.selectGame(UUID.randomUUID());
+            assertNull(list(panel).getSelectedValue());
+        });
+    }
+
     @Test void deleteRespectsConfirmationAndNeverMutatesCatalog() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             AtomicReference<UUID> deleted = new AtomicReference<>();

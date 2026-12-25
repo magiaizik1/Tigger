@@ -5,6 +5,8 @@ import java.util.List;
 import javax.swing.SwingUtilities;
 
 import Model.GameSettings;
+import Model.GameEngine;
+import Model.BonusContracts.SessionSpec;
 import Model.PlayerConfig;
 import Model.StorageException;
 import View.GameSetupView;
@@ -95,6 +97,41 @@ public class GameSetupController {
         return worker;
     }
 
+    /** Capture the complete seat configuration on EDT, then build the engine off EDT. */
+    javax.swing.SwingWorker<GameEngine, Void> prepareBonusAsync(SessionSpec spec) {
+        preparing = true;
+        long version = ++preparationVersion;
+        setupView.setBusy(true);
+        var worker = new javax.swing.SwingWorker<GameEngine, Void>() {
+            @Override protected GameEngine doInBackground() {
+                synchronized (preparationLock) {
+                    if (version != preparationVersion) return null;
+                    return gameController.prepareBonusGame(spec);
+                }
+            }
+            @Override protected void done() {
+                if (version != preparationVersion) return;
+                preparing = false;
+                setupView.setBusy(false);
+                try {
+                    gameController.installBonusGame(get());
+                    if (onGameStarted != null) onGameStarted.run();
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    setupView.showValidationError("Game preparation interrupted.");
+                } catch (java.util.concurrent.ExecutionException failure) {
+                    Throwable cause = failure.getCause();
+                    if (cause instanceof RuntimeException runtime) showError(runtime, "Unable to prepare game.");
+                    else setupView.showValidationError("Unable to prepare game.");
+                } catch (RuntimeException failure) {
+                    showError(failure, "Unable to start the game.");
+                }
+            }
+        };
+        worker.execute();
+        return worker;
+    }
+
     public void showSetup() {
 
         if (!SwingUtilities.isEventDispatchThread()) {
@@ -115,6 +152,14 @@ public class GameSetupController {
 
         if (preparing) return;
         setupView.clearValidationError();
+        if (gameController.isBonusEnabled()) {
+            try {
+                prepareBonusAsync(setupView.getSessionSpec());
+            } catch (IllegalArgumentException | IllegalStateException failure) {
+                showError(failure, "Invalid game settings.");
+            }
+            return;
+        }
 
         GameSettings settings;
 

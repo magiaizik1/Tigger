@@ -3,6 +3,11 @@ package Controller;
 import java.awt.event.HierarchyEvent;
 import java.awt.event.HierarchyListener;
 import java.util.ArrayList;
+import java.util.Optional;
+import Model.BonusContracts.*;
+import Model.EngineFactory;
+import Model.GameEngine;
+import Model.GameJournal;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -78,6 +83,237 @@ public final class GameController {
     private UUID resultHandledGameId;
     private FinalResult finalResult;
     private SaveStatus saveStatus;
+
+    // The legacy API remains available for Iteration 1–3 callers. A configured
+    // desktop session, however, sends every action to the same engine as Web.
+    private EngineFactory bonusFactory;
+    private BotTurnRunner bonusBots;
+    private SessionEventCoordinator bonusCoordinator;
+    private Consumer<Result> bonusPresentation = result -> {};
+    private volatile GameEngine bonusEngine;
+    private EngineSession bonusSession;
+    private Consumer<Result> bonusListener;
+    private GameSnapshot bonusFrame;
+    private long savedVersion = -1;
+    private boolean saveFailed;
+
+    private record EngineSession(GameEngine engine) implements SessionEventCoordinator.Session {
+        @Override public boolean live() { return engine.live(); }
+        @Override public GameJournal journal() { return engine.journal(); }
+        @Override public Optional<Question> answeredQuestion(UUID id) { return engine.answeredQuestion(id); }
+        @Override public Optional<GameResult> finalResult() { return engine.finalResult(); }
+        @Override public void addListener(Consumer<Result> listener) { engine.addListener(listener); }
+        @Override public void removeListener(Consumer<Result> listener) { engine.removeListener(listener); }
+    }
+
+    /** Install providers once; the constructor and existing controller methods remain compatible. */
+    public void configureBonus(EngineFactory factory, BotTurnRunner bots,
+                               SessionEventCoordinator coordinator, Consumer<Result> presentation) {
+        requireEventDispatchThread();
+        if (game != null || bonusEngine != null || bonusFactory != null)
+            throw new IllegalStateException("Configure bonus services before starting a game.");
+        bonusFactory = Objects.requireNonNull(factory);
+        bonusBots = Objects.requireNonNull(bots);
+        bonusCoordinator = Objects.requireNonNull(coordinator);
+        bonusPresentation = Objects.requireNonNull(presentation);
+        coordinator.setStatusAction(update -> SwingUtilities.invokeLater(() -> onBonusSave(update)));
+    }
+
+    public boolean isBonusEnabled() { return bonusFactory != null; }
+    public GameSnapshot bonusSnapshot() { return bonusFrame; }
+    public Optional<Question> bonusAnsweredQuestion(UUID eventId) {
+        GameEngine session = bonusEngine;
+        return session == null ? Optional.empty() : session.answeredQuestion(eventId);
+    }
+
+    /** Board generation, frozen questions and profile analytics may perform I/O. */
+    public GameEngine prepareBonusGame(SessionSpec spec) {
+        if (bonusFactory == null) throw new IllegalStateException("Bonus services are not configured.");
+        return bonusFactory.create(spec);
+    }
+
+    /** Attach only a live engine, never a replay or a discarded preparation. */
+    public void installBonusGame(GameEngine engine) { installBonusGame(engine, List.of()); }
+
+    /** Historical snapshots are used only to restore question occurrence identity, not to replay effects. */
+    public void installBonusGame(GameEngine engine, List<GameSnapshot> previousFrames) {
+        requireEventDispatchThread();
+        Objects.requireNonNull(engine);
+        List<GameSnapshot> history = List.copyOf(previousFrames);
+        if (!isBonusEnabled() || !engine.live() || game != null || bonusEngine != null)
+            throw new IllegalStateException("Cannot install this game session.");
+        GameSnapshot initial = engine.snapshot();
+        if (initial.abandoned() || initial.phase() == TurnPhase.GAME_FINISHED)
+            throw new IllegalArgumentException("Completed games are replay-only.");
+        if (questionController == null) throw new IllegalStateException("Attach QuestionController first.");
+        bonusEngine = engine;
+        bonusSession = new EngineSession(engine);
+        savedVersion = -1;
+        saveFailed = false;
+        bonusListener = result -> {
+            Runnable present = () -> { if (bonusEngine == engine) presentBonus(result); };
+            if (SwingUtilities.isEventDispatchThread()) present.run();
+            else SwingUtilities.invokeLater(present);
+        };
+        try {
+            questionController.reset();
+            questionController.setDispatch(command -> dispatchBonus(engine, command));
+            // A paused restored question may already be awaiting acknowledgement. Give
+            // QuestionController the actual prior occurrence from verified replay frames.
+            PendingDto pending = initial.pending();
+            if (pending != null && pending.requiresAck() && pending.type() == PendingEventType.QUESTION) {
+                history.stream().filter(old -> old.gameId().equals(initial.gameId()) && old.version() < initial.version()
+                        && old.pending() != null && !old.pending().requiresAck()
+                        && old.pending().eventId().equals(pending.eventId()) && old.pending().actor() == pending.actor())
+                        .reduce((first, last) -> last).ifPresent(questionController::presentSnapshot);
+            }
+            engine.addListener(bonusListener);
+            bonusCoordinator.attach(bonusSession);
+            // A new or restored session has a durable checkpoint even before its first click.
+            Result checkpoint = new Result(true, null, "", initial, List.of());
+            if (gameView != null) {
+                gameView.resetResultDisplay();
+                gameView.setLocalInputEnabled(true);
+            }
+            presentBonus(checkpoint);
+            bonusCoordinator.onAccepted(bonusSession, checkpoint);
+            if (gameView != null) gameView.startDisplayTimer(() -> engine.snapshot().elapsedMillis() / 1000);
+            bonusBots.start(engine);
+        } catch (RuntimeException failure) {
+            detachBonus();
+            throw failure;
+        }
+    }
+
+    private void presentBonus(Result result) {
+        GameSnapshot state = result.snapshot();
+        if (bonusEngine == null || state == null || !state.gameId().equals(bonusEngine.snapshot().gameId())
+                || bonusFrame != null && state.version() <= bonusFrame.version()) return;
+        bonusFrame = state;
+        GameEngine expected = bonusEngine;
+        if (gameView != null) {
+            gameView.renderSnapshot(state, result.events());
+            gameView.setRollAction(() -> sendBonus(expected, state, state.allowedCommands().contains(CommandType.SPECIAL_ROLL)
+                    ? CommandType.SPECIAL_ROLL : CommandType.ROLL, null, null));
+            gameView.setTokenSelectionAction(id -> sendBonus(expected, state,
+                    state.allowedCommands().contains(CommandType.SELECT_OPPONENT_TOKEN)
+                            ? CommandType.SELECT_OPPONENT_TOKEN : CommandType.SELECT_TOKEN, id, null));
+            gameView.setPauseAction(() -> sendBonus(expected, state, CommandType.PAUSE, null, null));
+            gameView.setResumeAction(() -> sendBonus(expected, state, CommandType.RESUME, null, null));
+            gameView.setSaveAction(() -> { if (bonusEngine == expected) requestBonusSave(); });
+            if (saveFailed) gameView.showSaveError(state.gameId(), state.version(), "An earlier checkpoint needs retry.");
+            else gameView.showSavePending(state.gameId(), state.version());
+        }
+        questionController.presentSnapshot(state);
+        bonusPresentation.accept(result);
+    }
+
+    private static boolean systemCommand(CommandType type) {
+        return type == CommandType.PAUSE || type == CommandType.RESUME || type == CommandType.ABANDON;
+    }
+
+    private static PlayerColor actingPlayer(GameSnapshot state) {
+        return state.pending() == null ? state.activePlayer() : state.pending().actor();
+    }
+
+    private void sendBonus(GameEngine expected, GameSnapshot state, CommandType type, Integer value, PlayerColor target) {
+        requireEventDispatchThread();
+        if (bonusEngine != expected || bonusFrame != state) return; // stale UI or old session
+        try {
+            Result result = dispatchBonus(expected, new Command(UUID.randomUUID(), state.version(),
+                    systemCommand(type) ? null : actingPlayer(state), type, value, target));
+            if (!result.accepted()) showMessage(result.message());
+        } catch (RuntimeException failure) {
+            showError(failure, "Unable to process the game action.");
+        }
+    }
+
+    /** Human callbacks cannot impersonate a bot; the engine still validates phase, version and choice. */
+    private Result dispatchBonus(GameEngine expected, Command command) {
+        requireEventDispatchThread();
+        GameSnapshot current = expected.snapshot();
+        if (bonusEngine != expected || bonusFrame == null || command.expectedVersion() != bonusFrame.version())
+            return new Result(false, "STALE_VERSION", "The game has changed.", current, List.of());
+        if (!systemCommand(command.type()) && current.players().stream().noneMatch(p ->
+                p.color() == command.actor() && p.kind() == PlayerKind.HUMAN))
+            return new Result(false, "WRONG_ACTOR", "Wait for the computer player.", current, List.of());
+        return expected.dispatch(command);
+    }
+
+    private void onBonusSave(SessionEventCoordinator.Update update) {
+        if (bonusFrame == null || !bonusFrame.gameId().equals(update.gameId())) return;
+        if (update.status() == SessionEventCoordinator.Status.SAVED)
+            savedVersion = Math.max(savedVersion, update.version());
+        if (update.version() != bonusFrame.version()) {
+            // A failed older batch blocks newer versions too. Retry must be offered.
+            if (update.status() == SessionEventCoordinator.Status.FAILED) {
+                saveFailed = true;
+                if (gameView != null) gameView.showSaveError(bonusFrame.gameId(), bonusFrame.version(), "An earlier checkpoint needs retry.");
+            }
+            return;
+        }
+        saveFailed = update.status() == SessionEventCoordinator.Status.FAILED;
+        if (gameView == null) return;
+        switch (update.status()) {
+            case PENDING -> gameView.showSavePending(update.gameId(), update.version());
+            case SAVED -> gameView.showSaveSuccess(update.gameId(), update.version());
+            case FAILED -> gameView.showSaveError(update.gameId(), update.version(), "Please retry saving.");
+        }
+    }
+
+    /** Autosaves are serialized by the coordinator. Manual save retries the same version, not a second writer. */
+    public void requestBonusSave() {
+        requireEventDispatchThread();
+        if (bonusFrame == null) return;
+        if (savedVersion >= bonusFrame.version() && !saveFailed) {
+            if (gameView != null) gameView.showSaveSuccess(bonusFrame.gameId(), bonusFrame.version());
+        } else {
+            if (gameView != null) gameView.showSavePending(bonusFrame.gameId(), bonusFrame.version());
+            bonusCoordinator.retryPending(bonusFrame.gameId());
+        }
+    }
+
+    /** Leaving an unfinished desktop session means pause and save, not abandon. */
+    private boolean tryLeaveBonus() {
+        GameSnapshot state = bonusFrame;
+        if (state == null) return true;
+        if (state.phase() != TurnPhase.GAME_FINISHED && !state.abandoned() && !state.paused()) {
+            sendBonus(bonusEngine, state, CommandType.PAUSE, null, null);
+            showMessage("Game paused. Wait for the checkpoint to save, then return to the menu.");
+            return false;
+        }
+        if (savedVersion < state.version() || saveFailed) {
+            requestBonusSave();
+            showMessage("Please wait while the game is saved.");
+            return false;
+        }
+        detachBonus();
+        return true;
+    }
+
+    private void detachBonus() {
+        GameEngine previous = bonusEngine;
+        if (previous == null) return;
+        bonusEngine = null; // invalidate queued callbacks before disconnecting providers
+        bonusBots.stop();
+        if (bonusListener != null) previous.removeListener(bonusListener);
+        if (bonusSession != null) bonusCoordinator.detach(bonusSession);
+        bonusSession = null;
+        bonusListener = null;
+        bonusFrame = null;
+        savedVersion = -1;
+        saveFailed = false;
+        if (questionController != null) { questionController.reset(); questionController.setDispatch(null); }
+        if (gameView != null) {
+            gameView.endGameDisplay();
+            gameView.resetResultDisplay();
+            gameView.setRollAction(null);
+            gameView.setTokenSelectionAction(null);
+            gameView.setPauseAction(null);
+            gameView.setResumeAction(null);
+            gameView.setSaveAction(null);
+        }
+    }
 
     private record FinalResult(GameResult history, List<PlayerColor> rankedColors) { }
 
@@ -185,6 +421,7 @@ public final class GameController {
     /** Returns whether the caller may leave the current game screen. */
     public boolean tryAbandonGame() {
         requireViewThread();
+        if (bonusEngine != null) return tryLeaveBonus();
         if (!canDiscardCurrentGame()) {
             return false;
         }
@@ -469,6 +706,7 @@ public final class GameController {
     /** Preserves the existing normal-roll entry point. */
     public void handleDiceRoll() {
         requireViewThread();
+        if (bonusFrame != null) { sendBonus(bonusEngine, bonusFrame, bonusFrame.allowedCommands().contains(CommandType.SPECIAL_ROLL) ? CommandType.SPECIAL_ROLL : CommandType.ROLL, null, null); return; }
         if (game == null || eventChainActive) {
             return;
         }
@@ -478,6 +716,7 @@ public final class GameController {
     /** Handles a queued UltraBoost turn without changing the normal six count. */
     public void handleSpecialRoll() {
         requireViewThread();
+        if (bonusFrame != null) { sendBonus(bonusEngine, bonusFrame, CommandType.SPECIAL_ROLL, null, null); return; }
         if (game != null && !eventChainActive
                 && game.getTurnManager().isSpecialTurnActive()) {
             performRoll(true);
@@ -590,6 +829,7 @@ public final class GameController {
     /** Selects an existing legal Move; never constructs a fake movement path. */
     public void handleTokenSelection(int tokenId) {
         requireViewThread();
+        if (bonusFrame != null) { sendBonus(bonusEngine, bonusFrame, bonusFrame.allowedCommands().contains(CommandType.SELECT_OPPONENT_TOKEN) ? CommandType.SELECT_OPPONENT_TOKEN : CommandType.SELECT_TOKEN, tokenId, null); return; }
         if (game == null) {
             showMessage("Start a game before selecting a token.");
             return;
@@ -691,6 +931,7 @@ public final class GameController {
      * use the same event-bound resolver overloads.
      */
     public void handleQuestionAnswer(int answerIndex) {
+        if (bonusFrame != null) { sendBonus(bonusEngine, bonusFrame, CommandType.ANSWER, answerIndex, null); return; }
         handleQuestionAnswer(game, activePendingEvent, answerIndex);
     }
 
@@ -701,6 +942,11 @@ public final class GameController {
     }
 
     public void handleOpponentSelection(int playerIndex) {
+        if (bonusFrame != null) {
+            if (playerIndex >= 0 && playerIndex < bonusFrame.players().size())
+                sendBonus(bonusEngine, bonusFrame, CommandType.SELECT_OPPONENT, null, bonusFrame.players().get(playerIndex).color());
+            return;
+        }
         handleOpponentSelection(game, activePendingEvent, playerIndex);
     }
 
@@ -716,6 +962,7 @@ public final class GameController {
     }
 
     public void handleOpponentRoll() {
+        if (bonusFrame != null) { sendBonus(bonusEngine, bonusFrame, CommandType.OPPONENT_ROLL, null, null); return; }
         handleOpponentRoll(game, activePendingEvent);
     }
 
@@ -728,6 +975,7 @@ public final class GameController {
     }
 
     public void handleOpponentTokenSelection(int tokenId) {
+        if (bonusFrame != null) { sendBonus(bonusEngine, bonusFrame, CommandType.SELECT_OPPONENT_TOKEN, tokenId, null); return; }
         handleOpponentTokenSelection(game, activePendingEvent, tokenId);
     }
 
@@ -925,6 +1173,7 @@ public final class GameController {
     /** Existing Iteration 1 rendering and state enablement. */
     public void refreshGameView() {
         requireViewThread();
+        if (bonusFrame != null) return; // render only authoritative versioned results
         if (gameView == null) {
             return;
         }
@@ -978,6 +1227,12 @@ public final class GameController {
     private void handleViewVisibilityChange(HierarchyEvent event) {
         if ((event.getChangeFlags() & HierarchyEvent.SHOWING_CHANGED) == 0
                 || event.getSource() != gameView) {
+            return;
+        }
+        if (bonusEngine != null) {
+            GameEngine expected = bonusEngine;
+            if (gameView.isShowing()) gameView.startDisplayTimer(() -> expected.snapshot().elapsedMillis() / 1000);
+            else gameView.stopDisplayTimer();
             return;
         }
         if (game != null && gameView.isShowing()) {

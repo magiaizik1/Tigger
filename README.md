@@ -1,6 +1,6 @@
-# TIGGER — Educational Ludo | Iteration 3
+# TIGGER — Educational Ludo | Bonus release
 
-A local multiplayer educational board game developed for the Software Engineering
+An educational local and online multiplayer board game developed for the Software Engineering
 and Software Quality Assurance course at the University of Haifa. TIGGER combines
 Ludo gameplay with software-engineering questions and surprise events, providing a
 complete flow from game setup to final rankings and game history.
@@ -43,12 +43,39 @@ The application entry point is `Controller.Main`.
 4. Select **Project > Clean** if necessary.
 5. Open `src/Controller/Main.java` and choose **Run As > Java Application**.
 
-The start screen provides **New Game**, **Game History** and **Question Management**.
+The start screen provides **New Game**, **Play Online**, **Resume Saved Game**,
+**Replay**, **Tournament**, **Practice**, **Tutorial**, **Player Profile**,
+**Accessibility**, **Game History** and **Question Management**.
+
+### Browser / headless mode
+
+From the extracted release directory (with the same accompanying `lib/`):
+
+```sh
+java -cp TIGGER.jar Web.WebLauncher --host 127.0.0.1 --port 8080
+```
+
+Open the address printed by the launcher. **Play Online** in the desktop menu
+starts the localhost server and opens that address. For two devices on the same
+trusted private LAN, start the server with `--host` set to the host computer's
+private LAN address; open the printed address on each device and join a room
+using its code. Do not expose the development HTTP listener directly to the
+public internet; external deployments require a secure HTTPS proxy.
+
+The desktop stores its bonus profiles, preferences, learning history,
+achievements, saved journals and tournaments under `~/.tigger/desktop/`.
+The standalone Web launcher uses `~/.tigger/web/` for its own room data,
+profiles, checkpoints and learning history. Both use the existing question
+repository and the history CSV in the launch working directory.
+Never include a personal storage directory, credentials or populated database
+in a release archive.
 
 ## 2. Gameplay
 
 1. Select **New Game**, choose two to four players, enter non-empty player names,
-   assign distinct colors and choose the difficulty.
+   assign distinct colors and choose the difficulty. Select human or computer for
+   each seat, with independent Easy, Medium or Hard bot difficulty, and select
+   a saved player profile and up to three ranked study topics where applicable.
 2. Roll the dice on the active player's turn and select one legal token.
 3. Follow the on-screen instructions for questions, surprises, opponent selection
    and additional rolls.
@@ -56,6 +83,16 @@ The start screen provides **New Game**, **Game History** and **Question Manageme
    turns. The game ends when only one player remains unfinished; that player ranks last.
 5. The results screen displays the winner, full ranking, difficulty, elapsed time
    and save status.
+
+During local gameplay, **Pause** freezes active time and **Resume** continues
+the same session. Accepted actions produce versioned checkpoints; **Save game**
+confirms the current checkpoint or retries a failed write. Leaving an unfinished
+session pauses and saves it before returning to the menu. If the save is still
+pending, wait for confirmation and then leave. Use **Resume Saved Game** to
+restore the same identity and state paused; use **Replay** for read-only frames
+without changing history, analytics or achievements. A completed game cannot
+be resumed. Tutor explanations are available only after the confirmed answer,
+and learning reports and practice operate on a selected profile.
 
 ### Difficulty and movement
 
@@ -218,12 +255,15 @@ Tigger/
 ├── src/
 │   ├── Controller/          Application entry point and interaction coordination
 │   ├── Model/               Game rules, data, services and persistence
-│   └── View/                Swing screens, board and event presentation
+│   ├── View/                Swing screens, board and event presentation
+│   └── Web/                 HTTP rooms, Web launcher and static browser client
 ├── Test/
 │   ├── Controller/          Controller-level integration and test access
 │   ├── Tests/               Unit, functional and component tests
 │   ├── SystemTests/         End-to-end game-flow and regression scenarios
-│   └── View/                Renderer regression tests
+│   ├── View/                Renderer regression tests
+│   ├── Model/               Engine, factory, save/replay and feature tests
+│   └── Web/                 Java server and JavaScript client tests
 ├── lib/                     SQLite JDBC and SLF4J dependencies
 ├── .classpath
 ├── .project
@@ -246,13 +286,25 @@ I/O and game preparation are performed in background workers.
 Key responsibilities include `TurnManager` for turn progression,
 `MovementService` for legal movement, `CaptureService` for capture,
 `LandingResolver` for event chains, `GameController` for gameplay coordination
-and result persistence, and `Main` for connecting the application components.
+and `Main` for connecting the application components. The versioned
+`GameEngine` is authoritative for both desktop and online sessions.
+`GameController` adapts desktop input to commands while retaining the
+legacy Iteration 1–3 API for regression compatibility; `EngineFactory` owns
+independent game construction and reconstruction. `SessionEventCoordinator`
+serializes durable checkpoints, learning events, achievements and final results.
+`BotTurnRunner` schedules bot proposals without blocking Swing.
 
 ## 6. Automated testing
 
 In Eclipse, right-click the entire `Test` source folder and select
-**Run As > JUnit Test**. If that option is unavailable, run all four packages:
-`Tests`, `SystemTests`, `Controller` and `View`.
+**Run As > JUnit Test**. If that option is unavailable, run all Java test packages:
+`Tests`, `SystemTests`, `Controller`, `Model`, `View` and `Web`.
+
+The browser suite requires Node.js (run from the repository root):
+
+```sh
+node --test Test/Web/*.test.mjs
+```
 
 Coverage includes board generation, dice and turns, movement and captures,
 question and surprise effects, authentication and CRUD, SQLite persistence,
@@ -281,13 +333,23 @@ $sources = @(Get-ChildItem src -Recurse -Filter '*.java' -File -ErrorAction Stop
     ForEach-Object { $_.FullName })
 & javac --release 21 -encoding UTF-8 -cp "lib/*" -d $build $sources
 if ($LASTEXITCODE -ne 0) { throw "Compilation failed" }
-$requiredResources = @('Model/questions.tsv', 'View/start-artwork.jpg')
+$requiredResources = @('Model/questions.tsv', 'Model/corpus/passages.tsv',
+    'Model/corpus/explanations.tsv', 'Model/corpus/suggestions.tsv',
+    'View/start-artwork.jpg', 'Web/static/index.html', 'Web/static/styles.css',
+    'Web/static/api.js', 'Web/static/lobby.js', 'Web/static/game.js',
+    'Web/static/board.js', 'Web/static/learning.js', 'Web/static/accessibility.js', 'Web/static/extras.js')
 foreach ($resource in $requiredResources) {
     $source = Join-Path 'src' $resource
     if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
         throw "Required resource not found: $source"
     }
-    Copy-Item -LiteralPath $source -Destination (Join-Path $build $resource) -ErrorAction Stop
+}
+$sourceRoot = (Resolve-Path src).Path
+Get-ChildItem src -Recurse -File | Where-Object { $_.Extension -ne '.java' } | ForEach-Object {
+    $relative = $_.FullName.Substring($sourceRoot.Length + 1)
+    $destination = Join-Path $build $relative
+    New-Item -ItemType Directory -Force -Path (Split-Path $destination) -ErrorAction Stop | Out-Null
+    Copy-Item -LiteralPath $_.FullName -Destination $destination -ErrorAction Stop
 }
 $manifest = Join-Path $build 'manifest.mf'
 @'
@@ -297,7 +359,7 @@ Class-Path: lib/sqlite-jdbc-3.46.1.0.jar lib/slf4j-api-1.7.36.jar
   lib/slf4j-nop-1.7.36.jar
 
 '@ | Set-Content -Path $manifest -Encoding ascii -ErrorAction Stop
-& jar --create --file TIGGER.jar --manifest $manifest -C $build Model -C $build Controller -C $build View
+& jar --create --file TIGGER.jar --manifest $manifest -C $build Model -C $build Controller -C $build View -C $build Web
 if ($LASTEXITCODE -ne 0) { throw "JAR creation failed" }
 $jarEntries = @(& jar --list --file TIGGER.jar)
 if ($LASTEXITCODE -ne 0) { throw "JAR listing failed" }
@@ -317,15 +379,42 @@ its required libraries.
 Alternatively, Eclipse can export a runnable JAR using the launch configuration
 for `Controller.Main`. The start-screen artwork is a JPEG file at
 `src/View/start-artwork.jpg` and must be packaged as `View/start-artwork.jpg`.
-Verify that both required resources listed above and the JDBC dependencies
+Verify that all required resources listed above and the JDBC dependencies
 are available and that test classes are not included in the release.
+
+### Linux / macOS build (Bash)
+
+```bash
+set -euo pipefail
+build=$(mktemp -d)
+trap 'rm -rf "$build"' EXIT
+find src -name '*.java' -print0 | xargs -0 javac --release 21 -encoding UTF-8 -cp 'lib/*' -d "$build"
+while IFS= read -r -d '' file; do
+    relative=${file#src/}
+    mkdir -p "$build/$(dirname "$relative")"
+    cp "$file" "$build/$relative"
+done < <(find src -type f ! -name '*.java' -print0)
+cat > "$build/manifest.mf" <<'MANIFEST'
+Manifest-Version: 1.0
+Main-Class: Controller.Main
+Class-Path: lib/sqlite-jdbc-3.46.1.0.jar lib/slf4j-api-1.7.36.jar
+  lib/slf4j-nop-1.7.36.jar
+
+MANIFEST
+jar --create --file TIGGER.jar --manifest "$build/manifest.mf" \
+    -C "$build" Model -C "$build" Controller -C "$build" View -C "$build" Web
+jar --list --file TIGGER.jar > "$build/entries.txt"
+while IFS= read -r -d '' file; do
+    grep -Fxq "${file#src/}" "$build/entries.txt"
+done < <(find src -type f ! -name '*.java' -print0)
+```
 
 ## 8. Final delivery and team workflow
 
 Each developer works on an individual GitHub branch, makes focused commits and
 opens pull requests. Merge only after review and successful checks.
 
-Before submitting Iteration 3, verify the following against the same merged commit:
+Before submitting the bonus release, verify the following against the same merged commit:
 
 - The standalone JAR opens outside Eclipse and the entire game flow works.
 - Authentication, question CRUD, SQLite persistence, rankings, CSV writing,
@@ -334,6 +423,11 @@ Before submitting Iteration 3, verify the following against the same merged comm
   questions, and the supplied seed initializes them in a clean database.
 - The complete JUnit regression suite and performance measurements are recorded,
   with no unexplained failures or skipped tests.
+- Check local bot levels, two independent online rooms and reconnection, accessibility,
+  tutor follow-ups, admin suggestions, learning reports, practice, profiles,
+  achievements, tutorial, save/resume/replay and real tournament matches, in addition
+  to the existing Iteration 3 flows. Record results for B01–B16 and measure LAN
+  behavior on two devices; passing unit tests alone does not certify acceptance.
 - The source, runnable JAR, dependencies, Scrum report, system report and testing
   report correspond to the same verified build.
 
