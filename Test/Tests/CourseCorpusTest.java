@@ -19,6 +19,23 @@ class CourseCorpusTest {
         return CourseCorpus.load(dir);
     }
 
+    @Test void backlogQuestionIsLinkedToTheReviewedAgileChangeSlide() {
+        var corpus = CourseCorpus.loadBundled();
+        var source = new LearningContracts.SourceRef(
+                "Lecture09-SoftwareQualityInfrastructureComponents(1).pdf", 47,
+                "Change Management and Agile Methods");
+        var passage = corpus.byTopic(TopicId.LIFECYCLE_AGILE).stream()
+                .filter(p -> p.id().equals("q19-1")).findFirst().orElseThrow();
+        assertEquals(source, passage.source());
+        var question = new FileQuestionRepository().loadAll().stream()
+                .filter(q -> q.getId() == 19).findFirst().orElseThrow();
+        var explanation = corpus.explanationFor(question).orElseThrow();
+        assertEquals(TopicId.LIFECYCLE_AGILE, explanation.topic());
+        assertEquals(List.of(source), explanation.sources());
+        assertEquals("Product Backlog", explanation.options().get(explanation.correctIndex()));
+        assertTrue(explanation.explanation().contains("Product Owner"));
+    }
+
     @Test void verifiesIdentityAndRejectsReusedIds() throws Exception {
         var corpus = fixture(dir, PASSAGE, ROW);
         assertEquals(2, corpus.explanationFor(Q).orElseThrow().sources().getFirst().page());
