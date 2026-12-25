@@ -16,7 +16,7 @@ class Element {
     set disabled(value) {
         this._disabled = !!value;
         // Model browser behavior: disabling the focused control causes blur.
-        if (value && this.ownerDocument.activeElement === this)
+        if (value && this.ownerDocument.blurOnDisable && this.ownerDocument.activeElement === this)
             this.ownerDocument.activeElement = this.ownerDocument.body;
     }
     get disabled() { return this._disabled; }
@@ -60,8 +60,9 @@ class Element {
     }
     querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
-function fixture() {
+function fixture({blurOnDisable = true} = {}) {
     const doc = {
+        blurOnDisable,
         visibilityState:'visible', defaultView:{location:{href:'http://localhost:8080/'},confirm:()=>true},
         createElement(tag){return new Element(tag,this);},
         getElementById(id){return this.documentElement.querySelectorAll('style').find(n=>n.id===id);}
@@ -123,7 +124,7 @@ test('a pending selection survives setup, remount and storage reload, then clear
     try {
         await f.settle(); await f.click('Start practice'); await f.click('A. One');
         assert.deepEqual(tries,[0]); assert.equal(f.find('B. Two').disabled,true);
-        assert.equal(f.doc.activeElement,f.find('A. One'));
+        assert.ok(f.doc.activeElement === f.find('A. One'), 'Expected focus on A. One');
         await f.click('Practice setup'); await f.click('Resume last practice');
         assert.equal(f.find('A. One').disabled,false); assert.equal(f.find('B. Two').disabled,true);
         handle.destroy(); f.root.replaceChildren();
@@ -134,7 +135,7 @@ test('a pending selection survives setup, remount and storage reload, then clear
         assert.equal(f.find('B. Two').disabled,true);
         await f.click('A. One'); assert.deepEqual(tries,[0,0]);
         assert.match(f.root.textContent,/Correct!/);
-        assert.equal(f.doc.activeElement,f.find('Finish practice'));
+        assert.ok(f.doc.activeElement === f.find('Finish practice'), 'Expected focus on Finish practice');
         assert.equal(sessionStorage.getItem('tigger.practice.pending.'+profile.profileId),null);
     } finally {handle.destroy();}
 });
@@ -186,7 +187,7 @@ test('transient poll errors back off, resume without manual refresh, and stop on
         await clock.tick();assert.equal(clock.delay(),24000);
         await clock.tick();assert.equal(clock.delay(),6000);
         assert.match(f.root.textContent,/Room code: ABC123/);
-        assert.equal(f.doc.activeElement,f.find('Refresh tournament'));
+        assert.ok(f.doc.activeElement === f.find('Refresh tournament'), 'Expected focus on Refresh tournament');
         await clock.tick();assert.equal(clock.count(),0);
         assert.match(f.root.textContent,/access was lost/i);
     } finally{handle?.destroy();clock.restore();}
@@ -206,14 +207,14 @@ test('foreground refresh restores focus after blur; pending silent poll does not
     try {
         handle=await openTournament(f,api);
         await f.click('Refresh tournament');
-        assert.equal(f.doc.activeElement,f.find('Refresh tournament'));
+        assert.ok(f.doc.activeElement === f.find('Refresh tournament'), 'Expected focus on Refresh tournament');
         const pending=clock.tick();await f.settle();
         const button=f.find('Refresh tournament');
         assert.equal(button.disabled,false);
         assert.equal(f.doc.activeElement,button);
         await f.click('Refresh tournament');
         assert.match(f.root.textContent,/Room code: NEW123/);
-        assert.equal(f.doc.activeElement,f.find('Refresh tournament'));
+        assert.ok(f.doc.activeElement === f.find('Refresh tournament'), 'Expected focus on Refresh tournament');
         resolvePoll(tournament(entrants,'OLD123'));await pending;
         assert.match(f.root.textContent,/Room code: NEW123/);
         assert.doesNotMatch(f.root.textContent,/OLD123/);
@@ -247,8 +248,8 @@ test('poll backoff is capped and finished tournaments stop scheduling',async()=>
     } finally{handle?.destroy();clock.restore();}
 });
 
-test('tutorial restores focus for retry and confirmed feedback', async () => {
-    const f = fixture(), profile = player(98), tutorialId = uuid(98);
+for (const blurOnDisable of [true, false]) test('tutorial restores focus for retry and confirmed feedback (blur on disable: '+blurOnDisable+')', async () => {
+    const f = fixture({blurOnDisable}), profile = player(98), tutorialId = uuid(98);
     const frame = {
         gameId: uuid(99), version: 1, difficulty:'EASY',
         players:[], cells:[], tokens:[], legalMoves:[], ranking:[],
@@ -279,10 +280,78 @@ test('tutorial restores focus for retry and confirmed feedback', async () => {
         await f.settle();
         await f.click('Start tutorial');
         await f.click('A. One');
-        assert.equal(f.doc.activeElement,f.find('A. One'));
+        assert.ok(f.doc.activeElement === f.find('A. One'), 'Expected focus on A. One');
         await f.click('A. One');
-        assert.equal(f.doc.activeElement,f.find('Next'));
+        assert.ok(f.doc.activeElement === f.find('Next'), 'Expected focus on Next');
     } finally {
         handle.destroy();
     }
+});
+
+// Some environments retain focus on a disabled element until it is removed.
+// The generic restoration then uses the heading as a fallback.
+test('practice focuses Next and Finish even when disabling an answer retains focus until redraw', async () => {
+    const f = fixture({blurOnDisable:false}), profile = player(101), sessionId = uuid(102);
+    let snapshot = {sessionId,questionNumber:1,total:2,question,lastAnswer:null,lastAnswerEventId:null,
+        finished:false,correct:0,topics:['REQUIREMENTS']};
+    const api = {async request(path,method,body) {
+        if (path === '/api/profile') return profile;
+        if (path === '/api/topics') return topics;
+        if (path === '/api/practice') return snapshot;
+        if (path.endsWith('/answer')) {
+            assert.equal(body.questionNumber,snapshot.questionNumber);
+            snapshot = {...snapshot, lastAnswer:{questionId:5,selectedIndex:0,correctIndex:0,
+                correct:true,movementDelta:0},lastAnswerEventId:uuid(102+snapshot.questionNumber),
+                correct:snapshot.questionNumber};
+            return snapshot;
+        }
+        if (path.endsWith('/next')) {
+            snapshot = {...snapshot,questionNumber:2,lastAnswer:null,lastAnswerEventId:null};
+            return snapshot;
+        }
+        throw Error('unexpected '+path);
+    }};
+    const handle = mountPractice(f.root,api);
+    try {
+        await f.settle();
+        await f.click('Start practice');
+        await f.click('A. One');
+        assert.ok(f.doc.activeElement === f.find('Next'), 'Expected focus on Next');
+        await f.click('Next');
+        await f.click('A. One');
+        assert.ok(f.doc.activeElement === f.find('Finish practice'), 'Expected focus on Finish practice');
+    } finally { handle.destroy(); }
+});
+
+test('answer completion does not steal focus moved outside the practice screen during the request', async () => {
+    const f = fixture({blurOnDisable:false}), profile = player(105), sessionId = uuid(106);
+    const snapshot = {sessionId,questionNumber:1,total:1,question,lastAnswer:null,lastAnswerEventId:null,
+        finished:false,correct:0,topics:['REQUIREMENTS']};
+    let resolveAnswer;
+    const api = {async request(path) {
+        if (path === '/api/profile') return profile;
+        if (path === '/api/topics') return topics;
+        if (path === '/api/practice') return snapshot;
+        if (path.endsWith('/answer')) return new Promise(resolve => {resolveAnswer = resolve;});
+        throw Error('unexpected '+path);
+    }};
+    const handle = mountPractice(f.root,api);
+    try {
+        await f.settle();
+        await f.click('Start practice');
+        const choice = f.find('A. One');
+        choice.focus();
+        const answering = choice.fire('click');
+        await f.settle();
+        assert.equal(typeof resolveAnswer,'function');
+        const outside = f.doc.createElement('button');
+        f.doc.body.append(outside);
+        outside.focus();
+        resolveAnswer({...snapshot,lastAnswer:{questionId:5,selectedIndex:0,correctIndex:0,
+            correct:true,movementDelta:0},lastAnswerEventId:uuid(107),correct:1});
+        await answering;
+        await f.settle();
+        assert.ok(f.doc.activeElement === outside, 'Expected focus to stay outside');
+        assert.equal(f.find('Finish practice').disabled,false);
+    } finally { handle.destroy(); }
 });

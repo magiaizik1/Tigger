@@ -96,6 +96,9 @@ function panel(parent, heading) {
 function announce(ctx, message) { ctx.status.textContent = message; }
 // Preserve semantic focus across disabling controls and replacing DOM nodes.
 const focusSelector = 'button,input,select,textarea,a,[tabindex]';
+// Track a heading focused automatically during the current answer operation.
+// It is a fallback, not evidence that the user chose to move focus elsewhere.
+const answerFocus = new WeakMap();
 function focusKey(node) {
     if (node.dataset?.focusKey) return 'key:' + node.dataset.focusKey;
     if (node.id) return 'id:' + node.id;
@@ -132,15 +135,27 @@ function restoreFocus(container, saved) {
     if (heading) {
         heading.tabIndex = -1;
         heading.focus({preventScroll:true});
+        const pending = answerFocus.get(doc);
+        if (pending && doc.activeElement === heading) pending.fallback = heading;
     }
 }
 async function answerWithFocus(ctx, index, submit) {
-    const result = await submit(index);
+    if (!ctx.alive() || ctx.busy) return false;
+    const doc = ctx.frame.ownerDocument;
+    const pending = {fallback: null};
+    answerFocus.set(doc, pending);
+    let result;
+    try {
+        result = await submit(index);
+    } finally {
+        if (answerFocus.get(doc) === pending) answerFocus.delete(doc);
+    }
     if (!ctx.alive() || ctx.busy) return result;
 
-    const doc = ctx.frame.ownerDocument;
     const active = doc.activeElement;
-    if (active && active !== doc.body && active !== doc.documentElement
+    // Keep deliberate focus changes, but replace our temporary heading fallback
+    // with the actual continuation or retry control once the answer is settled.
+    if (active && active !== pending.fallback && active !== doc.body && active !== doc.documentElement
             && active.isConnected && !active.disabled) return result;
 
     const buttons = Array.from(ctx.body.querySelectorAll('button'))
