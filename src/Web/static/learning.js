@@ -1,0 +1,224 @@
+// Views consume server DTOs only. The caller owns authentication and game rules.
+const sessions = new WeakMap();
+const questions = new WeakMap();
+
+// LAN games can run over HTTP where randomUUID is not exposed.
+function conversationId() {
+    if (crypto.randomUUID) return crypto.randomUUID();
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 15) | 64;
+    bytes[8] = (bytes[8] & 63) | 128;
+    return Array.from(bytes, (n, i) => ([4, 6, 8, 10].includes(i) ? '-' : '')
+        + n.toString(16).padStart(2, '0')).join('');
+}
+
+function element(parent, tag, text) {
+    const node = parent.ownerDocument.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    parent.append(node);
+    return node;
+}
+function button(parent, text, action) {
+    const node = element(parent, 'button', text);
+    node.type = 'button';
+    node.addEventListener('click', action);
+    return node;
+}
+function label(id) {
+    return String(id).toLowerCase().replaceAll('_', ' ').replace(/\b\w/g, c => c.toUpperCase());
+}
+function section(root, title) {
+    sessions.delete(root);
+    questions.delete(root);
+    root.replaceChildren();
+    const panel = element(root, 'section');
+    panel.setAttribute('aria-label', title);
+    panel.style.overflowWrap = 'anywhere';
+    panel.style.minWidth = '0';
+    element(panel, 'h3', title);
+    return panel;
+}
+
+export function mountTopicPicker(root, topics, ranked, onChange) {
+    const panel = section(root, 'Rank up to three topics');
+    const available = new Map(topics.filter(t => t.available && t.id !== 'UNCLASSIFIED')
+        .map(t => [t.id, t.label]));
+    const selected = [...new Set(ranked.filter(id => available.has(id)))].slice(0, 3);
+    const fields = [1, 2, 3].map(rank => {
+        const row = element(panel, 'label', 'Preference ' + rank + ' ');
+        row.style.display = 'block';
+        const field = element(row, 'select');
+        field.style.maxWidth = '100%';
+        element(field, 'option', 'No preference').value = '';
+        for (const [id, name] of available) element(field, 'option', name).value = id;
+        field.addEventListener('change', () => {
+            const id = field.value;
+            const index = rank - 1;
+            const other = selected.indexOf(id);
+            if (other >= 0) selected.splice(other, 1);
+            if (id && available.has(id)) selected.splice(index, other >= 0 ? 0 : 1, id);
+            else selected.splice(index, 1);
+            sync();
+            onChange([...selected]);
+        });
+        return field;
+    });
+    function sync() {
+        fields.forEach((input, i) => { input.value = selected[i] ?? ''; });
+    }
+    button(panel, 'Clear preferences', () => {
+        selected.length = 0;
+        sync();
+        onChange([]);
+    });
+    sync();
+    return () => panel.remove();
+}
+
+export function renderQuestion(root, questionDto, onAnswer, accessProfile = {}) {
+    const {id, topic, difficulty, text, options} = questionDto;
+    if (!Array.isArray(options) || options.length !== 4) throw new TypeError('Expected four options.');
+    const panel = section(root, label(topic) + ' · ' + label(difficulty));
+    panel.style.fontSize = Math.max(100, Math.min(200, accessProfile?.textPercent || 100)) + '%';
+    element(panel, 'p', text);
+    const status = element(panel, 'p');
+    status.setAttribute('role', 'status');
+    const state = {id, panel, options: [...options], busy: false};
+    questions.set(root, state);
+    const buttons = options.map((option, index) => {
+        const choice = button(panel, 'ABCD'[index] + '. ' + option, async () => {
+            if (state.busy || questions.get(root) !== state) return;
+            state.busy = true;
+            buttons.forEach(b => { b.disabled = true; });
+            status.textContent = 'Submitting answer…';
+            try {
+                const result = await onAnswer(index);
+                if (result === false || result?.accepted === false) throw new Error();
+                if (questions.get(root) === state) status.textContent = 'Waiting for feedback…';
+            } catch {
+                if (questions.get(root) !== state) return;
+                status.textContent = 'Answer was not accepted. Please try again.';
+                state.busy = false;
+                buttons.forEach(b => { b.disabled = false; });
+            }
+        });
+        Object.assign(choice.style, {display:'block', whiteSpace:'normal', maxWidth:'100%', font:'inherit'});
+        return choice;
+    });
+}
+
+export function renderAnswerFeedback(root, answerDto, onAskTutor) {
+    const state = questions.get(root);
+    const {questionId, selectedIndex, correctIndex, correct, movementDelta} = answerDto;
+    const valid = n => Number.isInteger(n) && n >= 0 && n < 4;
+    if (!state || state.id !== questionId || !valid(selectedIndex) || !valid(correctIndex)
+            || correct !== (selectedIndex === correctIndex)) return;
+    questions.delete(root);
+    state.panel.querySelectorAll('button').forEach(b => { b.disabled = true; });
+    const status = state.panel.querySelector('[role="status"]');
+    status.textContent = (correct ? 'Correct! ' : 'Incorrect. ') + 'Correct answer: '
+        + 'ABCD'[correctIndex] + '. ' + state.options[correctIndex] + ' • Movement: ' + movementDelta;
+    if (onAskTutor) button(state.panel, 'Ask Tutor', () => {
+        if (root.contains(state.panel)) onAskTutor();
+    });
+}
+
+export function renderTutorReply(root, reply) {
+    const block = element(root, 'article');
+    element(block, 'p', reply.answer);
+    for (const source of reply.sources) {
+        element(block, 'p', source.fileName + ', p. ' + source.page + ' — ' + source.heading);
+    }
+    return block;
+}
+
+// Supply the confirmed ANSWERED event via root.dataset.eventId or open(eventId).
+export function mountTutor(root, ask, onClose) {
+    const panel = section(root, 'Ask Tutor');
+    const log = element(panel, 'div');
+    log.setAttribute('role', 'log');
+    const status = element(panel, 'p');
+    status.setAttribute('role', 'status');
+    const form = element(panel, 'form');
+    const input = element(element(form, 'label', 'Follow-up question '), 'input');
+    input.maxLength = 500;
+    input.required = true;
+    const send = element(form, 'button', 'Send');
+    send.type = 'submit';
+    const session = {};
+    const active = () => sessions.get(root) === session && root.contains(panel);
+    function open(eventId) {
+        if (!eventId || !root.contains(panel)) throw new Error('An answered event is required.');
+        sessions.set(root, session);
+        Object.assign(session, {eventId, conversationId: conversationId(), busy: false});
+        log.replaceChildren();
+        status.textContent = '';
+        input.value = '';
+        input.disabled = send.disabled = false;
+        input.focus();
+    }
+    async function submit(message) {
+        if (!active() || session.busy || !message || message.length > 500) return;
+        const {conversationId, eventId} = session;
+        const current = () => active() && session.conversationId === conversationId;
+        session.busy = input.disabled = send.disabled = true;
+        status.textContent = 'Looking up course material…';
+        try {
+            const reply = await ask({conversationId, eventId, message});
+            if (!current()) return;
+            if (reply.conversationId !== conversationId) throw new Error();
+            element(log, 'p', 'You: ' + message);
+            const block = renderTutorReply(log, reply);
+            for (const prompt of reply.followUps) button(block, prompt, () => submit(prompt));
+            input.value = '';
+            status.textContent = '';
+        } catch {
+            if (current()) {
+                input.value = message;
+                status.textContent = 'Tutor unavailable. Press Send to retry.';
+            }
+        } finally {
+            if (current()) {
+                session.busy = input.disabled = send.disabled = false;
+                input.focus();
+            }
+        }
+    }
+    form.addEventListener('submit', event => {
+        event.preventDefault();
+        submit(input.value.trim());
+    });
+    function close() {
+        if (!root.contains(panel)) return;
+        sessions.delete(root);
+        panel.remove();
+        onClose?.();
+    }
+    button(panel, 'Close', close);
+    input.disabled = send.disabled = true;
+    if (root.dataset.eventId) open(root.dataset.eventId);
+    return {open, close};
+}
+
+export function renderLearningReport(root, report, onPractice) {
+    const panel = section(root, 'Learning report');
+    if (!report.attempts) {
+        element(panel, 'p', 'No answers recorded yet.');
+        return;
+    }
+    element(panel, 'p', report.correct + '/' + report.attempts + ' correct ('
+        + Math.round(100 * report.correct / report.attempts) + '%)');
+    for (const row of report.topics) {
+        const title = label(row.topic) + ': ' + row.correct + '/' + row.attempts;
+        const bar = element(element(panel, 'p', title + ' '), 'progress');
+        bar.setAttribute('aria-label', title);
+        bar.max = row.attempts || 1;
+        bar.value = row.correct;
+        bar.style.maxWidth = '100%';
+    }
+    const topics = [...report.recommendedTopics];
+    if (topics.length) {
+        element(panel, 'p', 'Recommended: ' + topics.map(label).join(', '));
+        if (onPractice) button(panel, 'Practice recommended topics', () => onPractice([...topics]));
+    }
+}
