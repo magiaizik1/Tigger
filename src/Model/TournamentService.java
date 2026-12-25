@@ -17,6 +17,8 @@ import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.sql.*;
 import java.util.*;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /**
  * Single-elimination tournaments for four to eight human profiles.
@@ -24,6 +26,7 @@ import java.util.*;
  * including match binding and advancement. Clients never choose a winner.
  */
 public final class TournamentService {
+    private static final Logger LOG = Logger.getLogger(TournamentService.class.getName());
     private final Path storage;
     private final Path database;
     private final EngineFactory factory;
@@ -123,7 +126,13 @@ public final class TournamentService {
         }
         database = this.storage.resolve("tournaments.sqlite");
         initialize();
-        // Recover a completed bracket if a crash interrupted its champion award.
+        // The bracket is already durable; a separate achievement outage must
+        // not prevent the service from opening or serving other tournaments.
+        retryPendingChampionAwards();
+    }
+
+    /** Retry every durable pending award independently (also callable by maintenance). */
+    public void retryPendingChampionAwards() {
         for (UUID id : transaction(c -> {
             List<UUID> pending = new ArrayList<>();
             try (Statement s = c.createStatement(); ResultSet rs = s.executeQuery(
@@ -131,7 +140,7 @@ public final class TournamentService {
                 while (rs.next()) pending.add(UUID.fromString(rs.getString(1)));
             }
             return pending;
-        })) awardChampion(id);
+        })) tryAwardChampion(id);
     }
 
     public TournamentSnapshot create(List<Profile> entrants, Difficulty difficulty) {
@@ -367,7 +376,7 @@ public final class TournamentService {
             write(c, b);
             return b.snapshot();
         });
-        if (snapshot.status() == TournamentStatus.FINISHED) awardChampion(tournamentId);
+        if (snapshot.status() == TournamentStatus.FINISHED) tryAwardChampion(tournamentId);
         return snapshot;
     }
 
@@ -414,7 +423,17 @@ public final class TournamentService {
     /** Every state change is already durable; save also retries any pending champion award. */
     public void save(UUID tournamentId) {
         TournamentSnapshot snapshot = get(tournamentId);
-        if (snapshot.status() == TournamentStatus.FINISHED) awardChampion(tournamentId);
+        if (snapshot.status() == TournamentStatus.FINISHED) tryAwardChampion(tournamentId);
+    }
+
+    private void tryAwardChampion(UUID tournamentId) {
+        try {
+            awardChampion(tournamentId);
+        } catch (StorageException failure) {
+            // Do not set champion_awarded on failure. Exact-result retries,
+            // save(), explicit maintenance or the next reopen can retry it.
+            LOG.log(Level.WARNING, "Champion award remains pending for tournament " + tournamentId, failure);
+        }
     }
 
     private void awardChampion(UUID tournamentId) {
