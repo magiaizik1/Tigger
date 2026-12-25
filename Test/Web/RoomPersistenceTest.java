@@ -77,6 +77,77 @@ class RoomPersistenceTest {
         assertEquals(oldVersion,restored.engine().snapshot().version());
         assertTrue(restored.engine().snapshot().paused());
     }
+    @Test void missingManifestReturnsEmptyButInvalidManifestRemainsStorageError() throws Exception {
+        Path manifests = directory.resolve("rooms");
+        RoomPersistence persistence = new RoomPersistence(manifests,
+                new SavedGameRepository(directory.resolve("journals")), factory());
+        // Both a missing directory and a missing entry in an existing directory.
+        assertTrue(persistence.loadRoom("ABC123").isEmpty());
+        Files.createDirectories(manifests);
+        assertTrue(persistence.loadRoom("ABC123").isEmpty());
+        Path manifest = manifests.resolve("ABC123.room");
+        Files.writeString(manifest, "corrupt");
+        assertThrows(StorageException.class, () -> persistence.loadRoom("ABC123"));
+        Files.delete(manifest);
+        Files.createDirectory(manifest);
+        assertThrows(StorageException.class, () -> persistence.loadRoom("ABC123"));
+    }
+
+    @Test void replayFailureAfterPublicationDoesNotFailCommittedSaveAndRecoveryRepairsReplay() throws Exception {
+        EngineFactory factory = factory();
+        Path manifests = directory.resolve("rooms");
+        Path replayDirectory = directory.resolve("journals");
+        SavedGameRepository journals = new SavedGameRepository(replayDirectory);
+        RoomPersistence persistence = new RoomPersistence(manifests, journals, factory);
+        RoomAuthenticator auth = new RoomAuthenticator(new SecureRandom(), Clock.systemUTC());
+        PlayerSpec owner = player(PlayerColor.RED), guest = player(PlayerColor.BLUE);
+        String ownerToken = auth.newToken(), guestToken = auth.newToken();
+        OnlineRoom room = new OnlineRoom("ABC123", owner,
+                new OnlineRoomService.LobbySpec(Difficulty.EASY, 2, List.of()), auth.hash(ownerToken), Instant.EPOCH);
+        room.addHuman(guest, auth.hash(guestToken), Instant.EPOCH);
+        room.setReady(owner.profileId(), true, Instant.EPOCH);
+        room.setReady(guest.profileId(), true, Instant.EPOCH);
+        GameEngine engine = factory.create(room.sessionSpecForStart(owner.profileId()), 123L);
+        room.start(owner.profileId(), engine, Instant.EPOCH);
+        assertTrue(engine.dispatch(new Command(UUID.randomUUID(), engine.snapshot().version(),
+                null, CommandType.PAUSE, null, null)).accepted());
+        persistence.save(room);
+        UUID gameId = engine.snapshot().gameId();
+        long oldVersion = engine.snapshot().version();
+        assertEquals(oldVersion, journals.load(gameId).orElseThrow().entries().size());
+
+        assertTrue(engine.dispatch(new Command(UUID.randomUUID(), engine.snapshot().version(),
+                null, CommandType.RESUME, null, null)).accepted());
+        assertTrue(engine.dispatch(new Command(UUID.randomUUID(), engine.snapshot().version(),
+                null, CommandType.PAUSE, null, null)).accepted());
+        long committedVersion = engine.snapshot().version();
+        // A regular file at the replay directory path reliably breaks only
+        // the secondary replay repository, not the authoritative room store.
+        Path oldReplay = directory.resolve("old-journals");
+        Files.move(replayDirectory, oldReplay);
+        Files.writeString(replayDirectory, "Replay unavailable");
+        assertThrows(StorageException.class, () -> journals.save(engine.journal()));
+        assertDoesNotThrow(() -> persistence.save(room));
+        assertTrue(Files.isRegularFile(manifests.resolve("ABC123.room")));
+
+        RoomPersistence duringFailure = new RoomPersistence(manifests,
+                new SavedGameRepository(replayDirectory), factory());
+        OnlineRoom restored = duringFailure.loadRoom("ABC123").orElseThrow();
+        assertEquals(gameId, restored.engine().snapshot().gameId());
+        assertEquals(committedVersion, restored.engine().snapshot().version());
+        assertEquals(owner.profileId(), auth.requireRoomMember(restored, ownerToken));
+        assertEquals(guest.profileId(), auth.requireRoomMember(restored, guestToken));
+
+        Files.delete(replayDirectory);
+        Files.move(oldReplay, replayDirectory);
+        SavedGameRepository repairedReplay = new SavedGameRepository(replayDirectory);
+        assertEquals(oldVersion, repairedReplay.load(gameId).orElseThrow().entries().size());
+        OnlineRoom repaired = new RoomPersistence(manifests, repairedReplay, factory())
+                .loadRoom("ABC123").orElseThrow();
+        assertEquals(committedVersion, repaired.engine().snapshot().version());
+        assertEquals(committedVersion, repairedReplay.load(gameId).orElseThrow().entries().size());
+    }
+
     private static PlayerSpec player(PlayerColor color){
         return new PlayerSpec(UUID.randomUUID(),"Player",color,PlayerKind.HUMAN,null,List.of(),"default","default");
     }

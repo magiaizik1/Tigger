@@ -62,7 +62,12 @@ public final class RoomPersistence {
                 // The manifest is the commit point. A failed publication cannot
                 // advance replay. A replay-copy failure leaves the authoritative
                 // versioned save intact and is retried when restoring.
-                journals.save(journal);
+                try {
+                    journals.save(journal);
+                } catch (RuntimeException failure) {
+                    LOG.log(System.Logger.Level.WARNING,
+                            "Could not synchronize replay copy of saved room; authoritative save committed.", failure);
+                }
                 cleanObsoleteVersions(data);
             }
         }
@@ -123,8 +128,15 @@ public final class RoomPersistence {
 
     /** Load one archived room, without opening other games. */
     public synchronized Optional<OnlineRoom> loadRoom(String code) {
-        try { return Optional.of(restore(read(file(code)))); }
+        Manifest data;
+        try { data = read(file(code)); }
         catch (NoSuchFileException missing) { return Optional.empty(); }
+        catch (IOException | RuntimeException failure) {
+            throw new StorageException("Could not read saved room manifest.", failure);
+        }
+        // Only a missing manifest means the room does not exist. Failures
+        // restoring an existing manifest must remain storage errors.
+        try { return Optional.of(restore(data)); }
         catch (IOException | RuntimeException failure) {
             throw new StorageException("Could not restore saved room.", failure);
         }
@@ -249,7 +261,9 @@ public final class RoomPersistence {
     }
 
     private Manifest read(Path path) throws IOException {
-        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || Files.size(path) > 16384)
+        BasicFileAttributes attributes = Files.readAttributes(path, BasicFileAttributes.class,
+                LinkOption.NOFOLLOW_LINKS);
+        if (!attributes.isRegularFile() || attributes.size() > 16384)
             throw new IOException("Invalid room file.");
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(path)))) {
             if (in.readInt() != MAGIC || in.readInt() != VERSION) throw new IOException("Invalid room version.");
