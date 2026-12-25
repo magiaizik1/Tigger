@@ -95,7 +95,7 @@ class PracticePanelTest {
             AtomicInteger attempts = new AtomicInteger();
             panel.setStartAction((ranked, level, count) -> attempts.incrementAndGet());
             click(panel, "practiceStart");
-            panel.showError("Try again.");
+            panel.showError(panel.activeRequestId(), "Try again.");
             assertTrue(button(panel, "practiceStart").isEnabled());
             assertTrue(shared.isVisible());
             assertEquals(List.of(REVIEWS), shared.getPreferences());
@@ -113,7 +113,7 @@ class PracticePanelTest {
             panel.setAnswerAction(sent::add);
             panel.setTutorAction(event -> fail("Tutor cannot open before an answer"));
             panel.setNextAction(() -> fail("Next cannot run before an answer"));
-            panel.render(unanswered(1, 0));
+            startWith(panel, unanswered(1, 0));
             assertEquals("Question 1 of 2", find(panel, "practiceProgress", JLabel.class).getText());
             assertFalse(button(panel, "practiceSubmit").isEnabled());
             assertFalse(button(panel, "practiceNext").isEnabled());
@@ -123,7 +123,7 @@ class PracticePanelTest {
             click(panel, "practiceSubmit");
             assertEquals(List.of(1), sent);
             // A duplicate snapshot while saving must not unlock the answer.
-            panel.render(unanswered(1, 0));
+            panel.render(panel.activeRequestId(), unanswered(1, 0));
             assertFalse(button(panel, "practiceSubmit").isEnabled());
             assertFalse(option(panel, 2).isEnabled());
             button(panel, "practiceSubmit").doClick(0);
@@ -137,17 +137,17 @@ class PracticePanelTest {
             PracticePanel panel = new PracticePanel(topics());
             List<Integer> sent = new ArrayList<>();
             panel.setAnswerAction(sent::add);
-            panel.render(unanswered(1, 0));
+            startWith(panel, unanswered(1, 0));
             option(panel, 0).doClick(0);
             click(panel, "practiceSubmit");
-            panel.showError("Saving failed.");
+            panel.showError(panel.activeRequestId(), "Saving failed.");
             assertEquals("Retry answer", button(panel, "practiceSubmit").getText());
             assertTrue(button(panel, "practiceSubmit").isEnabled());
             assertFalse(option(panel, 1).isEnabled());
             option(panel, 1).doClick(0);
             click(panel, "practiceSubmit");
             assertEquals(List.of(0, 0), sent);
-            panel.render(answered(1, 0, 0));
+            panel.render(panel.activeRequestId(), answered(1, 0, 0));
             assertFalse(button(panel, "practiceSubmit").isEnabled());
         });
     }
@@ -160,7 +160,7 @@ class PracticePanelTest {
             AtomicInteger next = new AtomicInteger();
             panel.setTutorAction(event::set);
             panel.setNextAction(next::incrementAndGet);
-            panel.render(answered(1, 0, 0));
+            startWith(panel, answered(1, 0, 0));
             String feedback = text(panel, "practiceFeedback").getText();
             assertTrue(feedback.startsWith("Incorrect."));
             assertTrue(feedback.contains("Your answer: A meeting"));
@@ -170,14 +170,15 @@ class PracticePanelTest {
             assertEquals(EVENT, event.get());
             click(panel, "practiceNext");
             assertEquals(1, next.get());
-            panel.render(answered(1, 0, 0));
+            UUID nextRequest = panel.activeRequestId();
+            panel.render(nextRequest, answered(1, 0, 0));
             assertFalse(button(panel, "practiceNext").isEnabled());
-            panel.render(unanswered(2, 0));
+            panel.render(nextRequest, unanswered(2, 0));
             assertFalse(button(panel, "practiceTutor").isEnabled());
             assertFalse(text(panel, "practiceFeedback").isVisible());
             assertTrue(option(panel, 1).isEnabled());
             // A stale earlier feedback cannot replace question 2.
-            panel.render(answered(1, 0, 0));
+            panel.render(nextRequest, answered(1, 0, 0));
             assertEquals("Question 2 of 2", find(panel, "practiceProgress", JLabel.class).getText());
         });
     }
@@ -188,10 +189,10 @@ class PracticePanelTest {
             PracticePanel panel = new PracticePanel(topics());
             var calls = new AtomicInteger();
             panel.setNextAction(calls::incrementAndGet);
-            panel.render(answered(2, 2, 1));
+            startWith(panel, answered(2, 2, 1));
             assertEquals("Finish", button(panel, "practiceNext").getText());
             click(panel, "practiceNext");
-            panel.showError("Finish failed.");
+            panel.showError(panel.activeRequestId(), "Finish failed.");
             assertTrue(text(panel, "practiceFeedback").isVisible());
             assertEquals("Retry next", button(panel, "practiceNext").getText());
             click(panel, "practiceNext");
@@ -209,21 +210,21 @@ class PracticePanelTest {
             panel.setReturnAction(returns::incrementAndGet);
             PracticeSnapshot finished = new PracticeSnapshot(SESSION, 2, 2, null, null,
                     null, true, 1, List.of(REVIEWS));
-            panel.render(finished);
+            UUID finishRequest = startWith(panel, finished);
             assertFalse(button(panel, "practiceReport").isEnabled());
-            panel.renderResult(new PracticeResult(SESSION, 2, 1,
+            panel.renderResult(finishRequest, new PracticeResult(SESSION, 2, 1,
                     List.of(new TopicStats(REVIEWS, 2, 1))));
             assertTrue(text(panel, "practiceResult").getText().contains("1 / 2"));
             assertTrue(text(panel, "practiceResult").getText().contains("50%"));
             assertTrue(text(panel, "practiceTopicResults").getText().contains("1 / 2 correct"));
-            panel.render(finished); // repeated finished snapshots do not discard the full result
+            panel.render(finishRequest, finished); // repeated finished snapshots do not discard the full result
             click(panel, "practiceReport");
             click(panel, "practiceBack");
             assertEquals(1, reports.get());
             assertEquals(1, returns.get());
             click(panel, "practiceAgain");
-            panel.render(finished); // delayed updates from the previous session must not leave setup
-            panel.renderResult(new PracticeResult(SESSION, 2, 1,
+            panel.render(finishRequest, finished); // delayed updates from the previous session must not leave setup
+            panel.renderResult(finishRequest, new PracticeResult(SESSION, 2, 1,
                     List.of(new TopicStats(REVIEWS, 2, 1))));
             assertFalse(button(panel, "practiceReport").isEnabled());
             assertTrue(find(panel, "practiceDifficulty", JComboBox.class).isEnabled());
@@ -234,9 +235,9 @@ class PracticePanelTest {
     void emptyPoolShowsUsefulMessageAndNoFakeAccuracy() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             PracticePanel panel = new PracticePanel(topics());
-            panel.render(new PracticeSnapshot(SESSION, 0, 0, null, null, null,
+            UUID finishRequest = startWith(panel, new PracticeSnapshot(SESSION, 0, 0, null, null, null,
                     true, 0, List.of(REVIEWS)));
-            panel.renderResult(new PracticeResult(SESSION, 0, 0, List.of()));
+            panel.renderResult(finishRequest, new PracticeResult(SESSION, 0, 0, List.of()));
             String summary = text(panel, "practiceResult").getText();
             assertTrue(summary.contains("No questions available"));
             assertFalse(summary.contains("%"));
@@ -251,12 +252,14 @@ class PracticePanelTest {
             PracticePanel panel = new PracticePanel(topics());
             AtomicReference<String> spoken = new AtomicReference<>();
             panel.setReadAloudAction(spoken::set);
-            panel.render(unanswered(1, 0));
+            startWith(panel, unanswered(1, 0));
             click(panel, "practiceRead");
             assertTrue(spoken.get().contains("What is a peer review?"));
             assertTrue(spoken.get().contains("Option B: Examining work"));
             assertFalse(spoken.get().contains("Correct answer:"));
-            panel.render(answered(1, 1, 1));
+            panel.setAnswerAction(answer -> panel.render(answered(1, 1, answer)));
+            option(panel, 1).doClick(0);
+            click(panel, "practiceSubmit");
             click(panel, "practiceRead");
             assertTrue(spoken.get().contains("Correct answer: Examining work"));
         });
@@ -266,7 +269,7 @@ class PracticePanelTest {
     void keyboardLabelsScrollingAndTextScaleAreAccessible() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             PracticePanel panel = new PracticePanel(topics());
-            panel.render(unanswered(1, 0));
+            startWith(panel, unanswered(1, 0));
             JTextArea prompt = text(panel, "practiceQuestion");
             assertTrue(prompt.getLineWrap());
             assertNotNull(SwingUtilities.getAncestorOfClass(JScrollPane.class, prompt));
@@ -325,6 +328,85 @@ class PracticePanelTest {
         });
         assertEquals(1, analytics.report(profile).attempts());
         assertTrue(achievements.list(profile).stream().anyMatch(a -> a.id().equals("completed_practice")));
+    }
+
+    @Test
+    void delayedStartsSnapshotsResultsAndErrorsCannotReplaceOrUnlockNewerOperation() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            PracticePanel panel = new PracticePanel(topics());
+            panel.setStartAction((ranked, level, count) -> {});
+            panel.setAnswerAction(answer -> {});
+            UUID aSession = UUID.randomUUID(), bSession = UUID.randomUUID(), cSession = UUID.randomUUID();
+            click(panel, "practiceStart");
+            UUID a = panel.activeRequestId();
+            panel.render(a, new PracticeSnapshot(aSession, 0, 0, null, null, null,
+                    true, 0, List.of(REVIEWS)));
+            panel.showSetup();
+            click(panel, "practiceStart");
+            UUID b = panel.activeRequestId();
+            panel.render(b, new PracticeSnapshot(bSession, 1, 2, question(1), null, null,
+                    false, 0, List.of(REVIEWS)));
+            panel.showSetup();
+            click(panel, "practiceStart");
+            UUID c = panel.activeRequestId();
+            panel.render(a, new PracticeSnapshot(aSession, 0, 0, null, null, null,
+                    true, 0, List.of(REVIEWS)));
+            panel.renderResult(a, new PracticeResult(aSession, 0, 0, List.of()));
+            panel.showError(b, "Old error");
+            panel.showError("Unscoped late error");
+            assertEquals(c, panel.activeRequestId());
+            assertFalse(button(panel, "practiceStart").isEnabled());
+            panel.render(c, new PracticeSnapshot(cSession, 1, 2, question(1), null, null,
+                    false, 0, List.of(REVIEWS)));
+            option(panel, 1).doClick(0);
+            click(panel, "practiceSubmit");
+            UUID answer = panel.activeRequestId();
+            panel.render(b, new PracticeSnapshot(bSession, 2, 2, question(2), null, null,
+                    false, 0, List.of(REVIEWS)));
+            panel.showError(a, "Old error");
+            panel.render(answer, new PracticeSnapshot(bSession, 1, 2, question(1),
+                    new AnswerDto(1, 1, 1, true, 0), UUID.randomUUID(), false, 1, List.of(REVIEWS)));
+            assertEquals(answer, panel.activeRequestId());
+            assertFalse(button(panel, "practiceSubmit").isEnabled());
+            panel.showError(answer, "Retry");
+            click(panel, "practiceSubmit");
+            UUID retry = panel.activeRequestId();
+            panel.showError(answer, "Delayed first-attempt error");
+            assertEquals(retry, panel.activeRequestId());
+            assertFalse(button(panel, "practiceSubmit").isEnabled());
+            panel.render(retry, new PracticeSnapshot(cSession, 1, 2, question(1),
+                    new AnswerDto(1, 1, 1, true, 0), UUID.randomUUID(), false, 1, List.of(REVIEWS)));
+            assertNull(panel.activeRequestId());
+            assertTrue(text(panel, "practiceFeedback").isVisible());
+        });
+    }
+
+    @Test
+    void delayedUnansweredStartCannotWinRaceAgainstAnotherStart() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            PracticePanel panel = new PracticePanel(topics());
+            panel.setStartAction((ranked, level, count) -> {});
+            click(panel, "practiceStart");
+            UUID old = panel.activeRequestId();
+            panel.showSetup();
+            click(panel, "practiceStart");
+            UUID current = panel.activeRequestId();
+            panel.render(old, unanswered(1, 0));
+            assertEquals(current, panel.activeRequestId());
+            assertFalse(button(panel, "practiceStart").isEnabled());
+            panel.render(current, unanswered(1, 0));
+            assertNull(panel.activeRequestId());
+        });
+    }
+
+    private static UUID startWith(PracticePanel panel, PracticeSnapshot snapshot) {
+        AtomicReference<UUID> request = new AtomicReference<>();
+        panel.setStartAction((ranked, level, count) -> {
+            request.set(panel.activeRequestId());
+            panel.render(snapshot);
+        });
+        click(panel, "practiceStart");
+        return request.get();
     }
 
     private static JButton button(PracticePanel panel, String name) {
