@@ -103,7 +103,7 @@ class OnlineServerTest {
             SecureRandom random=new SecureRandom();RoomAuthenticator auth=new RoomAuthenticator(random,clock);
             RoomRegistry registry=new RoomRegistry(random,persistence);
             SessionEventCoordinator coordinator=new SessionEventCoordinator(learning,achievements,
-                    new CsvGameHistoryRepository(dir.resolve("Game.csv"),ZoneOffset.UTC),checkpoints,tournaments,io);
+                    new CsvGameHistoryRepository(dir.resolve("Game.csv"),ZoneOffset.UTC),checkpoints,WebLauncher.tournamentResults(tournaments),io);
             OnlineRoomService rooms=new OnlineRoomService(registry,factory,auth,coordinator,tournaments,persistence);
             RoomEventStream stream=new RoomEventStream(rooms);rooms.setEventStream(stream);
             WebProfileSessionService profiles=new WebProfileSessionService(new PlayerProfileRepository(dir.resolve("profiles"),clock),auth,dir.resolve("sessions.tsv"));

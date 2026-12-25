@@ -38,7 +38,21 @@ public final class OnlineRoomService implements AutoCloseable {
         }
     }
     private record MatchBinding(UUID tournamentId, UUID matchId) {}
-    private record Running(GameEngine engine, BotTurnRunner runner, Consumer<Result> listener) {}
+    // Keep the same adapter instance for attach and detach: the coordinator
+    // tracks sessions by identity, not by the engine's game ID alone.
+    record EngineSession(GameEngine engine) implements SessionEventCoordinator.Session {
+        EngineSession { Objects.requireNonNull(engine); }
+        @Override public boolean live() { return engine.live(); }
+        @Override public GameJournal journal() { return engine.journal(); }
+        @Override public Optional<Question> answeredQuestion(UUID eventId) {
+            return engine.answeredQuestion(eventId);
+        }
+        @Override public Optional<GameResult> finalResult() { return engine.finalResult(); }
+        @Override public void addListener(Consumer<Result> listener) { engine.addListener(listener); }
+        @Override public void removeListener(Consumer<Result> listener) { engine.removeListener(listener); }
+    }
+    private record Running(GameEngine engine, EngineSession session,
+                           BotTurnRunner runner, Consumer<Result> listener) {}
 
     private final RoomRegistry registry;
     private final EngineFactory factory;
@@ -324,7 +338,8 @@ public final class OnlineRoomService implements AutoCloseable {
         if (closed) throw new IllegalStateException("Room service closed.");
         GameEngine engine = engine(room);
         if (terminal(engine.snapshot()) || running.containsKey(room.code())) return;
-        coordinator.attach(engine);
+        EngineSession session = new EngineSession(engine);
+        coordinator.attach(session);
         BotTurnRunner runner = new BotTurnRunner(botExecutor, Map.of(BotLevel.EASY, new EasyBotPolicy(),
                 BotLevel.MEDIUM, new TacticalBotPolicy(BotLevel.MEDIUM),
                 BotLevel.HARD, new TacticalBotPolicy(BotLevel.HARD)), new Random());
@@ -336,7 +351,7 @@ public final class OnlineRoomService implements AutoCloseable {
                 else runner.onResult(result);
             }
         };
-        running.put(room.code(), new Running(engine, runner, listener));
+        running.put(room.code(), new Running(engine, session, runner, listener));
         engine.addListener(listener);
         runner.start(engine);
     }
@@ -346,7 +361,7 @@ public final class OnlineRoomService implements AutoCloseable {
         if (value == null) return;
         value.runner().stop();
         value.engine().removeListener(value.listener());
-        coordinator.detach(value.engine());
+        coordinator.detach(value.session());
     }
 
     private static void system(GameEngine engine, CommandType action) {

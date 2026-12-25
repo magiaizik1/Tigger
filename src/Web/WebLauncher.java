@@ -59,7 +59,7 @@ public final class WebLauncher implements AutoCloseable {
         RoomRegistry registry=new RoomRegistry(random,persistence);
         io=Executors.newSingleThreadExecutor(task->{Thread t=new Thread(task,"tigger-web-storage");t.setDaemon(true);return t;});
         SessionEventCoordinator coordinator=new SessionEventCoordinator(learning,achievements,
-                new CsvGameHistoryRepository(Path.of("Game.csv"),ZoneOffset.UTC),checkpoints,tournaments,io);
+                new CsvGameHistoryRepository(Path.of("Game.csv"),ZoneOffset.UTC),checkpoints,tournamentResults(tournaments),io);
         OnlineRoomService rooms=new OnlineRoomService(registry,factory,auth,coordinator,tournaments,persistence);
         try{
             rooms.restoreSavedRooms();
@@ -70,6 +70,26 @@ public final class WebLauncher implements AutoCloseable {
                     new TutorService(new OfflineTutorProvider(corpus)),learning,achievements,tournaments,questions,
                     factory,new ReplayService(factory,journals));
         }catch(RuntimeException failure){rooms.close();io.shutdownNow();io=null;throw failure;}
+    }
+
+    /**
+     * Resolve completed games against durable match bindings. Normal games
+     * have no tournament binding; a repeated completion is idempotent in
+     * TournamentService, including after a server restart.
+     */
+    static SessionEventCoordinator.TournamentResults tournamentResults(TournamentService tournaments) {
+        Objects.requireNonNull(tournaments);
+        return (gameId, rankedProfiles) -> {
+            for (var tournament : tournaments.list()) {
+                for (var match : tournament.matches()) {
+                    if (gameId.equals(match.gameId())) {
+                        tournaments.recordResult(tournament.tournamentId(), match.matchId(),
+                                gameId, rankedProfiles);
+                        return;
+                    }
+                }
+            }
+        };
     }
 
     public synchronized void stop(){
