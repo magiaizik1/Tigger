@@ -81,7 +81,7 @@ class TutorialControllerTest {
         assertStep(SETUP, tutorial.start());
         GameSnapshot second = tutorial.demoSnapshot();
         assertNotEquals(first.gameId(), second.gameId());
-        assertEquals(0, second.version());
+        assertTrue(second.version() > first.version());
         assertEquals(first.cells(), second.cells());
         assertTrue(second.tokens().stream().allMatch(t -> t.state() == TokenState.CASTLE));
     }
@@ -137,6 +137,28 @@ class TutorialControllerTest {
     }
 
     @Test
+    void neverAcceptedRollFromOldCheckpointIsRejectedAfterBackAndRestart() {
+        tutorial.start();
+        tutorial.advance(null);
+        Command delayedBeforeBack = command(ROLL, null);
+        assertStep(CHOOSE_TOKEN, act(ROLL, null));
+        assertStep(TutorialStep.ROLL, tutorial.back());
+        GameSnapshot afterBack = tutorial.demoSnapshot();
+        assertNotEquals(delayedBeforeBack.expectedVersion(), afterBack.version());
+        assertStep(TutorialStep.ROLL, tutorial.advance(delayedBeforeBack));
+        assertEquals(afterBack, tutorial.demoSnapshot());
+
+        Command delayedBeforeRestart = command(ROLL, null);
+        tutorial.start();
+        tutorial.advance(null);
+        GameSnapshot afterRestart = tutorial.demoSnapshot();
+        assertNotEquals(delayedBeforeRestart.expectedVersion(), afterRestart.version());
+        assertStep(TutorialStep.ROLL, tutorial.advance(delayedBeforeRestart));
+        assertEquals(afterRestart, tutorial.demoSnapshot());
+        assertStep(CHOOSE_TOKEN, act(ROLL, null));
+    }
+
+    @Test
     void backRestoresAnExactCheckpointAndAllowsDifferentLegalChoices() {
         tutorial.start();
         tutorial.advance(null);
@@ -147,9 +169,10 @@ class TutorialControllerTest {
 
         assertStep(MOVE, tutorial.back());
         assertEquals(TokenState.COMMON_PATH, token(tutorial.demoSnapshot(), 1).state());
-        assertEquals(2, tutorial.demoSnapshot().version());
+        assertTrue(tutorial.demoSnapshot().version() > choose.version());
         assertStep(CHOOSE_TOKEN, tutorial.back());
-        assertEquals(choose, tutorial.demoSnapshot());
+        assertTrue(tutorial.demoSnapshot().version() > choose.version());
+        assertEquals(choose, TutorialController.withVersion(tutorial.demoSnapshot(), choose.version()));
 
         assertStep(MOVE, act(SELECT_TOKEN, 4));
         assertEquals(TokenState.CASTLE, token(tutorial.demoSnapshot(), 1).state());
@@ -221,7 +244,8 @@ class TutorialControllerTest {
         assertTrue(next.instruction().contains("Captured!"));
         assertNotEquals(before.gameId(), tutorial.demoSnapshot().gameId());
         assertStep(BLOCK_CAPTURE, tutorial.back());
-        assertEquals(before, tutorial.demoSnapshot());
+        assertTrue(tutorial.demoSnapshot().version() > before.version());
+        assertEquals(before, TutorialController.withVersion(tutorial.demoSnapshot(), before.version()));
     }
 
     @Test
