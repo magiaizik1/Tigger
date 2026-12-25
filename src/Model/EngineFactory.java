@@ -45,12 +45,33 @@ public final class EngineFactory {
         return build(board, questions, streams, journal, new SessionTime(monotonic, true)).engine();
     }
 
-    /** Restore the exact saved version; the host may journal a PAUSE before exposing it. */
+    /** Restore the exact saved version and its original clock state. */
     public GameEngine restore(GameJournal journal) {
+        return restore(journal, false);
+    }
+
+    /** Restore a local game paused, without charging time for reconstruction or the automatic PAUSE. */
+    GameEngine restorePaused(GameJournal journal) {
+        return restore(journal, true);
+    }
+
+    private GameEngine restore(GameJournal journal, boolean pauseOnRestore) {
         Objects.requireNonNull(journal);
         GameJournal source = journal.copyThrough(journal.entries().size());
         Reconstruction restored = reconstruct(source, source.entries().size(), frame -> {});
         GameSnapshot state = restored.engine().snapshot();
+        if (pauseOnRestore) {
+            if (state.abandoned() || state.phase() == TurnPhase.GAME_FINISHED)
+                throw new IllegalStateException("Completed games are replay-only.");
+            if (!state.paused()) {
+                // SessionTime is still frozen. Record a real PAUSE at exactly the
+                // saved elapsed time, before switching to the live time source.
+                Result result = restored.engine().dispatch(new Command(UUID.randomUUID(), state.version(), null,
+                        CommandType.PAUSE, null, null));
+                if (!result.accepted()) throw new IllegalStateException("Could not pause restored game.");
+                state = result.snapshot();
+            }
+        }
         restored.time().start();
         restored.clock().restore(state.elapsedMillis(), state.paused(),
                 state.abandoned() || state.phase() == TurnPhase.GAME_FINISHED);
