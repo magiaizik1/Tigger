@@ -1,5 +1,8 @@
 package Tests;
 
+import java.time.Instant;
+import java.util.UUID;
+
 import Controller.QuestionAdminController;
 import Model.*;
 import View.*;
@@ -54,6 +57,30 @@ class AdminSuggestionPanelTest {
     @AfterEach void close() throws Exception {
         release.countDown();
         edt(controller::handleLogout);
+    }
+
+    @Test void coverageCombinesPlayersWithoutExposingIdentifiersAndClearsOnLogout() throws Exception {
+        var analytics = new LearningAnalyticsService(dir.resolve("learning.db"));
+        var gameId = UUID.randomUUID();
+        var first = UUID.randomUUID();
+        var second = UUID.randomUUID();
+        for (var profile : List.of(first, second)) {
+            analytics.record(new LearningContracts.AnswerAttempt(UUID.randomUUID(), gameId, profile,
+                    7, TopicId.REVIEWS, Difficulty.EASY, profile.equals(first), false, Instant.EPOCH));
+        }
+        edt(() -> controller.handleSuggest(TopicId.REVIEWS, Difficulty.EASY));
+        await(() -> button(panel, "Use draft").isEnabled());
+        edt(() -> {
+            var coverage = find(panel, JTextArea.class, area ->
+                    "Anonymous topic coverage".equals(area.getAccessibleContext().getAccessibleName()));
+            assertTrue(coverage.getText().contains("1/2 correct"));
+            for (var id : List.of(first, second, gameId))
+                assertFalse(coverage.getText().contains(id.toString()));
+            controller.handleLogout();
+            assertFalse(coverage.getText().contains("1/2 correct"));
+            assertFalse(button(panel, "Use draft").isEnabled());
+            assertEquals(0, repo.writes);
+        });
     }
 
     @Test void changingDifficultyClearsPreviousCoverageUntilNextRequest() throws Exception {
