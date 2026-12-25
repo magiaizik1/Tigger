@@ -379,9 +379,33 @@ public final class Main {
         private long navigation;
         private boolean working, closed;
         private JDialog tutorDialog;
-        private UUID tutorEvent;
+        private GameTutorContext gameTutorContext;
+        private SwingWorker<Model.LearningContracts.TutorReply, Void> practiceTutorJob;
+
+        // An ANSWERED event can remain on later snapshots. The acknowledged question
+        // occurrence (not just the answer ID) is the lifetime of the game tutor.
+        private record GameTutorContext(UUID game, UUID occurrence, PlayerColor actor, UUID answer) {
+            static GameTutorContext from(GameSnapshot snapshot) {
+                if (snapshot == null || snapshot.paused() || snapshot.abandoned()
+                        || snapshot.phase() == TurnPhase.GAME_FINISHED
+                        || snapshot.lastAnswerEventId() == null || snapshot.lastAnswer() == null
+                        || !snapshot.allowedCommands().contains(CommandType.ACK)) return null;
+                PendingDto pending = snapshot.pending();
+                if (pending == null || pending.type() != PendingEventType.QUESTION || !pending.requiresAck()
+                        || pending.question() != null && pending.question().id() != snapshot.lastAnswer().questionId()
+                        || snapshot.players().stream().noneMatch(player -> player.color() == pending.actor()
+                                && player.kind() == PlayerKind.HUMAN)) return null;
+                return new GameTutorContext(snapshot.gameId(), pending.eventId(), pending.actor(),
+                        snapshot.lastAnswerEventId());
+            }
+        }
 
         DesktopBonus(QuestionRepository questions, GameHistoryRepository history, CourseCorpus corpus, Path root) {
+            this(questions, history, corpus, root, new TutorService(new OfflineTutorProvider(corpus)));
+        }
+
+        DesktopBonus(QuestionRepository questions, GameHistoryRepository history, CourseCorpus corpus, Path root,
+                     TutorService tutor) {
             this.questions = Objects.requireNonNull(questions);
             this.corpus = Objects.requireNonNull(corpus);
             Clock clock = Clock.systemUTC();
@@ -392,7 +416,7 @@ public final class Main {
             factory = new EngineFactory(questions, clock, System::nanoTime, learning);
             replays = new ReplayService(factory, saves);
             tournaments = new TournamentService(root.resolve("tournaments"), factory, achievements);
-            tutor = new TutorService(new OfflineTutorProvider(corpus));
+            this.tutor = Objects.requireNonNull(tutor);
             preferences = new AccessibilityPreferences(root.resolve("access.properties"));
             preferences.load();
             access = new AccessibilityCoordinator(preferences, speech, sound);
@@ -426,9 +450,8 @@ public final class Main {
             controller.configureBonus(factory, bots, coordinator, result -> {
                 access.onGameSnapshot(result.snapshot(), result.events());
                 access.applyQuestionScale(eventHost);
-                if (tutorDialog != null && (result.snapshot().paused()
-                        || result.snapshot().pending() == null
-                        || !Objects.equals(tutorEvent, result.snapshot().lastAnswerEventId()))) closeTutorDialog();
+                if (gameTutorContext != null
+                        && !gameTutorContext.equals(GameTutorContext.from(result.snapshot()))) closeTutorDialog();
             });
 
             setup.enableSessions();
@@ -671,6 +694,9 @@ public final class Main {
             UUID request = practicePanel.activeRequestId();
             PracticeSession session = practice;
             if (session == null) { practicePanel.showError(request, "Start a practice session first."); return; }
+            // Next invalidates the current feedback immediately, not when the
+            // background operation finishes. On failure the user can reopen it.
+            closeTutorDialog();
             work(() -> {
                 PracticeSnapshot snapshot = action.apply(session);
                 return new PracticeView(snapshot, snapshot.finished() ? session.result() : null);
@@ -687,7 +713,6 @@ public final class Main {
         private TutorPanel newTutor(UUID eventId, Question q) {
             closeTutorDialog();
             TutorPanel panel = new TutorPanel();
-            tutorEvent = eventId;
             tutorDialog = new JDialog(frame, "Ask Tutor", Dialog.ModalityType.MODELESS);
             tutorDialog.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
             tutorDialog.setContentPane(panel);
@@ -705,40 +730,76 @@ public final class Main {
             return panel;
         }
 
+        private boolean currentGameTutor(JDialog dialog, GameTutorContext context) {
+            return tutorDialog == dialog && context.equals(gameTutorContext)
+                    && context.equals(GameTutorContext.from(controller.bonusSnapshot()));
+        }
+
         private void openGameTutor(UUID eventId) {
+            GameTutorContext context = GameTutorContext.from(controller.bonusSnapshot());
+            if (context == null || !context.answer().equals(eventId)) return;
             var question = controller.bonusAnsweredQuestion(eventId);
             if (question.isEmpty()) { error("This answer is no longer available."); return; }
             TutorPanel panel = newTutor(eventId, question.get());
-            panel.setRequestAction((requestId, request) -> questionController.askTutor(request, tutor,
-                    controller::bonusAnsweredQuestion, reply -> panel.appendReply(requestId, reply),
-                    message -> panel.showRequestError(requestId, message)));
-            tutorDialog.setVisible(true);
+            JDialog dialog = tutorDialog;
+            gameTutorContext = context;
+            panel.setRequestAction((requestId, request) -> {
+                if (!currentGameTutor(dialog, context)) return;
+                questionController.askTutor(request, tutor, controller::bonusAnsweredQuestion,
+                        reply -> { if (currentGameTutor(dialog, context)) panel.appendReply(requestId, reply); },
+                        message -> { if (currentGameTutor(dialog, context)) panel.showRequestError(requestId, message); });
+            });
+            dialog.setVisible(true);
+        }
+
+        private boolean currentPracticeTutor(JDialog dialog, PracticeSession session, UUID eventId) {
+            return tutorDialog == dialog && practice == session && !working
+                    && eventId.equals(session.lastAnswerEventId());
         }
 
         private void openPracticeTutor(UUID eventId) {
             PracticeSession session = practice;
-            if (session == null || !eventId.equals(session.lastAnswerEventId())) return;
+            if (session == null || working || closed || !eventId.equals(session.lastAnswerEventId())) return;
             Question q = session.answeredQuestion(eventId).orElseThrow();
             UUID user = practiceProfile;
             TutorPanel panel = newTutor(eventId, q);
             JDialog dialog = tutorDialog;
-            panel.setRequestAction((requestId, request) -> new SwingWorker<Model.LearningContracts.TutorReply, Void>() {
-                @Override protected Model.LearningContracts.TutorReply doInBackground() { return tutor.ask(user, q, request); }
-                @Override protected void done() {
-                    if (tutorDialog != dialog || practice != session) return;
-                    try { panel.appendReply(requestId, get()); }
-                    catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); panel.showRequestError(requestId, "Interrupted."); }
-                    catch (ExecutionException failure) { panel.showRequestError(requestId, "Could not load the explanation."); }
-                }
-            }.execute());
+            panel.setRequestAction((requestId, request) -> {
+                if (!currentPracticeTutor(dialog, session, eventId)) return;
+                practiceTutorJob = new SwingWorker<>() {
+                    @Override protected Model.LearningContracts.TutorReply doInBackground() {
+                        return tutor.ask(user, q, request);
+                    }
+                    @Override protected void done() {
+                        if (practiceTutorJob != this || isCancelled()) return;
+                        practiceTutorJob = null;
+                        if (!currentPracticeTutor(dialog, session, eventId)) return;
+                        try { panel.appendReply(requestId, get()); }
+                        catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt(); panel.showRequestError(requestId, "Interrupted.");
+                        } catch (ExecutionException failure) {
+                            panel.showRequestError(requestId, "Could not load the explanation.");
+                        }
+                    }
+                };
+                practiceTutorJob.execute();
+            });
             dialog.setVisible(true);
         }
 
         private void closeTutorDialog() {
             if (questionController != null) questionController.closeTutor();
+            var job = practiceTutorJob;
+            practiceTutorJob = null;
+            if (job != null) job.cancel(true);
             var dialog = tutorDialog;
-            tutorDialog = null; tutorEvent = null;
-            if (dialog != null) dialog.dispose();
+            tutorDialog = null; gameTutorContext = null;
+            if (dialog != null) {
+                // Invalidate the panel's conversation and per-request ID even if
+                // a non-interruptible service finishes after the window was closed.
+                if (dialog.getContentPane() instanceof TutorPanel panel) panel.reset();
+                dialog.dispose();
+            }
         }
 
         private void tutorialAction(Supplier<TutorialState> action) {
