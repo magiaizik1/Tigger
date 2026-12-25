@@ -1,6 +1,9 @@
 // Views consume server DTOs only. The caller owns authentication and game rules.
 const sessions = new WeakMap();
 const questions = new WeakMap();
+// game.js mounts the tutor synchronously from the confirmed feedback button.
+// Its request callback owns the ANSWERED id and checks it before and after HTTP.
+const openingFeedback = new WeakMap();
 
 // LAN games can run over HTTP where randomUUID is not exposed.
 function conversationId() {
@@ -125,7 +128,11 @@ export function renderAnswerFeedback(root, answerDto, onAskTutor) {
     status.textContent = (correct ? 'Correct! ' : 'Incorrect. ') + 'Correct answer: '
         + 'ABCD'[correctIndex] + '. ' + state.options[correctIndex] + ' • Movement: ' + movementDelta;
     if (onAskTutor) button(state.panel, 'Ask Tutor', () => {
-        if (root.contains(state.panel)) onAskTutor();
+        if (!root.contains(state.panel)) return;
+        const doc = root.ownerDocument;
+        openingFeedback.set(doc, () => root.contains(state.panel));
+        try { onAskTutor(); }
+        finally { openingFeedback.delete(doc); }
     });
 }
 
@@ -138,7 +145,8 @@ export function renderTutorReply(root, reply) {
     return block;
 }
 
-// Supply the confirmed ANSWERED event via root.dataset.eventId or open(eventId).
+// Standalone callers supply the confirmed id via dataset.eventId or open(id).
+// A game-bound callback adds the id itself, without exposing it in the DOM.
 export function mountTutor(root, ask, onClose) {
     const panel = section(root, 'Ask Tutor');
     const log = element(panel, 'div');
@@ -152,11 +160,15 @@ export function mountTutor(root, ask, onClose) {
     const send = element(form, 'button', 'Send');
     send.type = 'submit';
     const session = {};
-    const active = () => sessions.get(root) === session && root.contains(panel);
+    const active = () => sessions.get(root) === session && root.contains(panel)
+        && (!session.feedbackActive || session.feedbackActive());
     function open(eventId) {
         if (!eventId || !root.contains(panel)) throw new Error('An answered event is required.');
+        begin(eventId);
+    }
+    function begin(eventId, feedbackActive) {
         sessions.set(root, session);
-        Object.assign(session, {eventId, conversationId: conversationId(), busy: false});
+        Object.assign(session, {eventId, feedbackActive, conversationId: conversationId(), busy: false});
         log.replaceChildren();
         status.textContent = '';
         input.value = '';
@@ -170,7 +182,9 @@ export function mountTutor(root, ask, onClose) {
         session.busy = input.disabled = send.disabled = true;
         status.textContent = 'Looking up course material…';
         try {
-            const reply = await ask({conversationId, eventId, message});
+            const request = {conversationId, message};
+            if (eventId) request.eventId = eventId;
+            const reply = await ask(request);
             if (!current()) return;
             if (reply.conversationId !== conversationId) throw new Error();
             element(log, 'p', 'You: ' + message);
@@ -202,7 +216,9 @@ export function mountTutor(root, ask, onClose) {
     }
     button(panel, 'Close', close);
     input.disabled = send.disabled = true;
+    const feedbackActive = openingFeedback.get(root.ownerDocument);
     if (root.dataset.eventId) open(root.dataset.eventId);
+    else if (feedbackActive?.()) begin(undefined, feedbackActive);
     return {open, close};
 }
 
