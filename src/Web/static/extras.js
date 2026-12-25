@@ -94,13 +94,51 @@ function panel(parent, heading) {
     return section;
 }
 function announce(ctx, message) { ctx.status.textContent = message; }
+// Preserve semantic focus across disabling controls and replacing DOM nodes.
+const focusSelector = 'button,input,select,textarea,a,[tabindex]';
+function focusKey(node) {
+    if (node.dataset?.focusKey) return 'key:' + node.dataset.focusKey;
+    if (node.id) return 'id:' + node.id;
+    if (node.name) return 'name:' + node.name;
+    const label = node.getAttribute('aria-label') || node.textContent?.trim();
+    return label ? node.tagName + ':' + label : null;
+}
+function captureFocus(container) {
+    const node = container.ownerDocument.activeElement;
+    if (!node || !container.contains(node)) return null;
+    const key = focusKey(node);
+    const matches = Array.from(container.querySelectorAll(focusSelector)).filter(el => focusKey(el) === key);
+    return {node, key, index: Math.max(0, matches.indexOf(node))};
+}
+function restoreFocus(container, saved) {
+    if (!saved) return;
+    const doc = container.ownerDocument;
+    const active = doc.activeElement;
+    // Never steal focus if the user moved to a different enabled control.
+    if (active && active !== saved.node && active !== doc.body && active !== doc.documentElement
+            && active.isConnected && !active.disabled) return;
+    if (container.contains(saved.node) && !saved.node.disabled) {
+        saved.node.focus({preventScroll:true});
+        return;
+    }
+    const matches = Array.from(container.querySelectorAll(focusSelector)).filter(node =>
+        saved.key !== null && focusKey(node) === saved.key);
+    const replacement = matches[saved.index];
+    if (replacement && !replacement.disabled) {
+        replacement.focus({preventScroll:true});
+        return;
+    }
+    const heading = container.querySelector('h2,h3');
+    if (heading) {
+        heading.tabIndex = -1;
+        heading.focus({preventScroll:true});
+    }
+}
 function renderInto(container, render) {
-    const focused = container.ownerDocument.activeElement;
-    const key = container.contains(focused) ? focused?.dataset.focusKey : null;
+    const saved = captureFocus(container);
     container.replaceChildren();
     render();
-    if (key) Array.from(container.querySelectorAll('[data-focus-key]'))
-        .find(node => node.dataset.focusKey === key && !node.disabled)?.focus({preventScroll: true});
+    restoreFocus(container, saved);
 }
 function installStyle(doc) {
     if (doc.getElementById('tigger-extras-style')) return;
@@ -149,7 +187,7 @@ function screen(root, api, heading) {
     const body = element(frame, 'div', undefined, 'extras-screen');
     const controller = new AbortController();
     const cleanups = [];
-    let busy = false;
+    let busy = false, operationEpoch = 0;
     const storedId = api.getProfileSession?.()?.profile?.profileId ?? getStorage(PROFILE_KEY)?.profile?.profileId;
     let access = loadAccessProfile(validId(storedId) ? storedId : null);
     const disabled = new Map();
@@ -168,7 +206,7 @@ function screen(root, api, heading) {
     }
     applyAccessProfile(root, access);
     const ctx = {
-        frame, body, status, alive, get busy() { return busy; }, get access() { return access; },
+        frame, body, status, alive, get busy() { return busy; }, get operationEpoch() { return operationEpoch; }, get access() { return access; },
         request: async (path, method = 'GET', value = null, token = null) => {
             if (!alive()) throw new DOMException('Screen closed.', 'AbortError');
             const result = await api.request(path, method, value, token, {signal: controller.signal});
@@ -177,7 +215,10 @@ function screen(root, api, heading) {
         },
         run: async (work, {message = 'Loading…', onError} = {}) => {
             if (!alive() || busy) return false;
+            // Disable may immediately blur the active control in a real browser.
+            const savedFocus = captureFocus(frame);
             busy = true;
+            operationEpoch++;
             lock();
             announce(ctx, message);
             try {
@@ -192,7 +233,10 @@ function screen(root, api, heading) {
                 return false;
             } finally {
                 busy = false;
-                if (alive()) unlock();
+                if (alive()) {
+                    unlock();
+                    restoreFocus(frame, savedFocus);
+                }
             }
         },
         setOwner(profileId) {
@@ -380,12 +424,42 @@ function practiceSnapshot(snapshot) {
     return snapshot;
 }
 
+// Persist only a pending selection and its session/question identity, never
+// an answer key or token. Memory supports remounts when storage is unavailable.
+const pendingPracticeAnswers = new Map();
+const recentPracticeIds = new Map();
 export function mountPractice(root, api, onTutor, onReport, options = {}) {
     const ctx = screen(root, api, 'Practice');
     let profile = null, topics = [], ranked = [], current = null, tutorHandle;
     let lockedAnswer = null, difficulty = 'MEDIUM', count = 5;
     const seen = new Set(), stats = new Map();
     const storageKey = () => 'tigger.practice.id.' + profile.profileId;
+    const pendingKey = () => 'tigger.practice.pending.' + profile.profileId;
+    function readPending() {
+        const pending = pendingPracticeAnswers.get(profile.profileId) ?? getStorage(pendingKey());
+        return validId(pending?.sessionId) && int(pending.questionNumber) && pending.questionNumber > 0
+            && int(pending.questionId) && int(pending.index) && pending.index < 4 ? pending : null;
+    }
+    function savePending(value) {
+        if (value) pendingPracticeAnswers.set(profile.profileId, value);
+        else pendingPracticeAnswers.delete(profile.profileId);
+        putStorage(pendingKey(), value);
+    }
+    function syncPending(snapshot, fresh) {
+        const pending = readPending();
+        if (!pending) { lockedAnswer = null; return; }
+        if ((fresh && pending.sessionId !== snapshot.sessionId)
+                || (pending.sessionId === snapshot.sessionId && (snapshot.finished
+                    || snapshot.questionNumber > pending.questionNumber
+                    || (snapshot.questionNumber === pending.questionNumber && snapshot.lastAnswer)))) {
+            savePending(null);
+            lockedAnswer = null;
+            return;
+        }
+        lockedAnswer = pending.sessionId === snapshot.sessionId
+            && pending.questionNumber === snapshot.questionNumber
+            && pending.questionId === snapshot.question?.id ? pending.index : null;
+    }
     const route = () => '/api/practice/' + pathId(current.sessionId);
     function closeTutor() { if (tutorHandle) { tutorHandle.close(); tutorHandle = null; } }
     ctx.onDestroy(closeTutor);
@@ -396,7 +470,7 @@ export function mountPractice(root, api, onTutor, onReport, options = {}) {
                 || (current.finished && !snapshot.finished)
                 || (snapshot.questionNumber === current.questionNumber && current.lastAnswer
                     && !snapshot.lastAnswer && !snapshot.finished))) throw new TypeError('Stale practice response.');
-        if (fresh) { seen.clear(); stats.clear(); lockedAnswer = null; }
+        if (fresh) { seen.clear(); stats.clear(); }
         if (snapshot.lastAnswer && !seen.has(snapshot.lastAnswerEventId)) {
             seen.add(snapshot.lastAnswerEventId);
             const row = stats.get(snapshot.question.topic) ?? {attempts: 0, correct: 0};
@@ -404,9 +478,10 @@ export function mountPractice(root, api, onTutor, onReport, options = {}) {
             if (snapshot.lastAnswer.correct) row.correct++;
             stats.set(snapshot.question.topic, row);
         }
-        if (snapshot.lastAnswer || current?.questionNumber !== snapshot.questionNumber || snapshot.finished) lockedAnswer = null;
+        syncPending(snapshot, fresh);
         closeTutor();
         current = snapshot;
+        recentPracticeIds.set(profile.profileId, snapshot.sessionId);
         putStorage(storageKey(), snapshot.sessionId);
         draw();
     }
@@ -417,7 +492,11 @@ export function mountPractice(root, api, onTutor, onReport, options = {}) {
         renderInto(ctx.body, () => {
             const section = panel(ctx.body, 'Start practice');
             const form = element(section, 'form');
-            mountTopicPicker(element(form, 'div'), topics, ranked, selection => { ranked = selection; });
+            const topicHost = element(form, 'div');
+            mountTopicPicker(topicHost, topics, ranked, selection => { ranked = selection; });
+            topicHost.querySelectorAll('select').forEach((control,i) => {
+                control.dataset.focusKey = 'practice-topic-' + i;
+            });
             const level = select(form, 'Difficulty', 'difficulty', DIFFICULTIES, difficulty);
             const length = select(form, 'Number of questions', 'count', ['5','10','15'], String(count));
             element(form, 'p', 'No timer. If fewer questions are available, the session uses the available pool.');
@@ -430,12 +509,18 @@ export function mountPractice(root, api, onTutor, onReport, options = {}) {
                 void ctx.run(async () => setSnapshot(await ctx.request('/api/practice', 'POST',
                     {topics: [...ranked], difficulty, count}), true), {message: 'Starting practice…'});
             });
-            const saved = getStorage(storageKey());
+            const saved = recentPracticeIds.get(profile.profileId) ?? getStorage(storageKey());
             if (validId(saved)) button(section, 'Resume last practice', () => {
-                void ctx.run(async () => setSnapshot(await ctx.request('/api/practice/' + saved), true),
+                void ctx.run(async () => {
+                    const resumed = practiceSnapshot(await ctx.request('/api/practice/' + saved));
+                    if (resumed.sessionId !== saved) throw new TypeError('Practice session changed.');
+                    setSnapshot(resumed, true);
+                },
                     {onError: error => {
                         if (authFailure(error) || error?.status === 404) {
+                            recentPracticeIds.delete(profile.profileId);
                             putStorage(storageKey(), null);
+                            if (readPending()?.sessionId === saved) savePending(null);
                             setup();
                             announce(ctx, 'The saved practice session is no longer available.');
                         }
@@ -458,6 +543,10 @@ export function mountPractice(root, api, onTutor, onReport, options = {}) {
                 || !int(index) || index >= 4 || (lockedAnswer !== null && lockedAnswer !== index)) return false;
         lockedAnswer = index;
         const questionNumber = current.questionNumber;
+        // Store BEFORE the request: persistence failure may leave a frozen
+        // selection on the server with no confirmed lastAnswer in its DTO.
+        savePending({sessionId:current.sessionId, questionNumber,
+            questionId:current.question.id, index});
         return ctx.run(async () => {
             try {
                 setSnapshot(await ctx.request(route() + '/answer', 'POST', {answerIndex: index, questionNumber}));
@@ -522,6 +611,9 @@ export function mountPractice(root, api, onTutor, onReport, options = {}) {
             // learning.js uses its own per-question feedback state; replay only the DTO
             // when rendering an already-confirmed answer, not the answer action.
             renderQuestion(question, q, answer, {textPercent: 100});
+            question.querySelectorAll('button').forEach((node,i) => {
+                node.dataset.focusKey = 'practice-question-' + current.sessionId + '-' + current.questionNumber + '-' + i;
+            });
             if (current.lastAnswer) renderAnswerFeedback(question, current.lastAnswer, () => showTutor(tutorHost));
             else if (lockedAnswer !== null) {
                 question.querySelectorAll('button').forEach((node, index) => { node.disabled = index !== lockedAnswer; });
@@ -740,6 +832,8 @@ function bracketRounds(matches) {
 export function mountTournament(root, api, onMatch) {
     const ctx = screen(root, api, 'Tournament');
     let profile = null, current = null, invite = null, poll = null;
+    const POLL_BASE_MS = 6000, POLL_MAX_MS = 60000;
+    let pollDelay = POLL_BASE_MS, polling = false, pollingAllowed = false, pollScope = 0;
     let selectedDifficulty = 'MEDIUM';
     const storageKey = () => 'tigger.tournament.id.' + profile.profileId;
     const inviteKey = id => 'tigger.tournament.invite.' + profile.profileId + '.' + id;
@@ -748,8 +842,52 @@ export function mountTournament(root, api, onMatch) {
     const isEntrant = () => current?.entrants.some(p => p.profileId === profile.profileId);
     const route = () => '/api/tournaments/' + pathId(current.tournamentId);
     const name = id => current.entrants.find(p => p.profileId === id)?.name ?? 'Unknown entrant';
-    function stopPoll() { if (poll !== null) { clearInterval(poll); poll = null; } }
+    function stopPoll() {
+        pollingAllowed = false;
+        pollScope++;
+        if (poll !== null) { clearTimeout(poll); poll = null; }
+    }
     ctx.onDestroy(stopPoll);
+    function schedulePoll() {
+        if (poll !== null || polling || !pollingAllowed || !current || !ctx.alive()
+                || current.status === 'FINISHED') return;
+        poll = setTimeout(pollOnce, pollDelay);
+    }
+    function accessLost(error) {
+        return authFailure(error) || error?.status === 404 || error?.status === 410;
+    }
+    async function pollOnce() {
+        poll = null;
+        if (!pollingAllowed || !current || !ctx.alive()) return;
+        if (ctx.busy || root.ownerDocument.visibilityState === 'hidden') { schedulePoll(); return; }
+        const id = current.tournamentId, scope = pollScope, epoch = ctx.operationEpoch;
+        // A foreground mutation, setup or navigation invalidates an older read.
+        const stillCurrent = () => ctx.alive() && pollingAllowed && pollScope === scope
+            && current?.tournamentId === id && !ctx.busy && ctx.operationEpoch === epoch;
+        polling = true;
+        try {
+            const snapshot = await ctx.request('/api/tournaments/' + id);
+            if (stillCurrent()) {
+                accept(snapshot,id);
+                pollDelay = POLL_BASE_MS;
+            }
+        } catch (error) {
+            if (stillCurrent()) {
+                if (accessLost(error)) {
+                    stopPoll();
+                    announce(ctx,'Tournament access was lost. Reopen it to continue.');
+                } else {
+                    // Transient or malformed responses do not end polling.
+                    // Retry-After can influence the delay within a bounded range.
+                    pollDelay = Math.min(POLL_MAX_MS, Math.max(pollDelay * 2,
+                        Number.isFinite(error?.retryAfterMs) ? error.retryAfterMs : 0));
+                }
+            }
+        } finally {
+            polling = false;
+            schedulePoll();
+        }
+    }
     function accept(value, expectedId = null, invitation = null) {
         const snapshot = tournamentSnapshot(value,expectedId);
         if (snapshot.hostProfileId !== profile.profileId && !snapshot.entrants.some(p => p.profileId === profile.profileId))
@@ -764,15 +902,19 @@ export function mountTournament(root, api, onMatch) {
         if (invitation !== null) putStorage(inviteKey(current.tournamentId),invitation);
         if (changed || invitation !== null) draw();
         if (current.status === 'FINISHED') stopPoll();
-        else if (poll === null) poll = setInterval(() => {
-            if (root.ownerDocument.visibilityState !== 'hidden' && current && ctx.alive() && !ctx.busy) refresh(true);
-        }, 6000);
+        else {
+            pollingAllowed = true;
+            pollDelay = POLL_BASE_MS;
+            schedulePoll();
+        }
     }
-    function refresh(background = false) {
+    function refresh() {
         if (!current) return;
         const id = current.tournamentId;
         void ctx.run(async () => accept(await ctx.request('/api/tournaments/' + id),id),
-            {message:background ? '' : 'Refreshing tournament…',onError:() => { if (background) stopPoll(); }});
+            {message:'Refreshing tournament…',onError:error => {
+                if (accessLost(error)) stopPoll();
+            }});
     }
     function join(id, code) {
         if (ctx.busy || !validId(id) || !validInvite(code)) {
