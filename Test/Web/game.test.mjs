@@ -276,3 +276,42 @@ test('accessibility failures do not prevent acceptance or replacing the reconnec
         assert.match(root.textContent,/Reconnected/);
     }finally{root.querySelector=query;delete live.textContent;}
 });
+
+test('initial render failure releases waiting and permits another command or reconnect',async()=>{
+    mount();await modulesReady();
+    const doc=root.ownerDocument, original=doc.createElement;
+    doc.createElement=function(tag){if(tag==='div')throw new Error('Render failed');return original.call(this,tag);};
+    try {
+        assert.equal(await dispatchCommand('ROLL'),false);
+        assert.equal(calls.length,0);
+        descendants(root).find(node=>node.dataset.focusKey==='reconnect').emit('click');
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(calls.length,0);
+    } finally {doc.createElement=original;}
+    assert.equal(await dispatchCommand('ROLL'),true);
+    assert.equal(calls.length,1);
+});
+
+test('final DOM update failure rolls back the live controls and focus and keeps the prior version',async()=>{
+    mount();await modulesReady();
+    const roll=descendants(root).find(node=>node.dataset.focusKey==='ROLL');
+    roll.focus();
+    const sidebar=descendants(root).find(n=>n.className==='game-sidebar');
+    const oldBoard=descendants(root).find(n=>n.className==='tigger-board');
+    const original=sidebar.replaceChild;
+    let injected=false;
+    sidebar.replaceChild=function(next,prior){
+        if(!injected && next.className==='dice-panel'){injected=true;throw new Error('DOM commit failed');}
+        return original.call(this,next,prior);
+    };
+    try{
+        assert.equal(poll.callback(room(2,{game:game(2,{activePlayer:'BLUE'})})),false);
+    }finally{sidebar.replaceChild=original;}
+    assert.equal(injected,true);
+    assert.equal(root.ownerDocument.activeElement,roll);
+    assert.equal(roll.isConnected,true);
+    assert.equal(oldBoard.isConnected,true);
+    assert.match(root.textContent,/Magi/);
+    assert.equal(await dispatchCommand('ROLL'),true);
+    assert.equal(calls[0].body.expectedVersion,1);
+});

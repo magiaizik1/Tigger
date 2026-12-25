@@ -68,15 +68,19 @@ public final class OnlineServer implements AutoCloseable {
         public PracticeAnswer(int answerIndex) { this(answerIndex, -1); }
     }
     public record PracticeNext(UUID answeredEventId) {}
-    public record TutorialStepRequest(Command command, String navigation, UUID tutorialId) {
-        public TutorialStepRequest(Command command, String navigation) { this(command, navigation, null); }
+    public record TutorialStepRequest(Command command, String navigation, UUID tutorialId, long expectedVersion) {
+        public TutorialStepRequest(Command command, String navigation) { this(command, navigation, null, -1); }
+        public TutorialStepRequest(Command command, String navigation, UUID tutorialId) {
+            this(command, navigation, tutorialId, command == null ? -1 : command.expectedVersion());
+        }
     }
+    public record TutorialReceipt(UUID tutorialId, TutorialState state, GameSnapshot demoSnapshot) {}
     public record TournamentStart(Difficulty difficulty) {}
     public record TournamentJoin(String inviteCode) {}
     public record Empty() {}
     public record ErrorResponse(String errorCode, String message, GameSnapshot snapshot) {}
     private record OwnedPractice(UUID owner, PracticeSession session) {}
-    private record OwnedTutorial(UUID id, TutorialController controller) {}
+    private record OwnedTutorial(UUID id, TutorialController controller, boolean completed) {}
 
     public OnlineServer(OnlineRoomService rooms, RoomEventStream stream, OnlineJsonCodec codec,
                         WebProfileSessionService profiles, TopicCatalog catalog, TutorService tutor,
@@ -344,12 +348,12 @@ public final class OnlineServer implements AutoCloseable {
             body(x, Empty.class);
             TutorialController controller = new TutorialController(factory);
             TutorialState state = controller.start();
-            OwnedTutorial instance = new OwnedTutorial(UUID.randomUUID(), controller);
+            OwnedTutorial instance = new OwnedTutorial(UUID.randomUUID(), controller, state.completed());
             synchronized (sessionLock(owner)) {
                 tutorials.put(owner, instance);
                 lastActivity.put(owner, System.nanoTime());
             }
-            return Map.of("tutorialId", instance.id(), "state", state, "demoSnapshot", controller.demoSnapshot());
+            return new TutorialReceipt(instance.id(), state, controller.demoSnapshot());
         }
         if (!p[3].equals("step")) throw new HttpFailure(404, "NOT_FOUND");
         TutorialStepRequest request = body(x, TutorialStepRequest.class);
@@ -359,12 +363,17 @@ public final class OnlineServer implements AutoCloseable {
                 throw new IllegalStateException("Tutorial replaced.");
             lastActivity.put(owner, System.nanoTime());
             TutorialController controller = instance.controller();
+            GameSnapshot demo = controller.demoSnapshot();
+            if (instance.completed() || demo == null || demo.version() != request.expectedVersion())
+                throw new IllegalStateException("Tutorial step has changed.");
             TutorialState state;
             if (request.command() != null && request.navigation() == null) state = controller.advance(request.command());
+            else if (request.command() == null && "NEXT".equals(request.navigation())) state = controller.advance(null);
             else if (request.command() == null && "BACK".equals(request.navigation())) state = controller.back();
             else if (request.command() == null && "SKIP".equals(request.navigation())) state = controller.skip();
             else throw new IllegalArgumentException();
-            return Map.of("tutorialId", instance.id(), "state", state, "demoSnapshot", controller.demoSnapshot());
+            if (state.completed()) tutorials.put(owner, new OwnedTutorial(instance.id(), controller, true));
+            return new TutorialReceipt(instance.id(), state, controller.demoSnapshot());
         }
     }
 

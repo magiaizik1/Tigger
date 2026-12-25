@@ -6,6 +6,9 @@ import Web.OnlineRoomService.LobbySpec;
 import java.io.*;
 import java.nio.channels.FileChannel;
 import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.function.Predicate;
+import java.util.function.ToIntFunction;
 import java.time.Instant;
 import java.util.*;
 
@@ -53,7 +56,7 @@ public final class RoomPersistence {
                 // Preserve the journal referenced by the previous manifest before
                 // updating the replay repository. Each manifest selects an immutable
                 // version, so a publication failure cannot invalidate an earlier save.
-                preservePrevious(data.code());
+                preservePrevious(data.code(), data.gameId());
                 versioned(data.gameId(), data.gameVersion()).save(journal);
                 write(data);
                 // The manifest is the commit point. A failed publication cannot
@@ -68,6 +71,23 @@ public final class RoomPersistence {
     public synchronized List<OnlineRoom> loadRooms() { return loadRooms(512); }
 
     public synchronized List<OnlineRoom> loadRooms(int limit) {
+        return loadRooms(limit, code -> true, owner -> limit);
+    }
+
+    /** Reserve even unreadable manifests: never allocate a code over existing saved data. */
+    synchronized boolean hasSavedCode(String code) {
+        try {
+            Files.readAttributes(file(code), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            return true;
+        } catch (NoSuchFileException missing) {
+            return false;
+        } catch (IOException failure) {
+            throw new StorageException("Could not check saved room code.", failure);
+        }
+    }
+
+    synchronized List<OnlineRoom> loadRooms(int limit, Predicate<String> includeCode,
+                                            ToIntFunction<UUID> remainingForOwner) {
         if (limit < 0) throw new IllegalArgumentException("Invalid room limit.");
         List<OnlineRoom> result = new ArrayList<>();
         try {
@@ -82,9 +102,15 @@ public final class RoomPersistence {
                 }
             }
             manifests.sort(Comparator.comparing(Manifest::activity).reversed().thenComparing(Manifest::code));
+            Map<UUID, Integer> selected = new HashMap<>();
             for (Manifest data : manifests) {
                 if (result.size() >= limit) break;
-                try { result.add(restore(data)); }
+                if (!includeCode.test(data.code()) ||
+                        selected.getOrDefault(data.owner(), 0) >= remainingForOwner.applyAsInt(data.owner())) continue;
+                try {
+                    result.add(restore(data));
+                    selected.merge(data.owner(), 1, Integer::sum);
+                }
                 catch (IOException | RuntimeException invalid) {
                     LOG.log(System.Logger.Level.WARNING, "Skipped invalid saved room manifest.");
                 }
@@ -185,11 +211,12 @@ public final class RoomPersistence {
         }
     }
 
-    private void preservePrevious(String code) {
+    private void preservePrevious(String code, UUID gameId) {
         Path previous = file(code);
-        if (!Files.exists(previous)) return;
+        if (!hasSavedCode(code)) return;
         try {
             Manifest old = read(previous);
+            if (!old.gameId().equals(gameId)) throw new IOException("Room code belongs to another saved game.");
             SavedGameRepository backup = versioned(old.gameId(), old.gameVersion());
             if (backup.load(old.gameId()).isEmpty()) backup.save(loadJournal(old));
         } catch (IOException e) {

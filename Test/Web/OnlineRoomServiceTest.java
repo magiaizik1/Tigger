@@ -87,6 +87,17 @@ class OnlineRoomServiceTest {
             assertEquals(2, guest.room().connected().size());
             assertThrows(IllegalStateException.class, () -> fixture.rooms.updateLobby(receipt.code(), owner.token(),
                     new OnlineRoomService.LobbySpec(Difficulty.HARD, 2, List.of())));
+            fixture.rooms.setReady(receipt.code(),owner.token(),true);
+            fixture.rooms.setReady(receipt.code(),guest.token(),true);
+            UUID gameId = fixture.rooms.start(receipt.code(),owner.token()).game().gameId();
+            fixture.rooms.leave(receipt.code(),owner.token());
+            fixture.rooms.leave(receipt.code(),guest.token());
+            fixture.rooms.save(receipt.code(),owner.token());
+            fixture.registry.remove(receipt.code());
+            assertEquals(gameId,fixture.rooms.reconnect(receipt.code(),owner.token()).game().gameId());
+            assertThrows(SecurityException.class, () -> fixture.rooms.join(receipt.code(),outsider));
+            assertTrue(fixture.tournaments.get(tournament).matches().stream().anyMatch(m ->
+                    m.matchId().equals(match.matchId()) && gameId.equals(m.gameId()) && receipt.code().equals(m.roomCode())));
         }
     }
 
@@ -122,24 +133,37 @@ class OnlineRoomServiceTest {
     }
 
     @Test void concurrentCreationAndShutdownCannotPublishAfterClose() throws Exception {
-        try (var fixture = new OnlineServerTest.Fixture(directory);
+        CountDownLatch allocating = new CountDownLatch(1), release = new CountDownLatch(1);
+        java.security.SecureRandom controlled = new java.security.SecureRandom() {
+            private boolean first = true;
+            @Override public int nextInt(int bound) {
+                if (first) {
+                    first = false;
+                    allocating.countDown();
+                    try { assertTrue(release.await(5, TimeUnit.SECONDS)); }
+                    catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw new AssertionError(interrupted); }
+                }
+                return super.nextInt(bound);
+            }
+        };
+        try (var fixture = new OnlineServerTest.Fixture(directory, List.of(), controlled);
              ExecutorService executor = Executors.newFixedThreadPool(2)) {
             var lobby = new OnlineRoomService.LobbySpec(Difficulty.EASY, 2, List.of());
-            CountDownLatch gate = new CountDownLatch(1);
-            var creating = executor.submit(() -> {
-                gate.await();
-                try { fixture.rooms.createRoom(lobby, human(UUID.randomUUID(), PlayerColor.RED)); }
-                catch (IllegalStateException closed) { assertEquals("Room service closed.", closed.getMessage()); }
-                return null;
-            });
-            var closing = executor.submit(() -> { gate.await(); fixture.rooms.close(); return null; });
-            gate.countDown();
-            creating.get(5, TimeUnit.SECONDS);
+            var creating = executor.submit(() -> fixture.rooms.createRoom(lobby, human(UUID.randomUUID(), PlayerColor.RED)));
+            assertTrue(allocating.await(5, TimeUnit.SECONDS));
+            CountDownLatch closingStarted = new CountDownLatch(1);
+            var closing = executor.submit(() -> { closingStarted.countDown(); fixture.rooms.close(); });
+            try {
+                assertTrue(closingStarted.await(5, TimeUnit.SECONDS));
+                assertFalse(closing.isDone(), "Close must wait for the ongoing atomic creation");
+                assertTrue(fixture.registry.roomsSnapshot().isEmpty());
+            } finally { release.countDown(); }
+            var receipt = creating.get(5, TimeUnit.SECONDS);
             closing.get(5, TimeUnit.SECONDS);
-            int count = fixture.registry.roomsSnapshot().size();
+            assertTrue(fixture.registry.find(receipt.code()).isPresent());
             assertThrows(IllegalStateException.class, () -> fixture.rooms.createRoom(lobby, human(UUID.randomUUID(), PlayerColor.RED)));
-            assertEquals(count, fixture.registry.roomsSnapshot().size());
-        }
+            assertEquals(1, fixture.registry.roomsSnapshot().size());
+        } finally { release.countDown(); }
     }
 
     private static PlayerSpec human(UUID id, PlayerColor color) {

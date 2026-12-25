@@ -184,8 +184,9 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
     }
     async function roomAction(action, data = {}, close = false) {
         if (waiting || !alive()) return;
-        waiting = true; draw();
+        waiting = true;
         try {
+            draw();
             const response = await api.request(base + '/' + action, 'POST', data, token, {signal:life.signal});
             if (!alive()) return;
             if (close) { if (terminal(game)) storageRemove(SEAT_KEY); destroy(); options.onLeave?.(); return; }
@@ -202,12 +203,13 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
                 if (action === 'save') say('Game saved.');
             }
         } catch(error) { if (alive()) say(error.message || 'Request failed.'); }
-        finally { if (alive()) {waiting = false; draw();} }
+        finally { finishRequest(); }
     }
     async function dispatch(type, value = null, targetColor = null) {
         if (!can(type)) return false;
-        waiting = true; draw();
+        waiting = true;
         try {
+            draw();
             const result = await api.request(base + '/commands','POST',{
                 commandId:uuid(), expectedVersion:game.version, actor:color, type, value, targetColor
             },token,{signal:life.signal});
@@ -219,7 +221,17 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
                 say(error.message || 'Action failed.');
             }
             return false;
-        } finally { if (alive()) {waiting=false;draw();} }
+        } finally { finishRequest(); }
+    }
+    function finishRequest() {
+        waiting = false;
+        if (!alive()) return;
+        try { draw(); }
+        catch {
+            // Even a failed redraw must leave the recovery/exit controls usable.
+            reconnect.disabled = false; leave.disabled = false;
+            say('Unable to refresh the screen. Resynchronize to retry.');
+        }
     }
     function draw(recovery = false) {
         if (!alive()) return;
@@ -277,37 +289,64 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
             modules.board.renderDice(nextDice,game.roll,profile.reducedMotion);
         }
         const question = modules ? prepareQuestion(recovery) : null;
-        // Commit only after every renderer has successfully prepared its output.
-        if (state.textContent !== statusText) state.textContent = statusText;
-        const timeText = Math.floor(seconds/60) + ':' + String(seconds%60).padStart(2,'0');
-        if (timer.textContent !== timeText) timer.textContent = timeText;
-        save.disabled = waiting || !connected;
-        leave.disabled = waiting;
-        pause.disabled = waiting || !connected || terminal(game);
-        pause.textContent = room.pauseVotes?.includes(color) ? 'Vote to resume' : game.paused ? 'Ready to resume' : 'Vote to pause';
-        reconnect.textContent = connected ? 'Resynchronize' : 'Reconnect';
-        reconnect.disabled = waiting;
-        sidebar.replaceChild(nextActions, actions); actions = nextActions;
-        if (nextBoard) {
-            boardWrap.replaceChild(nextBoard, board); board = nextBoard;
-            sidebar.replaceChild(nextDice, dice); dice = nextDice;
-            lastBoardVersion = game.version;
-        } else if (!modules && moduleError) board.textContent = 'Board components could not be loaded.';
-        if (question) {
-            if (question.panel) {
-                sidebar.replaceChild(question.panel, learning); learning = question.panel;
+        // Record reversible DOM edits before applying them. No game tracking
+        // variables or Tutor session are changed until the entire update succeeds.
+        const undo = [];
+        const set = (node, property, value) => {
+            const previous = node[property];
+            if (previous !== value) {
+                undo.push(() => { node[property] = previous; });
+                node[property] = value;
             }
+        };
+        const swap = (parent, next, previous) => {
+            undo.push(() => {
+                if (next.parentNode === parent) parent.replaceChild(previous, next);
+            });
+            parent.replaceChild(next, previous);
+        };
+        try {
+            set(state,'textContent',statusText);
+            set(timer,'textContent',Math.floor(seconds/60) + ':' + String(seconds%60).padStart(2,'0'));
+            set(save,'disabled',waiting || !connected);
+            set(leave,'disabled',waiting);
+            set(pause,'disabled',waiting || !connected || terminal(game));
+            set(pause,'textContent',room.pauseVotes?.includes(color) ? 'Vote to resume' : game.paused ? 'Ready to resume' : 'Vote to pause');
+            set(reconnect,'textContent',connected ? 'Resynchronize' : 'Reconnect');
+            set(reconnect,'disabled',waiting);
+            swap(sidebar,nextActions,actions);
+            if (nextBoard) {
+                swap(boardWrap,nextBoard,board);
+                swap(sidebar,nextDice,dice);
+            } else if (!modules && moduleError) set(board,'textContent','Board components could not be loaded.');
+            if (question) {
+                if (question.panel) swap(sidebar,question.panel,learning);
+                if (game.pending?.question && !question.feedbackId)
+                    for (const control of (question.panel ?? learning).querySelectorAll('button,input,select'))
+                        set(control,'disabled',!can('ANSWER'));
+            }
+        } catch(error) {
+            for (const revert of undo.reverse()) {
+                try { revert(); } catch { /* Best effort if the DOM itself is unavailable. */ }
+            }
+            if (focus?.isConnected) accessible(() => focus.focus());
+            throw error;
+        }
+        actions = nextActions;
+        if (nextBoard) { board = nextBoard; dice = nextDice; lastBoardVersion = game.version; }
+        if (question) {
+            if (question.panel) learning = question.panel;
             ({occurrence:activeQuestionOccurrence, id:activeQuestionId, actor:activeQuestionActor,
                 dto:activeQuestionDto, previousAnswer:previousAnswerEvent,
                 feedbackId:feedbackEventId, key:questionPanelId} = question);
-            if (question.panel) closeTutor();
-            if (game.pending?.question && !question.feedbackId)
-                for (const control of learning.querySelectorAll('button,input,select')) control.disabled = !can('ANSWER');
+            if (question.panel) accessible(() => closeTutor());
         }
         pendingFocusKey = nextFocusKey;
         if (pendingFocusKey && (!focus?.isConnected || focus === doc.body || focus?.disabled)) {
-            const target = [...frame.querySelectorAll('[data-focus-key]')].find(node=>node.dataset.focusKey===pendingFocusKey && !node.disabled);
-            if (target) { accessible(() => target.focus()); pendingFocusKey = null; }
+            accessible(() => {
+                const target = [...frame.querySelectorAll('[data-focus-key]')].find(node=>node.dataset.focusKey===pendingFocusKey && !node.disabled);
+                if (target) { target.focus(); pendingFocusKey = null; }
+            });
         }
     }
     function prepareQuestion(recovery) {

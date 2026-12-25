@@ -125,6 +125,72 @@ class OnlineServerTest {
         }
     }
 
+    @Test void archivedRoomRecoversThroughHttpWithOriginalCredentialAfterRestart() throws Exception {
+        OnlineRoomService.JoinReceipt receipt;
+        UUID gameId;
+        try (Fixture first = new Fixture(dir)) {
+            URI address = first.server.start(new InetSocketAddress("127.0.0.1", 0));
+            var prof = first.register(address, "Owner");
+            var bot = new PlayerSpec(UUID.randomUUID(),"Bot",PlayerColor.BLUE,PlayerKind.BOT,
+                    BotLevel.EASY,List.of(),"default","default");
+            var create = new OnlineServer.CreateRoom(new OnlineRoomService.LobbySpec(Difficulty.EASY,2,List.of(bot)),
+                    player(prof.profile(),PlayerColor.RED));
+            var created = send(address,"/api/rooms","POST",codec.encode(create),prof.token());
+            assertEquals(200,created.statusCode());
+            receipt = codec.decode(created.body(), OnlineRoomService.JoinReceipt.class);
+            String path = "/api/rooms/" + receipt.code();
+            assertEquals(200,send(address,path+"/ready","POST",codec.encode(new OnlineServer.Ready(true)),receipt.token()).statusCode());
+            var started = send(address,path+"/start","POST","{}",receipt.token());
+            assertEquals(200,started.statusCode());
+            gameId = codec.decode(started.body(),OnlineRoomService.RoomSnapshot.class).game().gameId();
+            assertEquals(200,send(address,path+"/save","POST","{}",receipt.token()).statusCode());
+        }
+        try (Fixture second = new Fixture(dir)) {
+            URI address = second.server.start(new InetSocketAddress("127.0.0.1", 0));
+            String path = "/api/rooms/" + receipt.code();
+            assertTrue(second.registry.find(receipt.code()).isEmpty());
+            assertEquals(403,send(address,path+"/reconnect","POST","{}",new RoomAuthenticator(new SecureRandom(),Clock.systemUTC()).newToken()).statusCode());
+            assertTrue(second.registry.find(receipt.code()).isEmpty());
+            var restored = send(address,path+"/reconnect","POST","{}",receipt.token());
+            assertEquals(200,restored.statusCode());
+            var snapshot = codec.decode(restored.body(),OnlineRoomService.RoomSnapshot.class);
+            assertEquals(gameId,snapshot.game().gameId());
+            assertTrue(snapshot.connected().contains(receipt.color()));
+        }
+    }
+
+    @Test void tutorialNavigationRejectsDuplicateBackSkipAndOldInstance() throws Exception {
+        try (Fixture fixture = new Fixture(dir)) {
+            URI address = fixture.server.start(new InetSocketAddress("127.0.0.1", 0));
+            String token = fixture.register(address,"Learner").token();
+            String start = "/api/tutorial/start", step = "/api/tutorial/step";
+            var opened = send(address,start,"POST","{}",token);
+            assertEquals(200,opened.statusCode());
+            var setup = codec.decode(opened.body(),OnlineServer.TutorialReceipt.class);
+            String next = codec.encode(new OnlineServer.TutorialStepRequest(null,"NEXT",setup.tutorialId(),setup.demoSnapshot().version()));
+            var nextResponse = send(address,step,"POST",next,token);
+            assertEquals(200,nextResponse.statusCode());
+            var roll = codec.decode(nextResponse.body(),OnlineServer.TutorialReceipt.class);
+            assertEquals(TutorialStep.ROLL,roll.state().step());
+            assertEquals(409,send(address,step,"POST",next,token).statusCode());
+            String back = codec.encode(new OnlineServer.TutorialStepRequest(null,"BACK",roll.tutorialId(),roll.demoSnapshot().version()));
+            var backed = send(address,step,"POST",back,token);
+            assertEquals(200,backed.statusCode());
+            var again = codec.decode(backed.body(),OnlineServer.TutorialReceipt.class);
+            assertEquals(TutorialStep.SETUP,again.state().step());
+            assertEquals(409,send(address,step,"POST",back,token).statusCode());
+            String skip = codec.encode(new OnlineServer.TutorialStepRequest(null,"SKIP",again.tutorialId(),again.demoSnapshot().version()));
+            var skipped = send(address,step,"POST",skip,token);
+            assertEquals(200,skipped.statusCode());
+            var finished = codec.decode(skipped.body(),OnlineServer.TutorialReceipt.class);
+            assertTrue(finished.state().completed());
+            assertNull(finished.demoSnapshot());
+            assertEquals(409,send(address,step,"POST",skip,token).statusCode());
+            assertEquals(200,send(address,start,"POST","{}",token).statusCode());
+            assertEquals(409,send(address,step,"POST",skip,token).statusCode());
+        }
+    }
+
     private static PlayerSpec player(Profile p,PlayerColor color){
         return new PlayerSpec(p.profileId(),p.name(),color,PlayerKind.HUMAN,null,p.preferredTopics(),p.avatarId(),p.tokenStyle());
     }
@@ -142,7 +208,8 @@ class OnlineServerTest {
         final TournamentService tournaments;
         final OnlineJsonCodec codec=new OnlineJsonCodec();
         Fixture(Path dir) { this(dir, List.of()); }
-        Fixture(Path dir, List<Question> bank){
+        Fixture(Path dir, List<Question> bank) { this(dir, bank, new SecureRandom()); }
+        Fixture(Path dir, List<Question> bank, SecureRandom random){
             Clock clock=Clock.systemUTC();
             QuestionRepository questions=new QuestionRepository(){
                 public List<Question> loadAll(){return bank;}
@@ -155,7 +222,7 @@ class OnlineServerTest {
             SavedGameRepository saves=new SavedGameRepository(dir.resolve("room-journals"));
             SavedGameRepository checkpoints=new SavedGameRepository(dir.resolve("checkpoints"));
             RoomPersistence persistence=new RoomPersistence(dir.resolve("rooms"),saves,factory);
-            SecureRandom random=new SecureRandom();RoomAuthenticator auth=new RoomAuthenticator(random,clock);
+            RoomAuthenticator auth=new RoomAuthenticator(random,clock);
             registry=new RoomRegistry(random,persistence);
             SessionEventCoordinator coordinator=new SessionEventCoordinator(learning,achievements,
                     new CsvGameHistoryRepository(dir.resolve("Game.csv"),ZoneOffset.UTC),checkpoints,WebLauncher.tournamentResults(tournaments),io);

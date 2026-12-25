@@ -23,7 +23,7 @@ public final class OnlineJsonCodec {
             SourceRef.class, TopicStats.class, LearningReport.class, TutorRequest.class, TutorReply.class,
             AccessProfile.class);
     private static final Set<String> HTTP_RECORDS = Set.of("CreateRoom", "JoinRoom", "Ready", "LobbyUpdate",
-            "Pause", "RegisterProfile", "PracticeStart", "PracticeAnswer", "PracticeNext", "TutorialStepRequest",
+            "Pause", "RegisterProfile", "PracticeStart", "PracticeAnswer", "PracticeNext", "TutorialStepRequest", "TutorialReceipt",
             "TournamentStart", "TournamentJoin", "Empty", "ErrorResponse");
 
     public String encode(Object dto) {

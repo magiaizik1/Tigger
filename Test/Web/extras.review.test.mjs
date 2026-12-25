@@ -261,10 +261,11 @@ test('tutorial restores focus for retry and confirmed feedback', async () => {
         demoSnapshot:frame
     };
     let attempts = 0;
-    const api = {async request(path) {
+    const api = {async request(path,method,body) {
         if (path === '/api/profile') return profile;
         if (path === '/api/tutorial/start') return receipt;
         if (path === '/api/tutorial/step') {
+            assert.equal(body.expectedVersion,frame.version);
             if (++attempts === 1) throw fail(400,'REJECTED');
             return {...receipt, demoSnapshot:{...frame, version:2,
                 allowedCommands:['ACK'],

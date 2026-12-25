@@ -209,22 +209,44 @@ public final class OnlineRoomService implements AutoCloseable {
     }
 
     public RoomSnapshot reconnect(String code, String token) {
-        OnlineRoom room;
-        synchronized (this) {
-            if (closed) throw new IllegalStateException("Room service closed.");
-            room = registry.recover(code, token, auth);
-        }
-        synchronized (room) {
-            UUID id = member(room, token);
-            room.setConnected(id, true, now());
-            if (room.started()) {
-                attach(room);
-                GameEngine engine = engine(room);
-                if (!terminal(engine.snapshot()) && engine.snapshot().paused() && room.allHumansVotedResume())
-                    system(engine, CommandType.RESUME);
+        // A live room may expire between lookup and acquiring its monitor.
+        // Retry lookup/recovery, which authenticates the original credential.
+        for (int attempt = 0; attempt < 3; attempt++) {
+            OnlineRoom room;
+            synchronized (this) {
+                if (closed) throw new IllegalStateException("Room service closed.");
+                room = registry.recover(code, token, auth);
             }
-            changed(room);
-            return room.snapshotFor(id);
+            synchronized (room) {
+                if (!registry.contains(room)) continue;
+                UUID id = member(room, token);
+                room.setConnected(id, true, now());
+                if (room.started()) {
+                    restoreMatchBinding(room);
+                    attach(room);
+                    GameEngine engine = engine(room);
+                    if (!terminal(engine.snapshot()) && engine.snapshot().paused() && room.allHumansVotedResume())
+                        system(engine, CommandType.RESUME);
+                }
+                changed(room);
+                return room.snapshotFor(id);
+            }
+        }
+        throw new IllegalStateException("Room changed during reconnection; retry.");
+    }
+
+    /** Started match bindings survive archival in the tournament repository. */
+    private synchronized void restoreMatchBinding(OnlineRoom room) {
+        if (closed) throw new IllegalStateException("Room service closed.");
+        if (matches.containsKey(room)) return;
+        UUID gameId = engine(room).snapshot().gameId();
+        for (var tournament : tournaments.list()) {
+            for (var match : tournament.matches()) {
+                if (room.code().equals(match.roomCode()) && gameId.equals(match.gameId())) {
+                    matches.put(room, new MatchBinding(tournament.tournamentId(), match.matchId()));
+                    return;
+                }
+            }
         }
     }
 
@@ -358,7 +380,6 @@ public final class OnlineRoomService implements AutoCloseable {
         }
         if (terminal(engine.snapshot()) || running.containsKey(room)) return;
         EngineSession session = new EngineSession(engine);
-        coordinator.attach(session);
         BotTurnRunner runner = new BotTurnRunner(botExecutor, Map.of(BotLevel.EASY, new EasyBotPolicy(),
                 BotLevel.MEDIUM, new TacticalBotPolicy(BotLevel.MEDIUM),
                 BotLevel.HARD, new TacticalBotPolicy(BotLevel.HARD)), new Random());
@@ -373,10 +394,11 @@ public final class OnlineRoomService implements AutoCloseable {
         };
         running.put(room, new Running(engine, session, runner, listener));
         try {
+            coordinator.attach(session);
             engine.addListener(listener);
             runner.start(engine);
         } catch (RuntimeException failure) {
-            detach(room);
+            try { detach(room); } catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
             throw failure;
         }
     }
