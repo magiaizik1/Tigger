@@ -83,11 +83,11 @@ export function renderQuestion(root, questionDto, onAnswer, accessProfile = {}) 
     element(panel, 'p', text);
     const status = element(panel, 'p');
     status.setAttribute('role', 'status');
-    const state = {id, panel, options: [...options], busy: false};
+    const state = {id, panel, status, options: [...options], busy: false};
     questions.set(root, state);
     const buttons = options.map((option, index) => {
         const choice = button(panel, 'ABCD'[index] + '. ' + option, async () => {
-            if (state.busy || questions.get(root) !== state) return;
+            if (state.busy || questions.get(root) !== state || !root.contains(panel)) return;
             state.busy = true;
             buttons.forEach(b => { b.disabled = true; });
             status.textContent = 'Submitting answer…';
@@ -113,9 +113,15 @@ export function renderAnswerFeedback(root, answerDto, onAskTutor) {
     const valid = n => Number.isInteger(n) && n >= 0 && n < 4;
     if (!state || state.id !== questionId || !valid(selectedIndex) || !valid(correctIndex)
             || correct !== (selectedIndex === correctIndex)) return;
+    // game.js clears the learning area when switching from the question
+    // occurrence to its ANSWERED event. Keep the original options and styling.
+    if (!root.contains(state.panel)) {
+        if (root.children.length) return;
+        root.append(state.panel);
+    }
     questions.delete(root);
     state.panel.querySelectorAll('button').forEach(b => { b.disabled = true; });
-    const status = state.panel.querySelector('[role="status"]');
+    const {status} = state;
     status.textContent = (correct ? 'Correct! ' : 'Incorrect. ') + 'Correct answer: '
         + 'ABCD'[correctIndex] + '. ' + state.options[correctIndex] + ' • Movement: ' + movementDelta;
     if (onAskTutor) button(state.panel, 'Ask Tutor', () => {
