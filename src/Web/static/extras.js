@@ -57,7 +57,7 @@ function button(parent, caption, action, {disabled = false, key = caption} = {})
     node.type = 'button';
     node.disabled = disabled;
     node.dataset.focusKey = key;
-    node.addEventListener('click', () => { if (!node.disabled && parent.contains(node)) action(); });
+    node.addEventListener('click', () => { if (!node.disabled && node.isConnected && parent.contains(node)) action(); });
     return node;
 }
 function actions(parent) { return element(parent, 'div', undefined, 'lobby-actions extras-actions'); }
@@ -382,6 +382,8 @@ export function mountProfile(root, api, onSelected) {
             const avatar = select(form, 'Avatar', 'avatarId', AVATARS, profile?.avatarId);
             const style = select(form, 'Token style', 'tokenStyle', TOKEN_STYLES, profile?.tokenStyle);
             const preview = element(form, 'p', '', 'extras-preview');
+            preview.setAttribute('role','status');
+            preview.setAttribute('aria-live','polite');
             function previewSelection() {
                 preview.textContent = avatarMarks[avatar.value] + ' ' + title(avatar.value)
                     + '  ·  ' + tokenMarks[style.value] + ' ' + title(style.value);
@@ -398,7 +400,10 @@ export function mountProfile(root, api, onSelected) {
             } else submit(form, 'Create profile');
             form.addEventListener('submit', event => {
                 event.preventDefault();
-                if (!name.value.trim() || ctx.busy || !ctx.alive()) return;
+                if (!name.value.trim() || ctx.busy || !ctx.alive() || !form.isConnected) return;
+                if (!AVATARS.includes(avatar.value) || !TOKEN_STYLES.includes(style.value)) {
+                    announce(ctx,'Choose a supported avatar and token style.'); return;
+                }
                 const draft = {name: name.value.trim(), avatarId: avatar.value, tokenStyle: style.value};
                 void ctx.run(async () => {
                     if (profile) {
@@ -717,7 +722,9 @@ export function mountTutorial(root, api, onFinish) {
     const ctx = screen(root, api, 'Tutorial');
     let receipt = null, stateUnknown = false, lastQuestion = null;
     function accept(value, expectedId = null) {
-        receipt = tutorialReceipt(value, expectedId);
+        const next = tutorialReceipt(value, expectedId);
+        stopAccessibleFeedback();
+        receipt = next;
         stateUnknown = false;
         if (receipt.state.step !== 'QUESTION') lastQuestion = null;
         if (receipt.demoSnapshot?.pending?.question) lastQuestion = receipt.demoSnapshot.pending.question;
@@ -788,8 +795,11 @@ export function mountTutorial(root, api, onFinish) {
                 const board = element(scroll,'div',undefined,'extras-board');
                 board.dataset.accessBoard = '';
                 renderBoard(board, {...frame, allowedCommands: [...allowed]}, ctx.access,
-                    id => { if (allowed.has('SELECT_TOKEN')) void step(null,'SELECT_TOKEN',id); });
-                if (frame.roll) renderDice(element(section,'div'),frame.roll,ctx.access.reducedMotion);
+                    allowed.has('SELECT_TOKEN') ? id => { if (board.isConnected) void step(null,'SELECT_TOKEN',id); } : undefined);
+                const last = frame.lastRoll;
+                const roll = last?.roll ?? (Object.hasOwn(frame,'lastRoll') ? null : frame.roll);
+                if (roll) renderDice(element(section,'div'),roll,ctx.access.reducedMotion,
+                    {gameId:frame.gameId,eventId:last?.eventId,settled:true});
                 if (textValue(frame.notice)) element(section,'p',frame.notice);
                 if (state.step === 'QUESTION' && lastQuestion) {
                     const questionHost = element(section,'div');
@@ -1068,7 +1078,9 @@ export function mountTournament(root, api, onMatch) {
     function openMatch(match, create) {
         if (ctx.busy || !current || current.status !== 'IN_PROGRESS'
             || current.matches.find(m => !m.finished)?.matchId !== match.matchId) return;
-        if (create && !isHost()) return;
+        // Resolve the currently authorized match, not a detached card's old room reference.
+        match = current.matches.find(m => m.matchId === match.matchId);
+        if (!match || match.finished || create && !isHost()) return;
         const index = match.profileIds.indexOf(profile.profileId);
         if (!create && (index < 0 || !roomCode(match.roomCode))) return;
         const id = current.tournamentId;
