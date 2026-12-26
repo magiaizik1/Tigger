@@ -27,6 +27,39 @@ class ProfilePanelTest {
     }
 
     @Test
+    void accessibilityWorksForGuestsAndPreservesUnsavedProfileEdits() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            var panel = new ProfilePanel(AVATARS, STYLES);
+            var button = find(panel, "profileAccessibility", JButton.class);
+            assertFalse(button.isEnabled());
+            assertTrue(button.isFocusable());
+            assertEquals("Accessibility", button.getAccessibleContext().getAccessibleName());
+            var opens = new AtomicInteger();
+            panel.setAccessibilityAction(opens::incrementAndGet);
+            panel.setSaveAction(p -> fail("Settings must not save the draft"));
+            button.doClick(0);
+            assertEquals(1, opens.get());
+
+            panel.render(profile("Player"), List.of());
+            var name = find(panel, "profileName", JTextField.class);
+            name.setText("Draft");
+            var style = find(panel, "tokenStyle", JComboBox.class);
+            style.setSelectedItem("ring");
+            panel.setAccessibilityAction(() -> {
+                opens.incrementAndGet();
+                panel.setAccessProfile(AccessProfile.defaults());
+            });
+            button.doClick(0);
+            assertEquals(2, opens.get());
+            assertEquals("Draft", name.getText());
+            assertEquals("ring", style.getSelectedItem());
+            panel.render(null, List.of());
+            assertEquals("default", style.getSelectedItem());
+            assertTrue(button.isEnabled());
+        });
+    }
+
+    @Test
     void guestUsesDefaultAppearanceAndCannotSaveDeleteOrOpenReport() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             ProfilePanel panel = new ProfilePanel(AVATARS, STYLES);

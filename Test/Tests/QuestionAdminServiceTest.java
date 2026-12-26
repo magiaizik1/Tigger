@@ -20,6 +20,33 @@ class QuestionAdminServiceTest {
     }
     @AfterEach void tearDown() { if (session != null) auth.logout(session); }
 
+    @Test void reviewedEditSurvivesSqliteReinitializationWithAllSeedRows(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
+        var db = dir.resolve("bank.db");
+        var seed = new FileQuestionRepository().loadAll();
+        var store = new SqliteQuestionRepository(db);
+        store.initializeIfFirstRun(seed);
+        var manager = new QuestionAdminService(store, auth, CourseCorpus.loadBundled().catalog());
+        var before = manager.getQuestions(session);
+        var original = before.stream().filter(q -> q.getId() == 19).findFirst().orElseThrow();
+        var edited = new Question(19, "Where should a future Scrum change request be recorded?",
+                original.getOptions(), original.getCorrectOptionIndex(), original.getDifficulty());
+        // Wording alone does not change the bank size or difficulty coverage.
+        manager.updateWithSources(session, original, edited, preview(before, before),
+                original.getTopic(), original.getSources());
+
+        var reopened = new SqliteQuestionRepository(db);
+        reopened.initializeIfFirstRun(seed);
+        var after = reopened.loadAll();
+        assertEquals(42, after.size());
+        for (var row : seed) {
+            var saved = after.stream().filter(q -> q.getId() == row.getId()).findFirst().orElseThrow();
+            assertEquals(fields(row.getId() == 19 ? edited : row), fields(saved));
+            assertEquals(row.getTopic(), saved.getTopic());
+            assertEquals(row.getSources(), saved.getSources());
+        }
+    }
+
     @Test void authorizedReadReturnsQuestions() {
         List<Question> result = service.getQuestions(session);
         assertEquals(List.of(1, 2), result.stream().map(Question::getId).toList());

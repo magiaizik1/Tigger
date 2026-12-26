@@ -29,6 +29,22 @@ class PlayerProfileRepositoryTest {
         return new PlayerProfileRepository(directory, clock);
     }
 
+    @Test void rejectedAppearanceEditsPreserveLastValidProfileAcrossRestart() {
+        var repo = repository();
+        var original = repo.create("Player", "tiger", "star");
+        var id = original.profileId();
+        assertThrows(IllegalArgumentException.class, () ->
+                repo.update(new Profile(id, "Changed", "unknown", "ring", List.of())));
+        assertEquals(original, repository().find(id).orElseThrow());
+        assertThrows(IllegalArgumentException.class, () ->
+                repo.update(new Profile(id, "Changed", "fox", "unknown", List.of())));
+        assertEquals(original, repository().find(id).orElseThrow());
+
+        var reset = new Profile(id, original.name(), "default", "default", List.of());
+        repo.update(reset);
+        assertEquals(List.of(reset), repository().listLocal());
+    }
+
     @Test void sameNameCreatesDistinctPersistentIds() {
         var repo = repository();
         var first = repo.create("Adi", "default", "default");

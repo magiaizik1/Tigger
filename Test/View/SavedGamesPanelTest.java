@@ -20,6 +20,35 @@ class SavedGamesPanelTest {
     private static final SaveInfo ACTIVE = new SaveInfo(FIRST, Instant.EPOCH, Difficulty.EASY, false, 4);
     private static final SaveInfo FINISHED = new SaveInfo(SECOND, Instant.EPOCH, Difficulty.HARD, true, 12);
 
+    @Test void replayRequiresCompletionEvenWhenTheSameSaveIsRefreshed() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            var panel = new SavedGamesPanel();
+            var requests = new ArrayList<UUID>();
+            panel.setReplayAction(requests::add);
+            panel.render(List.of(ACTIVE));
+            panel.selectGame(FIRST);
+            var replay = button(panel, "Replay");
+            replay.doClick(0);
+            boolean enabledBeforeFinish = replay.isEnabled();
+            var prematureRequests = List.copyOf(requests);
+            requests.clear();
+
+            var completed = new SaveInfo(FIRST, Instant.EPOCH, Difficulty.EASY, true, 12);
+            panel.render(List.of(completed));
+            assertTrue(replay.isEnabled());
+            replay.doClick(0);
+            assertEquals(List.of(FIRST), requests);
+            panel.showFrames(List.of(frame(FIRST, 0), frame(FIRST, 1)));
+            button(panel, "Next").doClick(0);
+            assertTrue(labelContains(panel, "Version 1"));
+            assertTrue(find(panel, BoardView.class).getAccessibleContext()
+                    .getAccessibleDescription().contains("Read-only"));
+            assertAll("In-progress saves must not start replay",
+                    () -> assertFalse(enabledBeforeFinish, "Replay enabled before completion"),
+                    () -> assertTrue(prematureRequests.isEmpty(), "Replay dispatched before completion"));
+        });
+    }
+
     @Test void resumeUsesSelectedIdAndCompletedGameIsReplayOnly() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             SavedGamesPanel panel = new SavedGamesPanel(info -> true);

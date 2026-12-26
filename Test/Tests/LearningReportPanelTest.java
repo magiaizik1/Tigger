@@ -1,5 +1,12 @@
 package Tests;
 
+import Model.Difficulty;
+import Model.LearningAnalyticsService;
+import Model.LearningContracts.AnswerAttempt;
+import org.junit.jupiter.api.io.TempDir;
+import java.nio.file.Path;
+import java.time.Instant;
+
 import Model.LearningContracts.LearningReport;
 import Model.LearningContracts.TopicStats;
 import Model.TopicId;
@@ -16,6 +23,34 @@ import static Model.TopicId.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class LearningReportPanelTest {
+    @Test void reopenedAnalyticsRoutePracticeToTheCurrentlyDisplayedLearner(
+            @TempDir Path directory) throws Exception {
+        var db = directory.resolve("learning.db");
+        var analytics = new LearningAnalyticsService(db);
+        UUID first = UUID.randomUUID(), second = UUID.randomUUID(), game = UUID.randomUUID();
+        analytics.record(new AnswerAttempt(UUID.randomUUID(), game, first, 1, REVIEWS,
+                Difficulty.EASY, false, false, Instant.EPOCH));
+        analytics.record(new AnswerAttempt(UUID.randomUUID(), game, second, 2, REQUIREMENTS,
+                Difficulty.MEDIUM, true, true, Instant.EPOCH));
+
+        var reopened = new LearningAnalyticsService(db);
+        var firstReport = reopened.report(first);
+        var secondReport = reopened.report(second);
+        SwingUtilities.invokeAndWait(() -> {
+            var panel = new LearningReportPanel();
+            List<List<TopicId>> actions = new ArrayList<>();
+            panel.setPracticeAction(actions::add);
+            panel.render(firstReport);
+            practice(panel).doClick(0);
+            panel.render(secondReport);
+            practice(panel).doClick(0);
+            assertEquals(List.of(List.of(REVIEWS), List.of(REQUIREMENTS)), actions);
+            assertEquals(1, bars(panel).size());
+            assertTrue(bars(panel).getFirst().getName().endsWith("REQUIREMENTS"));
+            assertEquals("Correct answers: 1 / 1\nAccuracy: 100%", summary(panel).getText());
+        });
+    }
+
     @Test void noSelectionAndZeroAttemptsDoNotInventAccuracy() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             LearningReportPanel panel = new LearningReportPanel();

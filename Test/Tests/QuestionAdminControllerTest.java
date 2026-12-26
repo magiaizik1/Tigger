@@ -102,6 +102,35 @@ class QuestionAdminControllerTest {
         edt(() -> controller.handleLogin(TEST_PASSWORD.toCharArray()));
         await(() -> adminNavigations.get() == 1 && !view.busy && view.rows == 2);
     }
+    @Test void duplicateSubmissionAndLogoutCannotInterruptAnInFlightCommit() throws Exception {
+        login();
+        controlledRepository.saveEntered = new CountDownLatch(1);
+        controlledRepository.releaseSave = new CountDownLatch(1);
+        try {
+            edt(() -> controller.handleAddQuestion(question(3)));
+            awaitLatch(controlledRepository.saveEntered);
+            edt(() -> {
+                controller.handleAddQuestion(question(3));
+                controller.handleLogout();
+                assertTrue(controller.isStorageBusy());
+                assertEquals(0, startNavigations.get());
+                assertEquals(1, controlledRepository.attempts.get());
+            });
+        } finally {
+            controlledRepository.releaseSave.countDown();
+        }
+        await(() -> !controller.isBusy() && view.rows == 3);
+        edt(() -> {
+            controller.handleLogout();
+            controller.handleAddQuestion(question(4));
+            assertFalse(controller.isBusy());
+            assertEquals(0, view.rows);
+            assertEquals(1, startNavigations.get());
+        });
+        assertEquals(1, controlledRepository.attempts.get());
+        assertEquals(1, repository.writes);
+    }
+
     @Test void validLoginNavigatesAndLoads() throws Exception { login(); assertEquals(1, adminNavigations.get()); }
     @Test void invalidLoginStaysOnLogin() throws Exception {
         edt(() -> controller.handleLogin("wrong".toCharArray()));

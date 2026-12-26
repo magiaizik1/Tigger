@@ -22,6 +22,33 @@ class TutorPanelTest {
     private static final QuestionDto QUESTION = new QuestionDto(7, TopicId.REVIEWS,
             Difficulty.EASY, "What is a review?", List.of("A", "B", "C", "D"));
 
+    @Test void matchingRequestIdCannotDisplayAnotherConversationsReply() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            var panel = new TutorPanel();
+            List<UUID> ids = new ArrayList<>();
+            List<TutorRequest> requests = new ArrayList<>();
+            panel.setRequestAction((id, request) -> {
+                ids.add(id);
+                requests.add(request);
+            });
+            panel.open(UUID.randomUUID(), QUESTION);
+            ask(panel, "Why?");
+            var id = ids.getFirst();
+            var otherSource = new SourceRef("private.pdf", 1, "Other profile");
+            panel.appendReply(id, new TutorReply(UUID.randomUUID(), "Foreign reply",
+                    List.of(otherSource), true, List.of("Foreign follow-up")));
+            assertFalse(transcript(panel).getText().contains("Foreign"));
+            assertFalse(transcript(panel).getText().contains("private.pdf"));
+            assertTrue(component(panel, "tutorProgress", JProgressBar.class).isIndeterminate());
+
+            var reply = new TutorReply(requests.getFirst().conversationId(), "Current explanation",
+                    List.of(), false, List.of());
+            panel.appendReply(id, reply);
+            assertTrue(transcript(panel).getText().contains("Current explanation"));
+            assertFalse(component(panel, "tutorProgress", JProgressBar.class).isIndeterminate());
+        });
+    }
+
     @Test void cannotAskBeforeOpeningConfirmedAnswer() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             TutorPanel panel = new TutorPanel();

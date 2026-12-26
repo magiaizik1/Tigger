@@ -1,5 +1,8 @@
 package Tests;
 
+import Model.CourseCorpus;
+import Model.FileQuestionRepository;
+
 import static Tests.CourseCorpusTest.*;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -25,6 +28,24 @@ class OfflineTutorProviderTest {
 
     private TutorRequest ask(String text) {
         return new TutorRequest(conversation, event, text);
+    }
+
+    @Test void exampleAfterAnUnsupportedPromptReturnsToTheReviewedBacklogSource() {
+        var provider = new OfflineTutorProvider(CourseCorpus.loadBundled());
+        var question = new FileQuestionRepository().loadAll().stream()
+                .filter(q -> q.getId() == 19).findFirst().orElseThrow();
+        var first = provider.reply(question, ask("Why?"), List.of());
+        var unrelated = provider.reply(question, ask("What is quantum mechanics?"), List.of(first));
+        assertFalse(unrelated.grounded());
+        assertTrue(unrelated.sources().isEmpty());
+
+        var example = provider.reply(question, ask("Show an example"), List.of(first, unrelated));
+        assertTrue(example.grounded());
+        assertEquals(question.getSources(), example.sources());
+        assertEquals(conversation, example.conversationId());
+        assertTrue(example.answer().contains("Product Owner"));
+        assertTrue(example.answer().contains("Product Backlog"));
+        assertNotEquals(first.answer(), example.answer());
     }
 
     @Test void identifiesTheCorrectOptionAndExplainsWithASource() {
