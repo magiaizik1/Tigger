@@ -66,4 +66,19 @@ class OnlineJsonCodecTest {
         assertThrows(IllegalArgumentException.class, () -> codec.decode(json, GameSnapshot.class));
     }
 
+    @Test void replayPageRoundTripHasStableFrameIndexAndNoCredentials() {
+        UUID gameId = UUID.randomUUID();
+        var frame = new GameSnapshot(gameId, 0, Difficulty.EASY, List.of(), List.of(), List.of(),
+                PlayerColor.RED, TurnPhase.WAITING_FOR_ROLL, null, List.of(), Set.of(CommandType.ROLL),
+                null, null, null, List.of(), false, false, 0, "", Instant.EPOCH);
+        var page = new OnlineRoomService.ReplayPage(gameId, 5, 0, 6, List.of(frame));
+        String json = codec.encode(page);
+        assertEquals(page, codec.decode(json, OnlineRoomService.ReplayPage.class));
+        assertFalse(json.contains("tokenHash"));
+        assertFalse(json.contains("credential"));
+        assertThrows(IllegalArgumentException.class,
+                () -> new OnlineRoomService.ReplayPage(gameId, 5, 2, 6, List.of(frame)));
+        assertThrows(IllegalArgumentException.class,
+                () -> new OnlineRoomService.ReplayPage(gameId, 5, 0, 7, List.of(frame)));
+    }
 }
