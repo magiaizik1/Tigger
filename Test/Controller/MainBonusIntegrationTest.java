@@ -10,6 +10,7 @@ import java.awt.Component;
 import java.awt.CardLayout;
 import java.awt.Container;
 import java.awt.GraphicsEnvironment;
+import java.awt.Window;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
@@ -84,6 +85,78 @@ class MainBonusIntegrationTest {
         }
     }
 
+
+    @Test void profileAccessibilityOpensForGuestAndPlayerWithoutSavingProfileDraft() throws Exception {
+        assumeFalse(GraphicsEnvironment.isHeadless(), "Desktop required");
+        var questions = new FileQuestionRepository();
+        var history = new CsvGameHistoryRepository(root.resolve("history.csv"), ZoneOffset.UTC);
+        var bonus = new Main.DesktopBonus(questions, history, CourseCorpus.loadBundled(), root);
+        var original = bonus.profiles.create("Alice", bonus.profiles.allowedAvatars().getFirst(),
+                bonus.profiles.allowedTokenStyles().getFirst());
+        var application = edt(() -> Main.openBonusApplication(questions, history, null, bonus));
+        JFrame frame = application.frame();
+        try {
+            edt(() -> { button(find(frame, StartView.class), "Player Profile").doClick(0); return null; });
+            var profile = edt(() -> find(frame, ProfilePanel.class));
+            var name = edt(() -> named(profile, "profileName", JTextField.class));
+            var selector = edt(() -> named(profile, "profileSelector", JComboBox.class));
+            var accessibility = edt(() -> named(profile, "profileAccessibility", JButton.class));
+            await(() -> profile.isShowing() && name.isEnabled() && "Alice".equals(name.getText()));
+            edt(() -> {
+                selector.setSelectedIndex(0); // Guest, not a saved profile.
+                return null;
+            });
+            await(() -> !name.isEnabled());
+            var before = bonus.preferences.current();
+            edt(() -> {
+                assertTrue(accessibility.isEnabled(), "Guests must be able to open accessibility");
+                SwingUtilities.invokeLater(() -> accessibility.doClick(0));
+                return null;
+            });
+            await(() -> dialog(frame, "Accessibility") != null);
+            edt(() -> {
+                var settings = dialog(frame, "Accessibility");
+                named(settings, "textPercent", JComboBox.class).setSelectedItem(150);
+                named(settings, "cancel", JButton.class).doClick(0);
+                return null;
+            });
+            await(() -> dialog(frame, "Accessibility") == null);
+            assertEquals(before, bonus.preferences.current(), "Cancel must not persist the draft");
+
+            edt(() -> { selector.setSelectedIndex(1); return null; });
+            await(() -> name.isEnabled() && "Alice".equals(name.getText()));
+            edt(() -> {
+                name.setText("Unsaved draft");
+                assertTrue(accessibility.isEnabled());
+                SwingUtilities.invokeLater(() -> accessibility.doClick(0));
+                return null;
+            });
+            await(() -> dialog(frame, "Accessibility") != null);
+            edt(() -> {
+                var settings = dialog(frame, "Accessibility");
+                named(settings, "textPercent", JComboBox.class).setSelectedItem(150);
+                named(settings, "apply", JButton.class).doClick(0);
+                return null;
+            });
+            await(() -> dialog(frame, "Accessibility") == null && bonus.preferences.current().textPercent() == 150);
+            assertEquals(150, new AccessibilityPreferences(root.resolve("access.properties")).load().textPercent());
+            assertEquals(original, bonus.profiles.find(original.profileId()).orElseThrow(),
+                    "Applying accessibility must not save unrelated profile edits");
+            edt(() -> {
+                assertTrue(profile.isShowing());
+                assertEquals("Unsaved draft", name.getText());
+                return null;
+            });
+        } finally {
+            edt(() -> {
+                for (Window owned : frame.getOwnedWindows()) owned.dispose();
+                bonus.close();
+                frame.dispose();
+                return null;
+            });
+            assertTrue(bonus.storage.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
 
     @Test void practiceNextClosesTutorAndDiscardsDelayedReply() throws Exception {
         practiceTutorTransition(false);
