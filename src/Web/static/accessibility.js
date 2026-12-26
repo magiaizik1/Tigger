@@ -31,6 +31,8 @@ let boundGameId;
 let previousRoot;
 let lastVersion = -1;
 let lastState = '';
+let lastSnapshot;
+let confirmedFeedbackId;
 const seen = new Set();
 const retiredGames = new Set();
 
@@ -193,7 +195,10 @@ function synthesis() {
         && globalThis.speechSynthesis ? globalThis.speechSynthesis : null;
 }
 function englishVoice(engine) {
-    return engine.getVoices().find(voice => /^en(?:-|_|$)/i.test(voice.lang)) || null;
+    return voicesFor(engine)?.find(voice => /^en(?:-|_|$)/i.test(voice.lang)) || null;
+}
+function voicesFor(engine) {
+    try { return Array.from(engine.getVoices()); } catch { return null; }
 }
 
 let speechError = '';
@@ -204,7 +209,7 @@ function refreshAvailability() {
     if (storageWarning) messages.push(storageWarning);
     if (current.narration) {
         const engine = synthesis();
-        if (!engine || (engine.getVoices().length && !englishVoice(engine))) {
+        if (!engine || !voicesFor(engine) || (voicesFor(engine)?.length && !englishVoice(engine))) {
             messages.push('English narration is unavailable. On-screen text remains available.');
         } else if (speechError) messages.push(speechError);
     }
@@ -241,7 +246,7 @@ function unlockAudio(event) {
 
 function cancelSpeech() {
     speechEpoch++;
-    synthesis()?.cancel();
+    try { synthesis()?.cancel(); } catch { /* optional engine may fail */ }
 }
 
 function stopTones() {
@@ -266,10 +271,13 @@ export function stopAccessibleFeedback() {
     synthesis()?.removeEventListener?.('voiceschanged', refreshAvailability);
     if (gameId !== undefined) retiredGames.add(gameId);
     if (activeRoot) previousRoot = activeRoot;
+    if (live) live.textContent = '';
+    if (availability) availability.textContent = '';
     activeRoot = live = availability = undefined;
     gameId = boundGameId = undefined;
     lastVersion = -1;
     lastState = '';
+    lastSnapshot = confirmedFeedbackId = undefined;
     seen.clear();
 }
 
@@ -291,6 +299,7 @@ export function applyAccessProfile(root, profile, activeGameId = undefined) {
             gameId = undefined;
             lastVersion = -1;
             lastState = '';
+            lastSnapshot = confirmedFeedbackId = undefined;
             seen.clear();
             if (live) live.textContent = '';
         }
@@ -469,10 +478,11 @@ export function narrate(text) {
     if (!current.narration) return;
     const engine = synthesis();
     if (!engine) return refreshAvailability();
-    const voices = engine.getVoices();
+    const voices = voicesFor(engine);
     const voice = englishVoice(engine);
-    if (voices.length && !voice) return refreshAvailability();
+    if (!voices || (voices.length && !voice)) return refreshAvailability();
     try {
+        cancelSpeech();
         stopTones();
         const utterance = new globalThis.SpeechSynthesisUtterance(text);
         utterance.lang = voice?.lang || 'en-US';
@@ -546,7 +556,30 @@ function questionText(question) {
 function answerText(answer) {
     return typeof answer?.correct === 'boolean' ? (answer.correct ? 'Answer correct.' : 'Answer incorrect.') : '';
 }
-function stateText(snapshot) {
+function sameAnswer(left, right) {
+    return !!left && !!right && ['questionId', 'selectedIndex', 'correctIndex', 'correct', 'movementDelta']
+        .every(key => left[key] === right[key]);
+}
+
+function currentAnswerFeedback(snapshot, events) {
+    const pending = snapshot.pending;
+    const answer = snapshot.lastAnswer;
+    const id = snapshot.lastAnswerEventId;
+    if (!id || !pending?.requiresAck || pending.type !== 'QUESTION' || !answer) return false;
+    const prior = lastSnapshot?.pending;
+    const sameOccurrence = !!pending.eventId && prior?.eventId === pending.eventId;
+    if (events.some(event => event?.eventId === id && (event.kind !== 'ANSWERED'
+        || event.actor !== pending.actor || !sameAnswer(event.answer, answer)))) return false;
+    if (sameOccurrence && (prior.actor !== pending.actor || prior.type !== 'QUESTION'
+        || (prior.question && prior.question.id !== answer.questionId))) return false;
+    if (sameOccurrence && prior.requiresAck && confirmedFeedbackId === id
+        && sameAnswer(lastSnapshot.lastAnswer, answer)) return true;
+    if (lastSnapshot?.lastAnswerEventId === id && (!sameOccurrence || !prior.requiresAck)) return false;
+    if (pending.question) return pending.question.id === answer.questionId;
+    return !!(sameOccurrence && !prior.requiresAck && prior.question?.id === answer.questionId);
+}
+
+function stateText(snapshot, answerFeedback = false) {
     if (snapshot.abandoned) return 'Game abandoned.';
     if (snapshot.phase === 'GAME_FINISHED' || snapshot.ranking?.length === snapshot.players?.length && snapshot.ranking?.length) {
         return 'Game finished. ' + (snapshot.ranking || []).map((color, i) => `Place ${i + 1}: ${player(snapshot, color)}`).join('. ');
@@ -558,7 +591,7 @@ function stateText(snapshot) {
         parts.push(`Dice: ${snapshot.roll.regular}` + (snapshot.roll.multiplier != null ? `, multiplier ${snapshot.roll.multiplier}` : '') + '.');
     }
     if (snapshot.pending?.question) parts.push(questionText(snapshot.pending.question));
-    if (snapshot.pending?.requiresAck && typeof snapshot.lastAnswer?.correct === 'boolean') {
+    if (answerFeedback && typeof snapshot.lastAnswer?.correct === 'boolean') {
         parts.push(answerText(snapshot.lastAnswer));
     }
     const commands = {
@@ -608,19 +641,27 @@ export function onAccessibleSnapshot(snapshot, events = []) {
         lastVersion = -1;
         seen.clear();
         lastState = '';
+        lastSnapshot = confirmedFeedbackId = undefined;
     }
     if (snapshot.version < lastVersion) return;
     const initial = lastVersion === -1;
     const gap = !initial && snapshot.version > lastVersion + 1;
-    const state = stateText(snapshot);
+    const received = Array.isArray(events) ? events : [];
+    const answerFeedback = currentAnswerFeedback(snapshot, received);
+    const unanswered = snapshot.pending?.question && !snapshot.pending.requiresAck;
+    const answerAllowed = !unanswered && (!snapshot.pending?.requiresAck || answerFeedback);
+    const state = stateText(snapshot, answerFeedback);
     const stateChanged = state !== lastState;
     const messages = [];
     let cue;
     let correct;
-    for (const event of Array.isArray(events) ? events : []) {
+    for (const event of received) {
         if (!event?.eventId || seen.has(event.eventId)) continue;
         seen.add(event.eventId);
         if (initial) continue;
+        if (event.kind === 'ANSWERED' && (!answerAllowed
+            || event.eventId !== snapshot.lastAnswerEventId
+            || !sameAnswer(event.answer, snapshot.lastAnswer))) continue;
         const message = eventText(snapshot, event);
         if (message) messages.push(message);
         if (event.kind === 'ANSWERED' && typeof event.answer?.correct === 'boolean') {
@@ -634,7 +675,7 @@ export function onAccessibleSnapshot(snapshot, events = []) {
     if (snapshot.lastAnswerEventId && !seen.has(snapshot.lastAnswerEventId)
             && typeof snapshot.lastAnswer?.correct === 'boolean') {
         seen.add(snapshot.lastAnswerEventId);
-        if (!initial) {
+        if (!initial && answerAllowed) {
             messages.push(answerText(snapshot.lastAnswer));
             cue = 'ANSWERED';
             correct = snapshot.lastAnswer.correct;
@@ -648,9 +689,10 @@ export function onAccessibleSnapshot(snapshot, events = []) {
     }
     lastVersion = snapshot.version;
     lastState = state;
+    lastSnapshot = snapshot;
+    confirmedFeedbackId = answerFeedback ? snapshot.lastAnswerEventId : undefined;
     if (messages.length) {
         // One consolidated spoken message per update; avoid accumulating obsolete speech.
-        cancelSpeech();
         narrate([...new Set(messages)].join(' '));
     }
     if (cue) playSound(cue, correct);
