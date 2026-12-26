@@ -190,6 +190,23 @@ export async function request(path, method = 'GET', body = null, token = null, o
     }
 }
 
+/** Fetch one bounded replay frame using the room seat bearer (never a profile token). */
+export async function replayFrame(code, token, index = 0, options = {}, transport = request) {
+    if (typeof code !== 'string' || !/^[A-Z0-9]{6,8}$/.test(code)
+            || !validVersion(index) || index > 2147483647 || !token)
+        throw new TypeError('Invalid replay request.');
+    const page = await transport('/api/rooms/' + code + '/replay?index=' + index,
+        'GET', null, token, options);
+    if (!page || typeof page.gameId !== 'string' || !validVersion(page.version)
+            || !Number.isSafeInteger(page.frameCount) || page.frameCount !== page.version + 1
+            || page.index !== index || index >= page.frameCount
+            || !Array.isArray(page.frames) || page.frames.length !== 1
+            || page.frames[0]?.gameId !== page.gameId || page.frames[0]?.version !== index) {
+        throw new ApiError('Invalid replay response.', {errorCode:'INVALID_RESPONSE'});
+    }
+    return page;
+}
+
 function validVersion(value) {
     return Number.isSafeInteger(value) && value >= 0;
 }
