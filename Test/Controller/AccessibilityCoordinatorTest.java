@@ -278,6 +278,91 @@ class AccessibilityCoordinatorTest {
         assertEquals(stops + 1, audio.stops);
     }
 
+    @Test void screenNavigationCancelsNarrationWithoutRepeatingOnRefresh() throws Exception {
+        AccessibilityCoordinator c = coordinator();
+        SwingUtilities.invokeAndWait(() -> {
+            JPanel root = new JPanel(new java.awt.CardLayout());
+            GameView game = new GameView();
+            root.add(game, "game");
+            root.add(new JPanel(), "settings");
+            c.applyTo(root, profile(100, 100, false, true, false, false));
+            GameSnapshot initial = frame(GAME, 1, pending(false), null, null, false, false);
+            game.renderSnapshot(initial, List.of());
+            c.onGameSnapshot(initial, List.of());
+            int stops = audio.stops;
+            ((java.awt.CardLayout) root.getLayout()).show(root, "settings");
+            c.applyQuestionScale(root);
+            assertEquals(stops + 1, audio.stops);
+            c.applyQuestionScale(root);
+            assertEquals(stops + 1, audio.stops);
+            int spoken = audio.spoken.size();
+            c.applyTo(root, profile(100, 100, false, false, false, false));
+            c.applyTo(root, profile(100, 100, false, true, false, false));
+            assertEquals(spoken, audio.spoken.size(), "Settings must not repeat a departed question");
+            c.onScreenChanged("help");
+            c.onScreenChanged("help");
+            assertEquals(stops + 2, audio.stops);
+        });
+    }
+
+    @Test void delayedSnapshotsCannotNarrateOffScreenOrReplaceActiveSession() throws Exception {
+        AccessibilityCoordinator c = coordinator();
+        SwingUtilities.invokeAndWait(() -> {
+            JPanel root = new JPanel(new java.awt.CardLayout());
+            GameView game = new GameView();
+            root.add(game, "game");
+            root.add(new JPanel(), "settings");
+            var cards = (java.awt.CardLayout) root.getLayout();
+            c.applyTo(root, profile(100, 100, false, true, true, false));
+            GameSnapshot old = frame(GAME, 1, null, null, null, false, false);
+            game.renderSnapshot(old, List.of());
+            c.onGameSnapshot(old, List.of());
+            assertFalse(audio.spoken.isEmpty());
+            cards.show(root, "settings"); // Main also has direct CardLayout transitions.
+            int spoken = audio.spoken.size();
+            int sounds = audio.sounds.size();
+            int stopped = audio.stops;
+            GameSnapshot delayed = frame(GAME, 2, pending(false), null, null, false, false);
+            game.renderSnapshot(delayed, List.of());
+            c.onGameSnapshot(delayed, List.of());
+            assertEquals(spoken, audio.spoken.size());
+            assertEquals(sounds, audio.sounds.size());
+            assertTrue(audio.stops > stopped);
+            c.applyTo(root, profile(100, 100, false, false, true, false));
+            c.applyTo(root, profile(100, 100, false, true, true, false));
+            assertEquals(spoken, audio.spoken.size());
+            UUID next = UUID.randomUUID();
+            GameSnapshot nextState = frame(next, 0, null, null, null, false, false);
+            game.renderSnapshot(nextState, List.of());
+            c.onGameSnapshot(nextState, List.of()); // controller renders before showing GAME
+            cards.show(root, "game");
+            c.applyQuestionScale(root);
+            c.onGameSnapshot(delayed, List.of()); // foreign game must not overwrite the new one
+            assertEquals(spoken, audio.spoken.size());
+        });
+        SwingUtilities.invokeAndWait(() -> {
+            assertEquals(2, audio.spoken.size());
+            assertFalse(audio.last().contains("Option 4: Four"));
+        });
+    }
+
+    @Test void explicitNavigationRequiresMatchingSessionBeforeNarrationCanResume() {
+        AccessibilityCoordinator c = coordinator();
+        c.applyTo(new JPanel(), profile(100, 100, false, true, true, false));
+        c.onGameScreenEntered(GAME);
+        c.onGameSnapshot(frame(GAME, 1, null, null, null, false, false), List.of());
+        int spoken = audio.spoken.size();
+        c.onScreenChanged("settings");
+        c.onGameSnapshot(frame(GAME, 2, pending(false), null, null, false, false), List.of());
+        assertEquals(spoken, audio.spoken.size());
+        UUID other = UUID.randomUUID();
+        c.onGameScreenEntered(other);
+        c.onGameSnapshot(frame(GAME, 3, pending(false), null, null, false, false), List.of());
+        assertEquals(spoken, audio.spoken.size());
+        c.onGameSnapshot(frame(other, 0, null, null, null, false, false), List.of());
+        assertEquals(spoken + 1, audio.spoken.size());
+    }
+
     private static PendingDto pending(boolean ack) {
         return new PendingDto(UUID.randomUUID(), PendingEventType.QUESTION, PlayerColor.RED,
                 QUESTION, List.of(), List.of(), ack);

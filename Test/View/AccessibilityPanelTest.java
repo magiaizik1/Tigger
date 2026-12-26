@@ -225,6 +225,73 @@ class AccessibilityPanelTest {
     }
 
     @Test
+    void asynchronousApplyDisablesControlsAndKeepsBaselineOnFailure() throws Exception {
+        var future = new java.util.concurrent.CompletableFuture<Void>();
+        var reference = new java.util.concurrent.atomic.AtomicReference<AccessibilityPanel>();
+        SwingUtilities.invokeAndWait(() -> {
+            AccessibilityPanel panel = new AccessibilityPanel(AccessProfile.defaults());
+            reference.set(panel);
+            panel.setCancelAction(() -> {});
+            panel.setAsyncApplyAction(ignored -> future);
+            chooseCustom(panel);
+            find(panel, "apply", JButton.class).doClick(0);
+            assertFalse(find(panel, "apply", JButton.class).isEnabled());
+            assertFalse(find(panel, "cancel", JButton.class).isEnabled());
+            assertFalse(find(panel, "highContrast", JCheckBox.class).isEnabled());
+        });
+        future.completeExceptionally(new Model.StorageException("Save failed"));
+        SwingUtilities.invokeAndWait(() -> {
+            AccessibilityPanel panel = reference.get();
+            assertTrue(find(panel, "apply", JButton.class).isEnabled());
+            assertEquals(CUSTOM, panel.getProfile());
+            assertTrue(find(panel, "applyFeedback", JTextArea.class).getText().contains("Save failed"));
+            find(panel, "cancel", JButton.class).doClick(0);
+            assertEquals(AccessProfile.defaults(), panel.getProfile());
+            chooseCustom(panel);
+            panel.setAsyncApplyAction(value -> java.util.concurrent.CompletableFuture.completedFuture(null));
+            find(panel, "apply", JButton.class).doClick(0);
+            find(panel, "cancel", JButton.class).doClick(0);
+            assertEquals(CUSTOM, panel.getProfile());
+        });
+    }
+
+    @Test
+    void profileSwitchInvalidatesOlderSaveEvenWhileAnotherSaveIsPending() throws Exception {
+        var first = new java.util.concurrent.CompletableFuture<Void>();
+        var second = new java.util.concurrent.CompletableFuture<Void>();
+        var ref = new java.util.concurrent.atomic.AtomicReference<AccessibilityPanel>();
+        AccessProfile next = new AccessProfile(125, 125, ColorMode.PROTAN,
+                false, false, false, true, false, TimingMode.STANDARD);
+        SwingUtilities.invokeAndWait(() -> {
+            AccessibilityPanel panel = new AccessibilityPanel(AccessProfile.defaults());
+            ref.set(panel);
+            panel.setCancelAction(() -> {});
+            panel.setAsyncApplyAction(profile -> first);
+            chooseCustom(panel);
+            find(panel, "apply", JButton.class).doClick(0);
+            panel.setProfile(next);
+            assertEquals(next, panel.getProfile());
+            assertTrue(find(panel, "apply", JButton.class).isEnabled());
+            panel.setAsyncApplyAction(profile -> second);
+            chooseCustom(panel);
+            find(panel, "apply", JButton.class).doClick(0);
+            assertFalse(find(panel, "apply", JButton.class).isEnabled());
+        });
+        first.complete(null);
+        SwingUtilities.invokeAndWait(() -> {
+            AccessibilityPanel panel = ref.get();
+            assertFalse(find(panel, "apply", JButton.class).isEnabled(), "Earlier success must not unlock the newer save");
+        });
+        second.completeExceptionally(new Model.StorageException("Current save failed"));
+        SwingUtilities.invokeAndWait(() -> {
+            AccessibilityPanel panel = ref.get();
+            assertTrue(find(panel, "applyFeedback", JTextArea.class).getText().contains("Current save failed"));
+            find(panel, "cancel", JButton.class).doClick(0);
+            assertEquals(next, panel.getProfile(), "Old save must not overwrite the replacement baseline");
+        });
+    }
+
+    @Test
     void largeFontsKeepLabelsAndIconsUnclipped() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             AccessibilityPanel panel = new AccessibilityPanel(AccessProfile.defaults());

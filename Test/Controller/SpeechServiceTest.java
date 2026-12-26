@@ -386,6 +386,50 @@ class SpeechServiceTest {
         } finally { old.finish(143); }
     }
 
+    @Test
+    void cleanupRecoversIfWaitForThrowsAfterProcessExited() throws Exception {
+        FakeProcess old = new FakeProcess() {
+            @Override public int waitFor() { throw new UnsupportedOperationException(); }
+        };
+        FakeEngine engine = new FakeEngine();
+        AtomicInteger starts = new AtomicInteger();
+        try (SpeechService speech = new SpeechService(COMMAND,
+                args -> starts.getAndIncrement() == 0 ? old : engine.start(args))) {
+            speech.setEnabled(true);
+            speech.speak("Old screen");
+            assertEquals("Old screen", old.text());
+            speech.replaceWith("New screen");
+            FakeProcess replacement = engine.next();
+            assertEquals("New screen", replacement.text());
+            assertFalse(old.isAlive());
+            replacement.finish(0);
+        }
+    }
+
+    @Test
+    void unconfirmedTerminationDisablesPlaybackEvenAfterToggle() throws Exception {
+        FakeProcess old = new FakeProcess() {
+            @Override public void destroy() { destroyed = true; }
+            @Override public int waitFor() { throw new UnsupportedOperationException(); }
+        };
+        FakeEngine engine = new FakeEngine();
+        AtomicInteger starts = new AtomicInteger();
+        try (SpeechService speech = new SpeechService(COMMAND,
+                args -> starts.getAndIncrement() == 0 ? old : engine.start(args))) {
+            speech.setEnabled(true);
+            speech.speak("Old screen");
+            assertEquals("Old screen", old.text());
+            speech.replaceWith("New screen");
+            awaitUnavailable(speech);
+            speech.setEnabled(false);
+            speech.setEnabled(true);
+            assertFalse(speech.isAvailable());
+            speech.speak("Must not overlap");
+            assertNull(engine.started.poll(250, TimeUnit.MILLISECONDS));
+            assertEquals(1, starts.get());
+        } finally { old.finish(143); }
+    }
+
     private static void awaitUnavailable(SpeechService speech) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
         while (speech.isAvailable() && System.nanoTime() < deadline) {

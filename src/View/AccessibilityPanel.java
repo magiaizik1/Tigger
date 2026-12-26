@@ -12,6 +12,10 @@ import java.awt.event.ActionEvent;
 import java.awt.event.KeyEvent;
 import java.util.Objects;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 /** Edits a personal accessibility profile without changing the game until Apply. */
 public final class AccessibilityPanel extends JPanel {
@@ -37,7 +41,9 @@ public final class AccessibilityPanel extends JPanel {
     private final JButton cancel = new JButton("Cancel");
     private final Font sampleFont;
     private AccessProfile appliedProfile;
-    private Consumer<AccessProfile> applyAction;
+    private Function<AccessProfile, CompletionStage<Void>> applyAction;
+    private boolean applying;
+    private long applyGeneration;
     private Runnable cancelAction;
     private boolean updating;
 
@@ -192,6 +198,7 @@ public final class AccessibilityPanel extends JPanel {
     /** Replaces the applied baseline as well as the editable draft. */
     public void setProfile(AccessProfile profile) {
         appliedProfile = Objects.requireNonNull(profile, "Accessibility profile is required.");
+        invalidatePendingApply();
         updating = true;
         try {
             textSize.setSelectedItem(profile.textPercent());
@@ -211,31 +218,78 @@ public final class AccessibilityPanel extends JPanel {
 
     /** A callback must throw on unsuccessful persistence/application, not swallow failure. */
     public void setApplyAction(Consumer<AccessProfile> action) {
+        setAsyncApplyAction(action == null ? null : value -> {
+            action.accept(value);
+            return CompletableFuture.completedFuture(null);
+        });
+    }
+
+    /** For asynchronous persistence: complete successfully only after the save succeeds. */
+    public void setAsyncApplyAction(Function<AccessProfile, CompletionStage<Void>> action) {
+        if (applying) invalidatePendingApply();
         applyAction = action;
-        apply.setEnabled(action != null);
+        updateActionState();
     }
 
     public void setCancelAction(Runnable action) {
         cancelAction = action;
-        cancel.setEnabled(action != null);
+        updateActionState();
     }
 
     private void applySelection() {
-        if (applyAction != null) {
-            AccessProfile selected = getProfile();
-            try {
-                applyAction.accept(selected);
-                appliedProfile = selected;
-                showFeedback("");
-            } catch (RuntimeException failure) {
-                String message = failure instanceof StorageException
-                        ? failure.getMessage() : "Unable to apply accessibility preferences.";
-                showFeedback(message + " Retry or cancel.");
-            }
+        if (applyAction == null || applying) return;
+        AccessProfile selected = getProfile();
+        applying = true;
+        long ticket = ++applyGeneration;
+        updateActionState();
+        showFeedback("Applying accessibility preferences...");
+        try {
+            Objects.requireNonNull(applyAction.apply(selected)).whenComplete((ignored, failure) -> {
+                Runnable finish = () -> finishApply(ticket, selected, failure);
+                if (SwingUtilities.isEventDispatchThread()) finish.run();
+                else SwingUtilities.invokeLater(finish);
+            });
+        } catch (RuntimeException failure) {
+            finishApply(ticket, selected, failure);
         }
     }
 
+    private void invalidatePendingApply() {
+        applyGeneration++;
+        if (!applying) return;
+        applying = false;
+        updateActionState();
+        showFeedback("");
+    }
+
+    private void finishApply(long ticket, AccessProfile selected, Throwable failure) {
+        // A profile may change even when both profiles have identical settings.
+        // Ignore an older completion entirely, including its status and controls.
+        if (ticket != applyGeneration || !applying) return;
+        applying = false;
+        updateActionState();
+        if (failure == null) {
+            appliedProfile = selected;
+            showFeedback("");
+        } else {
+            if (failure instanceof CompletionException && failure.getCause() != null)
+                failure = failure.getCause();
+            String message = failure instanceof StorageException
+                    ? failure.getMessage() : "Unable to apply accessibility preferences.";
+            showFeedback(message + " Retry or cancel.");
+        }
+    }
+
+    private void updateActionState() {
+        apply.setEnabled(!applying && applyAction != null);
+        cancel.setEnabled(!applying && cancelAction != null);
+        for (JComponent field : new JComponent[]{textSize, boardSize, colorMode, highContrast,
+                narration, sound, reducedMotion, keyboardHints, flexibleTiming})
+            field.setEnabled(!applying);
+    }
+
     private void cancelSelection() {
+        if (applying) return;
         setProfile(appliedProfile);
         showFeedback("");
         if (cancelAction != null) cancelAction.run();

@@ -26,6 +26,13 @@ public final class AccessibilityCoordinator {
     private volatile AccessProfile profile;
     private GameSnapshot lastSnapshot;
     private UUID confirmedFeedbackEvent;
+    private JComponent cardRoot;
+    private Component activeCard;
+    private String activeScreen;
+    private UUID boundGameId;
+    private boolean explicitScreenTracking;
+    private boolean currentGameNarration = true;
+    private long navigationEpoch;
 
     /** The caller loads and saves preferences through AccessibilityPreferences. */
     public AccessibilityCoordinator(AccessibilityPreferences prefs, SpeechService speech, SoundService sound) {
@@ -46,10 +53,12 @@ public final class AccessibilityCoordinator {
         Objects.requireNonNull(value);
         onEdt(() -> {
             synchronized (this) {
+                observeCard(root);
                 boolean enableNarration = !profile.narration() && value.narration();
                 profile = value;
                 audio.configure(value);
-                if (enableNarration && lastSnapshot != null && audio.narrationAvailable()) {
+                if (enableNarration && currentGameNarration && lastSnapshot != null
+                        && acceptsScreen(lastSnapshot) && audio.narrationAvailable()) {
                     List<String> current = new ArrayList<>();
                     addStateText(lastSnapshot, null, List.of(),
                             confirmedFeedbackEvent != null, current, true);
@@ -63,7 +72,71 @@ public final class AccessibilityCoordinator {
     /** Applies the current settings when a question or other dynamic panel is mounted. */
     public void applyQuestionScale(JComponent root) {
         Objects.requireNonNull(root);
-        onEdt(() -> applyVisuals(root, profile));
+        onEdt(() -> {
+            synchronized (this) { observeCard(root); }
+            applyVisuals(root, profile);
+        });
+    }
+
+    // Main already calls applyQuestionScale after CardLayout.show. Do not
+    // interpret a refresh of a question or embedded panel as navigation.
+    private void observeCard(JComponent root) {
+        if (root.getLayout() instanceof CardLayout) cardRoot = root;
+        if (cardRoot == null) return;
+        Component visible = null;
+        for (Component card : cardRoot.getComponents()) {
+            if (card.isVisible()) { visible = card; break; }
+        }
+        if (activeCard != visible) {
+            boolean changed = activeCard != null;
+            boolean leavingGame = gameViewIn(activeCard) != null;
+            activeCard = visible;
+            navigationEpoch++;
+            if (leavingGame || gameViewIn(visible) == null) {
+                currentGameNarration = false;
+                if (changed) audio.stop();
+            }
+        }
+    }
+
+    private static GameView gameViewIn(Component component) {
+        if (component instanceof GameView game) return game;
+        if (component instanceof Container container)
+            for (Component child : container.getComponents()) {
+                GameView found = gameViewIn(child);
+                if (found != null) return found;
+            }
+        return null;
+    }
+
+    private boolean acceptsScreen(GameSnapshot state) {
+        if (explicitScreenTracking && !state.gameId().equals(boundGameId)) return false;
+        if (cardRoot == null) return true;
+        GameView view = gameViewIn(activeCard);
+        return view != null && view.isPresentingSnapshot(state);
+    }
+
+    /** Explicit navigation hook for callers that do not use CardLayout. */
+    public synchronized void onScreenChanged(String screenName) {
+        String name = Objects.requireNonNull(screenName).strip();
+        if (name.isEmpty()) throw new IllegalArgumentException("Screen name is required.");
+        if (name.equals(activeScreen) && boundGameId == null) return;
+        explicitScreenTracking = true;
+        activeScreen = name;
+        boundGameId = null;
+        navigationEpoch++;
+        currentGameNarration = false;
+        audio.stop();
+    }
+
+    /** Non-CardLayout callers explicitly bind the newly opened game session. */
+    public synchronized void onGameScreenEntered(UUID gameId) {
+        Objects.requireNonNull(gameId);
+        if (explicitScreenTracking && gameId.equals(boundGameId)) return;
+        resetGameTracking();
+        explicitScreenTracking = true;
+        activeScreen = null;
+        boundGameId = gameId;
     }
 
     private void applyVisuals(JComponent root, AccessProfile value) {
@@ -127,9 +200,32 @@ public final class AccessibilityCoordinator {
     }
 
     /** Call for each accepted snapshot, not for each tick of a cosmetic timer. */
-    public synchronized void onGameSnapshot(GameSnapshot state, List<GameEvent> events) {
+    public void onGameSnapshot(GameSnapshot state, List<GameEvent> events) {
         Objects.requireNonNull(state);
         List<GameEvent> received = List.copyOf(events);
+        onEdt(() -> presentIfCurrent(state, received, true));
+    }
+
+    private synchronized void presentIfCurrent(GameSnapshot state, List<GameEvent> received, boolean defer) {
+        if (cardRoot != null) observeCard(cardRoot);
+        if (!acceptsScreen(state)) {
+            // The desktop controller renders the initial snapshot just before it
+            // switches the CardLayout to GAME. Retry once on the next EDT turn,
+            // and only if that exact version is the one actually on display.
+            GameView rendered = gameViewIn(cardRoot);
+            if (defer && !explicitScreenTracking && rendered != null && rendered.isPresentingSnapshot(state)) {
+                Component origin = activeCard;
+                long ticket = navigationEpoch;
+                SwingUtilities.invokeLater(() -> {
+                    synchronized (this) {
+                        if (navigationEpoch == ticket
+                                || navigationEpoch == ticket + 1 && gameViewIn(activeCard) != null
+                                   && activeCard != origin) presentIfCurrent(state, received, false);
+                    }
+                });
+            }
+            return;
+        }
         if (retiredGames.contains(state.gameId())) return;
         GameSnapshot previous = lastSnapshot;
         boolean newGame = previous == null || !previous.gameId().equals(state.gameId());
@@ -142,6 +238,7 @@ public final class AccessibilityCoordinator {
             previous = null;
         }
         lastSnapshot = state;
+        currentGameNarration = true;
         audio.configure(profile);
 
         boolean answerFeedback = currentAnswerFeedback(state, previous, received)
@@ -349,6 +446,9 @@ public final class AccessibilityCoordinator {
     /** Call before entering a new session or replaying/resuming a previously opened game. */
     public synchronized void resetGameTracking() {
         lastSnapshot = null;
+        boundGameId = null;
+        navigationEpoch++;
+        currentGameNarration = false;
         confirmedFeedbackEvent = null;
         announcedEvents.clear();
         retiredGames.clear();

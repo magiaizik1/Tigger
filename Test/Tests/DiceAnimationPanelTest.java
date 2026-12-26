@@ -306,6 +306,28 @@ class DiceAnimationPanelTest {
         });
     }
 
+    @Test
+    void eventIdentityDeduplicatesRetriesButAllowsEqualConsecutiveRollsAndRestore() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            DiceAnimationPanel panel = new DiceAnimationPanel();
+            var first = java.util.UUID.randomUUID();
+            var second = java.util.UUID.randomUUID();
+            RollDto result = new RollDto(3, null, RollKind.NORMAL, 3, 3);
+            panel.showSettledRoll(result, Difficulty.EASY, first);
+            assertText(panel, "Roll result", "Regular die: 3");
+            panel.showRoll(new RollDto(3, null, RollKind.NORMAL, 3, 3), Difficulty.EASY, first);
+            assertText(panel, "Roll result");
+            panel.showRoll(result, Difficulty.EASY, second);
+            assertText(panel, "Showing roll...");
+            panel.setReducedMotion(true);
+            panel.showRoll(new RollDto(6, null, RollKind.NORMAL, 6, 6), Difficulty.EASY, first);
+            assertText(panel, "Roll result", "Regular die: 3");
+            panel.reset();
+            panel.showRoll(new RollDto(6, null, RollKind.NORMAL, 6, 6), Difficulty.EASY, first);
+            assertText(panel, "Roll result", "Regular die: 6");
+        });
+    }
+
     private static void show(DiceAnimationPanel panel, DiceRollResult result) {
         panel.showRoll(new RollDto(result.getRegularValue(), result.getMultiplierValue(), result.getRollKind(),
                 result.getCommonPathSteps(), result.getHomePathSteps()), result.getDifficulty());

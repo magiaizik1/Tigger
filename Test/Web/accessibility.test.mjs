@@ -443,3 +443,63 @@ test('signed-in profiles store independent preferences without changing device d
     assert.deepEqual(access.loadAccessProfile(), device);
     assert.equal(access.loadAccessProfile('profile-c').textPercent, 100);
 });
+
+test('unrelated acknowledgements and repeated questions never disclose historical feedback', () => {
+    apply({narration: true});
+    const question = {id: 2, text: 'Which design?', options: ['One', 'Two', 'Three', 'Four']};
+    const answer = {questionId: 2, selectedIndex: 0, correctIndex: 1, correct: false, movementDelta: -1};
+    const event = {eventId: 'old-answer', actor: 'RED', kind: 'ANSWERED', answer};
+    access.onAccessibleSnapshot(snapshot());
+    access.onAccessibleSnapshot(snapshot({version: 2, lastAnswer: answer, lastAnswerEventId: 'old-answer',
+        pending: {eventId: 'surprise', type: 'SURPRISE', actor: 'RED', requiresAck: true}}), [event]);
+    assert.doesNotMatch(liveText(), /Answer incorrect/);
+    const pending = {eventId: 'question-new', type: 'QUESTION', actor: 'RED', question, requiresAck: false};
+    access.onAccessibleSnapshot(snapshot({version: 3, pending, lastAnswer: answer,
+        lastAnswerEventId: 'old-answer', allowedCommands: ['ANSWER']}), [event]);
+    assert.doesNotMatch(liveText(), /Answer incorrect/);
+    access.onAccessibleSnapshot(snapshot({version: 4, pending: {...pending, requiresAck: true},
+        lastAnswer: answer, lastAnswerEventId: 'new-answer', allowedCommands: ['ACK']}), []);
+    assert.match(liveText(), /Answer incorrect/);
+    access.stopAccessibleFeedback();
+    assert.equal(liveText(), '');
+});
+
+test('manual narration replaces earlier speech and tolerates a failing voice API', () => {
+    apply({narration: true});
+    access.narrate('First screen');
+    const old = speech.spoken.at(-1);
+    const cancellations = speech.canceled;
+    access.narrate('Second screen');
+    assert.ok(speech.canceled > cancellations);
+    old.onerror({error: 'voice-unavailable'});
+    assert.doesNotMatch(statusText(), /could not play/);
+    speech.getVoices = () => { throw new Error('Browser voice failure'); };
+    assert.doesNotThrow(() => access.narrate('Text fallback'));
+    assert.equal(liveText(), 'Text fallback');
+    assert.match(statusText(), /unavailable/);
+});
+
+test('failed cancellation prevents additional utterances until confirmed recovery', () => {
+    apply({narration: true});
+    access.narrate('First screen');
+    const old = speech.spoken.at(-1);
+    const cancel = speech.cancel;
+    speech.cancel = () => { throw new Error('Cannot stop browser speech'); };
+    try {
+        access.narrate('New screen');
+        assert.equal(speech.spoken.length, 1, 'Do not queue new speech when cancellation fails');
+        assert.match(statusText(), /could not be stopped/);
+        assert.equal(liveText(), 'New screen');
+        old.onstart();
+        assert.match(statusText(), /could not be stopped/, 'Obsolete callbacks cannot clear the failure');
+        access.applyAccessProfile(root, {...defaults(), narration: false});
+        assert.match(statusText(), /could not be stopped/);
+        access.applyAccessProfile(root, {...defaults(), narration: true});
+        access.narrate('Still unsafe');
+        assert.equal(speech.spoken.length, 1);
+        speech.cancel = cancel;
+        access.narrate('Recovered');
+        assert.equal(speech.spoken.length, 2);
+        assert.doesNotMatch(statusText(), /could not be stopped/);
+    } finally { speech.cancel = cancel; }
+});

@@ -333,6 +333,19 @@ function readButton(parent, text) {
     button(parent, 'Read aloud', () => narrate(typeof text === 'function' ? text() : text));
 }
 
+// Reuse the shell's settings lifecycle and profile-scoped preferences rather
+// than mounting another editor or implicitly submitting a profile draft.
+function accessibilityShortcut(parent, ctx) {
+    const doc = parent.ownerDocument;
+    const trigger = doc.getElementById('access-button');
+    if (!trigger) return;
+    button(parent, 'Accessibility settings', () => {
+        if (!ctx.alive() || ctx.busy || !trigger.isConnected || trigger.disabled) return;
+        if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
+        else doc.getElementById('access-settings')?.querySelector('input,select,button')?.focus();
+    });
+}
+
 export function renderAchievements(root, achievements) {
     if (!list(achievements)) throw new TypeError('Achievements must be an array.');
     root.replaceChildren();
@@ -376,6 +389,7 @@ export function mountProfile(root, api, onSelected) {
             avatar.addEventListener('change', previewSelection);
             style.addEventListener('change', previewSelection);
             previewSelection();
+            accessibilityShortcut(section, ctx);
             ranked = (profile?.preferredTopics ?? []).filter(t => topics.some(row => row.id === t && row.available));
             if (profile) {
                 const picker = element(form, 'div');
@@ -806,8 +820,10 @@ export function mountTutorial(root, api, onFinish) {
                 }
                 if (allowed.has('ACK')) button(row,'Next',() => void step(null,'ACK'),{key:'answer-continue'});
                 if (!state.completed && ['SETUP','ACCESSIBILITY'].includes(state.step)) {
-                    if (state.step === 'ACCESSIBILITY')
-                        element(section,'p','Use the accessibility settings in the menu to change text size, colors, motion and reading preferences.');
+                    if (state.step === 'ACCESSIBILITY') {
+                        element(section,'p','Use accessibility settings to change text size, colors, motion and reading preferences.');
+                        accessibilityShortcut(section, ctx);
+                    }
                     button(row,'Next',() => void step('NEXT'));
                 }
             }
@@ -901,6 +917,16 @@ export function mountTournament(root, api, onMatch) {
     function accessLost(error) {
         return authFailure(error) || error?.status === 404 || error?.status === 410;
     }
+    function discardTournamentAccess() {
+        // A denied snapshot invalidates previously rendered controls and room
+        // details. Keep the authenticated profile, but discard this bracket.
+        if (current) {
+            putStorage(inviteKey(current.tournamentId), null);
+            putStorage(storageKey(), null);
+        }
+        setup();
+        announce(ctx,'Tournament access was lost. Reopen it to continue.');
+    }
     async function pollOnce() {
         poll = null;
         if (!pollingAllowed || !current || !ctx.alive()) return;
@@ -919,8 +945,7 @@ export function mountTournament(root, api, onMatch) {
         } catch (error) {
             if (stillCurrent()) {
                 if (accessLost(error)) {
-                    stopPoll();
-                    announce(ctx,'Tournament access was lost. Reopen it to continue.');
+                    discardTournamentAccess();
                 } else {
                     // Transient or malformed responses do not end polling.
                     // Retry-After can influence the delay within a bounded range.
@@ -958,7 +983,7 @@ export function mountTournament(root, api, onMatch) {
         const id = current.tournamentId;
         void ctx.run(async () => accept(await ctx.request('/api/tournaments/' + id),id),
             {message:'Refreshing tournament…',onError:error => {
-                if (accessLost(error)) stopPoll();
+                if (accessLost(error)) discardTournamentAccess();
             }});
     }
     function join(id, code) {
@@ -1046,12 +1071,31 @@ export function mountTournament(root, api, onMatch) {
         if (create && !isHost()) return;
         const index = match.profileIds.indexOf(profile.profileId);
         if (!create && (index < 0 || !roomCode(match.roomCode))) return;
+        const id = current.tournamentId;
         void ctx.run(async () => {
-            const receipt = create
-                ? await ctx.request(route() + '/matches/' + pathId(match.matchId) + '/room','POST',{})
-                : await ctx.request('/api/rooms/' + match.roomCode + '/join','POST',{
-                    player:{...profile,color:index === 0 ? 'RED' : 'BLUE',kind:'HUMAN',botLevel:null}
-                });
+            let receipt;
+            try {
+                receipt = create
+                    ? await ctx.request(route() + '/matches/' + pathId(match.matchId) + '/room','POST',{})
+                    : await ctx.request('/api/rooms/' + match.roomCode + '/join','POST',{
+                        player:{...profile,color:index === 0 ? 'RED' : 'BLUE',kind:'HUMAN',botLevel:null}
+                    });
+            } catch (error) {
+                if (!accessLost(error)) throw error;
+                // A failed room/match request is not evidence of lost tournament
+                // membership. Verify the bracket itself before clearing anything.
+                try {
+                    const snapshot = await ctx.request('/api/tournaments/' + pathId(id));
+                    if (!ctx.alive() || current?.tournamentId !== id) return;
+                    accept(snapshot,id);
+                    announce(ctx,'Match room is unavailable. The tournament remains accessible; use the refreshed bracket to continue.');
+                } catch (verificationError) {
+                    if (!ctx.alive() || current?.tournamentId !== id) return;
+                    if (accessLost(verificationError)) discardTournamentAccess();
+                    else announce(ctx,'Match room is unavailable. Tournament access could not be verified; refresh the bracket before retrying.');
+                }
+                return;
+            }
             await receiveRoom(receipt,match);
         },{message:create ? 'Creating match room…' : 'Joining match room…',
             onError:error => {
