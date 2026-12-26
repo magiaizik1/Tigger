@@ -4,7 +4,7 @@ import {test, beforeEach, afterEach} from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import {once} from 'node:events';
-import {ApiError, request, pollRoom, isNewerRoomSnapshot, isNewerGameSnapshot}
+import {ApiError, request, pollRoom, replayFrame, isNewerRoomSnapshot, isNewerGameSnapshot}
     from '../../src/Web/static/api.js';
 
 const CODE = 'ABC123';
@@ -367,4 +367,22 @@ test('consumer rejection does not advance long-poll cursor', async () => {
     }, controller.signal);
     assert.deepEqual(seen, [9, 3]);
     assert.equal(requests[0].url, requests[1].url);
+});
+
+test('replay requests one read-only frame with the seat bearer and validates its identity', async () => {
+    handler = (_req,res) => json(res,200,{gameId:'game-id',version:5,index:2,frameCount:6,
+        frames:[{gameId:'game-id',version:2}]});
+    const page = await replayFrame(CODE,TOKEN,2);
+    assert.equal(page.frames[0].version,2);
+    assert.equal(requests[0].url,'/api/rooms/'+CODE+'/replay?index=2');
+    assert.equal(requests[0].method,'GET');
+    assert.equal(requests[0].headers.authorization,'Bearer '+TOKEN);
+    assert.equal(requests[0].body,null);
+    await assert.rejects(replayFrame(CODE,null,2),TypeError);
+    await assert.rejects(replayFrame(CODE,TOKEN,-1),TypeError);
+    assert.equal(requests.length,1);
+    await assert.rejects(replayFrame(CODE,TOKEN,3),error=>error.errorCode==='INVALID_RESPONSE');
+    handler = (_req,res) => json(res,403,{errorCode:'UNAUTHORIZED'});
+    await assert.rejects(replayFrame(CODE,TOKEN,2),error=>error.status===403);
+    assert.equal(requests.length,3);
 });
