@@ -21,6 +21,43 @@ public final class RoomPersistence {
     private final SavedGameRepository journals;
     private final EngineFactory factory;
     private final Runnable beforePublish;
+    private SavedGameRepository checkpoints;
+
+    /** The room and coordinator repositories are separate; recovery must consult both. */
+    synchronized void useCheckpoints(SavedGameRepository repository) {
+        Objects.requireNonNull(repository);
+        if (checkpoints != null && checkpoints != repository)
+            throw new IllegalStateException("Checkpoint repository already configured.");
+        checkpoints = repository;
+    }
+
+    /** Compare full frozen session inputs and the accepted history, not just an ID/version. */
+    static boolean isHistoryPrefix(GameJournal prefix, GameJournal full) {
+        if (!prefix.gameId().equals(full.gameId()) || prefix.rulesVersion() != full.rulesVersion()
+                || !prefix.startedAt().equals(full.startedAt()) || prefix.seed() != full.seed()
+                || !prefix.spec().equals(full.spec()) || !prefix.statsAtStart().equals(full.statsAtStart()))
+            return false;
+        List<Question> a = prefix.frozenBank(), b = full.frozenBank();
+        if (a.size() != b.size()) return false;
+        for (int i = 0; i < a.size(); i++) {
+            Question x = a.get(i), y = b.get(i);
+            if (x.getId() != y.getId() || !x.getText().equals(y.getText())
+                    || !x.getOptions().equals(y.getOptions())
+                    || x.getCorrectOptionIndex() != y.getCorrectOptionIndex()
+                    || x.getDifficulty() != y.getDifficulty() || x.getTopic() != y.getTopic()
+                    || !x.getSources().equals(y.getSources())) return false;
+        }
+        var older = prefix.entries();
+        var newer = full.entries();
+        return older.size() <= newer.size()
+                && (!prefix.isFinished() || older.size() == newer.size())
+                && (older.size() != newer.size() || prefix.isFinished() == full.isFinished())
+                && older.equals(newer.subList(0, older.size()));
+    }
+
+    static boolean sameHistory(GameJournal left, GameJournal right) {
+        return left.entries().size() == right.entries().size() && isHistoryPrefix(left, right);
+    }
 
     public RoomPersistence(Path dir, SavedGameRepository journals, EngineFactory factory) {
         this(dir, journals, factory, () -> {});
@@ -56,7 +93,14 @@ public final class RoomPersistence {
                 // Preserve the journal referenced by the previous manifest before
                 // updating the replay repository. Each manifest selects an immutable
                 // version, so a publication failure cannot invalidate an earlier save.
-                preservePrevious(data.code(), data.gameId());
+                // An older or divergent live engine cannot overwrite a newer
+                // durable history, even if its manifest has not caught up yet.
+                if (checkpoints != null) {
+                    var durable = checkpoints.load(journal.gameId());
+                    if (durable.isPresent() && !isHistoryPrefix(durable.get(), journal))
+                        throw new StorageException("Room history conflicts with its durable checkpoint.");
+                }
+                preservePrevious(data.code(), journal);
                 versioned(data.gameId(), data.gameVersion()).save(journal);
                 write(data);
                 // The manifest is the commit point. A failed publication cannot
@@ -216,27 +260,62 @@ public final class RoomPersistence {
         GameJournal journal = loadJournal(data);
         if (journal.entries().size() != data.gameVersion() || !journal.gameId().equals(data.gameId()))
             throw new IOException("Unmatched journal version.");
+        // A committed manifest authenticates the room, but the coordinator
+        // may already have persisted a longer accepted history for that game.
+        // Only a verified extension may advance the manifest; divergence fails closed.
+        Manifest selected = data;
+        if (checkpoints != null) {
+            var durable = checkpoints.load(data.gameId());
+            if (durable.isPresent()) {
+                GameJournal candidate = durable.get();
+                if (candidate.entries().size() > journal.entries().size()) {
+                    if (!isHistoryPrefix(journal, candidate))
+                        throw new IOException("Checkpoint does not extend the committed room history.");
+                    journal = candidate;
+                    long version = journal.entries().size();
+                    selected = new Manifest(data.code(), data.owner(), data.gameId(), version,
+                            Math.addExact(data.roomVersion(), version - data.gameVersion()),
+                            data.activity(), data.hashes(), data.ready(), data.votes());
+                } else if (!isHistoryPrefix(candidate, journal)) {
+                    throw new IOException("Committed room history conflicts with checkpoint.");
+                }
+            }
+        }
         GameEngine engine = factory.restore(journal);
         GameSnapshot snapshot = engine.snapshot();
-        if (!snapshot.gameId().equals(data.gameId()) || snapshot.version() != data.gameVersion())
+        if (!snapshot.gameId().equals(selected.gameId()) || snapshot.version() != selected.gameVersion())
             throw new IOException("Unmatched restored state.");
         SessionSpec spec = journal.spec();
         LobbySpec lobby = new LobbySpec(spec.difficulty(), spec.players().size(),
                 spec.players().stream().filter(p -> p.kind() == PlayerKind.BOT).toList());
-        OnlineRoom room = OnlineRoom.restore(data.code(), data.owner(), lobby, engine, data.hashes(),
-                data.ready(), data.votes(), data.roomVersion(), data.activity());
+        OnlineRoom room = OnlineRoom.restore(selected.code(), selected.owner(), lobby, engine, selected.hashes(),
+                selected.ready(), selected.votes(), selected.roomVersion(), selected.activity());
+        // Publish the selected history before adding any new recovery command.
+        // A failed write leaves the previous manifest intact and refuses recovery.
+        if (checkpoints != null) {
+            checkpoints.save(journal);
+            var current = checkpoints.load(selected.gameId()).orElseThrow(
+                    () -> new IOException("Missing recovered checkpoint."));
+            if (!sameHistory(journal, current))
+                throw new IOException("Checkpoint advanced during room recovery; retry.");
+        }
+        if (selected.gameVersion() != data.gameVersion()) {
+            versioned(selected.gameId(), selected.gameVersion()).save(journal);
+            write(selected);
+        }
         if (!snapshot.paused() && !snapshot.abandoned() && snapshot.phase() != TurnPhase.GAME_FINISHED) {
             Result paused = engine.dispatch(new Command(UUID.randomUUID(), snapshot.version(), null,
                     CommandType.PAUSE, null, null));
             if (!paused.accepted()) throw new IOException("Could not pause restored room.");
             room.acceptEngineResult(paused, data.activity());
         }
-        // The manifest is authoritative. Rebuild its replay copy if an earlier
-        // process stopped between publishing the manifest and updating replay.
+        // Rebuild the replay copy from the selected durable history, not the
+        // superseded manifest or the new, still-unconfirmed recovery pause.
         try {
-            var replay = journals.load(data.gameId());
-            if (replay.isEmpty() || replay.get().entries().size() != data.gameVersion()) journals.save(journal);
-            cleanObsoleteVersions(data);
+            // The live engine may have appended a recovery pause. Save only the
+            // history referenced by the published manifest.
+            journals.save(journal.copyThrough(Math.toIntExact(selected.gameVersion())));
+            cleanObsoleteVersions(selected);
         } catch (RuntimeException failure) {
             LOG.log(System.Logger.Level.WARNING, "Could not synchronize replay copy of saved room.");
         }
@@ -293,14 +372,17 @@ public final class RoomPersistence {
         }
     }
 
-    private void preservePrevious(String code, UUID gameId) {
+    private void preservePrevious(String code, GameJournal journal) {
         Path previous = file(code);
         if (!hasSavedCode(code)) return;
         try {
             Manifest old = read(previous);
-            if (!old.gameId().equals(gameId)) throw new IOException("Room code belongs to another saved game.");
+            if (!old.gameId().equals(journal.gameId())) throw new IOException("Room code belongs to another saved game.");
+            GameJournal previousJournal = loadJournal(old);
+            if (!isHistoryPrefix(previousJournal, journal))
+                throw new IOException("New room save does not extend its committed history.");
             SavedGameRepository backup = versioned(old.gameId(), old.gameVersion());
-            if (backup.load(old.gameId()).isEmpty()) backup.save(loadJournal(old));
+            if (backup.load(old.gameId()).isEmpty()) backup.save(previousJournal);
         } catch (IOException e) {
             throw new StorageException("Could not preserve previous room save.", e);
         }
