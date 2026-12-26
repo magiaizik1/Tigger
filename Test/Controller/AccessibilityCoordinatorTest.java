@@ -278,6 +278,30 @@ class AccessibilityCoordinatorTest {
         assertEquals(stops + 1, audio.stops);
     }
 
+    @Test void screenNavigationCancelsNarrationWithoutRepeatingOnRefresh() throws Exception {
+        AccessibilityCoordinator c = coordinator();
+        SwingUtilities.invokeAndWait(() -> {
+            JPanel root = new JPanel(new java.awt.CardLayout());
+            root.add(new JPanel(), "game");
+            root.add(new JPanel(), "settings");
+            c.applyTo(root, profile(100, 100, false, true, false, false));
+            c.onGameSnapshot(frame(GAME, 1, pending(false), null, null, false, false), List.of());
+            int stops = audio.stops;
+            ((java.awt.CardLayout) root.getLayout()).show(root, "settings");
+            c.applyQuestionScale(root);
+            assertEquals(stops + 1, audio.stops);
+            c.applyQuestionScale(root);
+            assertEquals(stops + 1, audio.stops);
+            int spoken = audio.spoken.size();
+            c.applyTo(root, profile(100, 100, false, false, false, false));
+            c.applyTo(root, profile(100, 100, false, true, false, false));
+            assertEquals(spoken, audio.spoken.size(), "Settings must not repeat a departed question");
+            c.onScreenChanged("help");
+            c.onScreenChanged("help");
+            assertEquals(stops + 2, audio.stops);
+        });
+    }
+
     private static PendingDto pending(boolean ack) {
         return new PendingDto(UUID.randomUUID(), PendingEventType.QUESTION, PlayerColor.RED,
                 QUESTION, List.of(), List.of(), ack);
