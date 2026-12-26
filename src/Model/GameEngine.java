@@ -48,7 +48,11 @@ public final class GameEngine {
      * the session difficulty is MEDIUM or HARD.
      */
     public record LastRoll(UUID eventId, long version, PlayerColor actor,
-                           CommandType commandType, Difficulty diceDifficulty, RollDto roll) {}
+                           CommandType commandType, Difficulty diceDifficulty, RollDto roll) {
+        private LastRollDto presentation() {
+            return new LastRollDto(eventId, version, actor, commandType, diceDifficulty, roll);
+        }
+    }
 
     private record Accepted(Command command, Result result) {}
     private record Publication(Result result, List<Consumer<Result>> listeners) {}
@@ -75,8 +79,8 @@ public final class GameEngine {
     /**
      * Empty until the first accepted roll. Reconstructed by the same recorded
      * command path on Resume/Replay; no new journal fields or random draws.
-     * A later snapshot can carry this value without treating it as a legal
-     * roll for selecting or moving a token.
+     * Snapshots carry this same event independently of the legal roll used
+     * for selecting or moving a token.
      */
     public synchronized Optional<LastRoll> lastRoll() { return Optional.ofNullable(lastRoll); }
     public synchronized Optional<GameEvent> event(UUID eventId) {
@@ -98,7 +102,18 @@ public final class GameEngine {
     public synchronized void removeListener(Consumer<Result> listener) { listeners.remove(listener); }
 
     private GameSnapshot project() {
-        return mapper.map(game, spec, version, clock, pending, lastAnswer, lastAnswerEventId, abandoned, notice);
+        return project(lastRoll);
+    }
+
+    /**
+     * Project the throw that belongs to this exact frame. During command
+     * execution it may still be a candidate; never publish it before the
+     * journal accepts the frame. The engine cannot certify durable storage,
+     * so the save receipt is left to the persistence owner.
+     */
+    private GameSnapshot project(LastRoll rollForFrame) {
+        return mapper.map(game, spec, version, clock, pending, lastAnswer, lastAnswerEventId,
+                abandoned, notice, rollForFrame == null ? null : rollForFrame.presentation(), null);
     }
 
     /** Reject illegal/stale input before consuming randomness or moving a token. */
@@ -186,14 +201,19 @@ public final class GameEngine {
             }
 
             version++;
-            GameSnapshot state = project();
-            journal.append(command, state);
+            // A roll can end its own turn and clear Game.currentRoll before
+            // projection. The accepted result must already contain its new
+            // event; later non-roll commands retain the last committed event.
+            LastRoll rollForFrame = rolledForDisplay != null ? rolledForDisplay : lastRoll;
+            GameSnapshot state = project(rollForFrame);
             Result result = new Result(true, null, "", state, events);
+            journal.append(command, state);
+
+            // Commit the presentation and the gameplay frame together, under
+            // the engine lock. Until append succeeds, lastRoll and committed
+            // still describe the previous accepted command.
+            lastRoll = rollForFrame;
             committed = state;
-            // Publish only after the accepted command has been journaled.
-            // A rejected, duplicate or failed command cannot overwrite the
-            // last committed throw.
-            if (rolledForDisplay != null) lastRoll = rolledForDisplay;
             accepted.put(command.commandId(), new Accepted(command, result));
             events.forEach(event -> eventsById.put(event.eventId(), event));
             publications.add(new Publication(result, List.copyOf(listeners)));
