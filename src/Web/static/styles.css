@@ -88,3 +88,29 @@ textarea { resize: vertical; width: 100%; }
 .app[data-high-contrast=true] :is(button,a,input,select,textarea,[tabindex]):focus-visible { outline-color: #fff; }
 .app[data-high-contrast=true] button:not(:disabled):hover { text-decoration: underline; }
 .app[data-high-contrast=true] button:disabled { opacity: 1; border-style: dashed; color: #bbb; }
+
+/* Keep zoomed boards scrollable without clipping surrounding controls. */
+.game-layout > *, .game-replay > *, .replay-controls > *, .extras-board-scroll { min-width: 0; }
+.game-replay { display: grid; gap: 1rem; min-width: 0; padding: 1rem;
+    background: var(--surface); border: 1px solid var(--edge); border-radius: .8rem; }
+.replay-controls { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
+.game-replay .board-scroll { max-width: 100%; }
+.game-replay .bonus-token:disabled { opacity: 1; cursor: default; }
+.game-save-status { flex-basis: 100%; }
+.bonus-castle span { overflow-wrap: anywhere; }
+.bonus-castle-slot { pointer-events: none; }
+.bonus-token-shape[data-token-style="star"] { background-image: radial-gradient(transparent 45%,#0003 46%,transparent 60%); }
+.bonus-token-shape[data-token-style="diamond"] { background-image: linear-gradient(45deg,transparent 42%,#0004 44% 56%,transparent 58%); }
+.bonus-token-shape[data-token-style="ring"] { background-image: radial-gradient(transparent 35%,#0005 36% 43%,transparent 44%); }
+.bonus-token-shape[data-token-style="stripe"] { background-image: repeating-linear-gradient(45deg,transparent 0 4px,#0004 4px 6px); }
+.bonus-token-shape[data-token-style="shield"] { background-image: linear-gradient(90deg,transparent 32%,#0004 33% 66%,transparent 67%); }
+[data-high-contrast=true] .game-replay { background:#000; color:#fff; border-color:#fff; }
+[data-high-contrast=true] .game-replay button:disabled,
+[data-high-contrast=true] .game-actions button:disabled { opacity:1; border-style:dashed; color:#ccc; }
+[data-high-contrast=true] .bonus-token-shape { text-shadow: 0 0 2px #fff; outline:2px solid #fff; }
+[data-high-contrast=true] .bonus-cell[data-preview=true] { outline-color:#ffef00; }
+[data-reduced-motion=true] .game-replay *,[data-reduced-motion=true] .bonus-board * { animation:none!important; transition:none!important; }
+@media (max-width: 480px) {
+    .replay-controls button { flex: 1 1 40%; }
+    .game-sidebar,.game-replay { padding:.65rem; }
+}
