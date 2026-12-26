@@ -10,6 +10,7 @@ import Model.BonusContracts.PlayerDto;
 import Model.BonusContracts.PlayerKind;
 import Model.BonusContracts.TokenDto;
 import Model.BonusContracts.MoveDto;
+import Model.BonusContracts.RollDto;
 import Model.Game;
 import Model.GameResult;
 import Model.GameStateListener;
@@ -52,6 +53,7 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Map;
 import java.util.IdentityHashMap;
+import java.util.HashSet;
 import java.util.UUID;
 import java.awt.Container;
 import java.util.Set;
@@ -75,6 +77,10 @@ public class GameView extends JPanel implements GameStateListener {
     private AccessProfile accessProfile = AccessProfile.defaults();
     private final GameFeedbackPanel bonusFeedback = new GameFeedbackPanel();
     private final DiceAnimationPanel bonusDice = new DiceAnimationPanel();
+    // Presentation only: the current legal roll may be cleared by the engine
+    // when a turn completes. Retain the last available authoritative result.
+    private RollDto lastDisplayedSnapshotRoll;
+    private final Set<UUID> displayedDiceEvents = new HashSet<>();
     private final JPanel bonusControls = transparentPanel(new BorderLayout(4, 3));
     private final JButton pauseButton = new JButton("Pause");
     private final JButton resumeButton = new JButton("Resume");
@@ -1356,7 +1362,7 @@ private void animateDiceRoll() {
                 observedRoll = null;
                 actionInstruction = null;
                 showRules(false);
-                bonusDice.reset();
+                resetSnapshotDice();
             }
             if (newGame || previous.version() != state.version()) clearBonusSaveStatus();
             bonusSnapshot = state;
@@ -1373,12 +1379,7 @@ private void animateDiceRoll() {
             boardView.renderSnapshot(state);
             updateZoom();
             updateSnapshotPlayer();
-            bonusDice.setReducedMotion(reducedMotion || accessProfile.reducedMotion() || state.paused());
-            if (newGame || !Objects.equals(previous.roll(), state.roll())
-                    || state.version() > previous.version() && copy.stream().anyMatch(event -> event.kind() == EventKind.DICE)) {
-                // The real settled roll is supplied by the engine, including path steps.
-                bonusDice.showRoll(state.roll(), state.difficulty());
-            }
+            renderSnapshotDice(previous, state, copy, newGame);
             bonusFeedback.render(state, copy);
             String message = state.notice();
             if (!copy.isEmpty()) {
@@ -1392,6 +1393,46 @@ private void animateDiceRoll() {
             syncTurnPulse();
             refreshGame();
         });
+    }
+
+    private void resetSnapshotDice() {
+        lastDisplayedSnapshotRoll = null;
+        displayedDiceEvents.clear();
+        bonusDice.reset();
+    }
+
+    private void renderSnapshotDice(GameSnapshot previous, GameSnapshot state,
+                                    List<GameEvent> events, boolean newGame) {
+        boolean motionReduced = reducedMotion || accessProfile.reducedMotion() || state.paused();
+        bonusDice.setReducedMotion(motionReduced);
+        boolean newDiceEvent = false;
+        for (GameEvent event : events) {
+            if (event.kind() == EventKind.DICE && displayedDiceEvents.add(event.eventId())) {
+                newDiceEvent = true;
+            }
+        }
+        RollDto roll = state.roll();
+        // A null current roll is not a reset signal: it describes move legality,
+        // not the last settled dice display. Do not invent missing dice values.
+        if (roll == null) return;
+
+        // The legacy event contract does not carry the opponent's roll DTO.
+        // Do not animate the preceding legal roll as if it were an opponent roll.
+        boolean opponentRoll = !newGame && previous.allowedCommands().contains(CommandType.OPPONENT_ROLL);
+        boolean animate = !newGame && newDiceEvent && !opponentRoll && !state.paused();
+        boolean changed = !Objects.equals(lastDisplayedSnapshotRoll, roll);
+        if (!changed && !animate) return;
+
+        lastDisplayedSnapshotRoll = roll;
+        // Loading or refreshing a snapshot without a new event shows the result
+        // immediately. Only a previously unseen roll event starts animation.
+        if (!animate) bonusDice.setReducedMotion(true);
+        // A distinct event can legitimately contain the same numbers as the
+        // preceding roll. The animation panel's current API uses object identity.
+        RollDto display = animate ? new RollDto(roll.regular(), roll.multiplier(), roll.kind(),
+                roll.commonSteps(), roll.homeSteps()) : roll;
+        bonusDice.showRoll(display, state.difficulty());
+        if (!animate) bonusDice.setReducedMotion(motionReduced);
     }
 
     public void setPauseAction(Runnable action) { onEdt(() -> { pauseAction = action; applyControlAvailability(); }); }
@@ -1609,7 +1650,7 @@ private void animateDiceRoll() {
         bonusSnapshot = null;
         clearBonusSaveStatus();
         bonusFeedback.clearSession();
-        bonusDice.reset();
+        resetSnapshotDice();
         bonusDice.setVisible(false);
         legacyDiceResults.setVisible(true);
         bonusControls.setVisible(false);
