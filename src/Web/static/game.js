@@ -54,6 +54,18 @@ const validEvents = values => objects(values) && values.every(value => nonempty(
 const validRoll = value => record(value) && index(value.regular) && value.regular >= 1 && value.regular <= 6
     && ['NORMAL','SPECIAL'].includes(value.kind) && index(value.commonSteps) && index(value.homeSteps)
     && (value.multiplier == null ? value.kind !== 'SPECIAL' : index(value.multiplier) && value.multiplier >= 1 && value.multiplier <= 6);
+function validPresentation(value) {
+    const last = value.lastRoll, status = value.saveStatus;
+    if (last != null && (!record(last) || !nonempty(last.eventId) || !validVersion(last.version)
+            || last.version === 0 || last.version > value.version || !colorValue(last.actor)
+            || !value.players.some(player => player.color === last.actor)
+            || !['ROLL','SPECIAL_ROLL','OPPONENT_ROLL'].includes(last.commandType)
+            || !difficultyValue(last.diceDifficulty) || !validRoll(last.roll)
+            || (last.commandType === 'OPPONENT_ROLL' ? last.diceDifficulty !== 'EASY' : last.diceDifficulty !== value.difficulty)
+            || (last.commandType === 'SPECIAL_ROLL' ? last.roll.kind !== 'SPECIAL' : last.roll.kind !== 'NORMAL'))) return false;
+    return status == null || record(status) && status.gameId === value.gameId
+        && status.version === value.version && ['PENDING','ERROR','SUCCESS'].includes(status.state);
+}
 function validGame(value) {
     return record(value) && nonempty(value.gameId) && validVersion(value.version)
         && difficultyValue(value.difficulty)
@@ -67,7 +79,8 @@ function validGame(value) {
         && Array.isArray(value.ranking) && value.ranking.every(colorValue)
         && typeof value.paused === 'boolean' && typeof value.abandoned === 'boolean' && validVersion(value.elapsedMillis)
         && (value.lastAnswer == null ? value.lastAnswerEventId == null : nonempty(value.lastAnswerEventId) && validAnswer(value.lastAnswer))
-        && (value.roll == null || validRoll(value.roll)) && (value.pending == null || validPending(value.pending));
+        && (value.roll == null || validRoll(value.roll)) && (value.pending == null || validPending(value.pending))
+        && validPresentation(value);
 }
 function validRoom(value, code) {
     return record(value) && value.code === code && validVersion(value.roomVersion) && value.started === true
@@ -82,8 +95,8 @@ function element(doc, tag, text, className) {
 }
 function button(doc, title, action, disabled = false, key = title) {
     const node = element(doc, 'button', title);
-    node.type = 'button'; node.dataset.focusKey = key; node.disabled = disabled;
-    node.addEventListener('click', action); return node;
+    node.type = 'button'; if (!disabled) node.dataset.focusKey = key; node.disabled = disabled;
+    node.addEventListener('click', event => { if (!node.disabled && node.isConnected) return action(event); }); return node;
 }
 function uuid() {
     const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -119,7 +132,21 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
     let activeQuestionActor = null;
     let activeQuestionDto = null;
     let previousAnswerEvent = null;
-    let lastBoardVersion = -1;
+    let lastBoardVersion = -1, lastBoardPermission = '', lastDiceKey = null;
+    let replay = null;
+    const now = options.now ?? (() => performance.now());
+    const schedule = options.setInterval ?? globalThis.setInterval;
+    const unschedule = options.clearInterval ?? globalThis.clearInterval;
+    let clockBase = game.elapsedMillis, clockAt = now(), clockRunning = !game.paused && !terminal(game);
+    const elapsed = () => clockBase + (clockRunning ? Math.max(0,now()-clockAt) : 0);
+    function anchorClock(snapshot, running) {
+        clockBase = snapshot.elapsedMillis; clockAt = now(); clockRunning = running;
+    }
+    function stopClock() { clockBase = elapsed(); clockAt = now(); clockRunning = false; }
+    function clockText() {
+        const seconds = Math.floor(elapsed()/1000);
+        return Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
+    }
     let pendingFocusKey = null;
     const code = roomReceipt.code, token = roomReceipt.token, color = roomReceipt.color;
     const base = '/api/rooms/' + code;
@@ -150,36 +177,49 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
     const report = element(doc, 'div', undefined, 'game-report');
     sidebar.append(dice, actions, learning, report);
     body.append(boardWrap, sidebar);
-    frame.append(header, body); root.replaceChildren(frame);
+    const replayHost = element(doc,'section',undefined,'game-replay');
+    replayHost.hidden = true;
+    replayHost.setAttribute('aria-label','Read-only replay');
+    frame.append(header, body, replayHost); root.replaceChildren(frame);
+    const ticker = schedule(() => { if (!life.signal.aborted && !replay && timer.textContent !== clockText()) timer.textContent = clockText(); }, 250);
     accessible(() => applyAccessProfile(root, profile, game.gameId));
 
     const alive = () => !life.signal.aborted;
     function say(message) { if (alive()) feedback.textContent = message; }
     function can(type) {
         const actor = game.pending?.actor ?? game.activePlayer;
-        return alive() && connected && !waiting && !terminal(game) && !game.paused
-            && actor === color && game.allowedCommands.includes(type);
+        return alive() && connected && !waiting && !replay && !terminal(game) && !game.paused
+            && actor === color && game.players.some(p => p.color === color && p.kind === 'HUMAN') && game.allowedCommands.includes(type);
     }
     // Speech, audio and live-region failures must not reject a valid snapshot.
     function accessible(action) {
         try { action(); } catch { /* Accessibility devices are optional. */ }
     }
     function acceptGame(next, events = [], recovery = false, nextRoom = room) {
-        if (!validGame(next) || !validEvents(events) || next.gameId !== game.gameId || !recovery && next.version < game.version) return false;
-        const previous = {game, room};
+        if (!validGame(next) || !validEvents(events) || next.gameId !== game.gameId || next.version < game.version) return false;
+        if (game.lastRoll && (!next.lastRoll || next.lastRoll.version < game.lastRoll.version
+                || next.lastRoll.version === game.lastRoll.version && next.lastRoll.eventId !== game.lastRoll.eventId)) return false;
+        const previous = {game, room, clockBase, clockAt, clockRunning};
+        // A delayed equal-version response cannot withdraw a durable success receipt.
+        if (next.version === game.version && game.saveStatus?.state === 'SUCCESS'
+                && next.saveStatus?.state !== 'SUCCESS') next = {...next,saveStatus:game.saveStatus};
         game = next; room = nextRoom;
+        if (recovery || next.version !== previous.game.version || next.elapsedMillis !== previous.game.elapsedMillis
+                || next.paused !== previous.game.paused || terminal(next) !== terminal(previous.game))
+            anchorClock(next,connected && !next.paused && !terminal(next));
         try { draw(recovery); }
         catch {
             game = previous.game; room = previous.room;
+            ({clockBase,clockAt,clockRunning}=previous);
             // All fallible module rendering takes place off-screen. The visible
             // controls, question tracking, focus and Tutor session remain intact.
             return false;
         }
-        if (!recovery) accessible(() => onAccessibleSnapshot(game, events));
+        if (!recovery && !replay) accessible(() => onAccessibleSnapshot(game, events));
         return true;
     }
     function acceptRoom(next, events = next?.recentEvents ?? [], recovery = false) {
-        if (!validRoom(next, code) || !validEvents(events) || !recovery && next.roomVersion < room.roomVersion || next.game.gameId !== game.gameId) return false;
+        if (!validRoom(next, code) || !validEvents(events) || next.roomVersion < room.roomVersion || next.game.gameId !== game.gameId) return false;
         return acceptGame(next.game, events, recovery, next);
     }
     async function roomAction(action, data = {}, close = false) {
@@ -194,13 +234,13 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
                 // Keep the existing poll alive until a fresh authenticated snapshot
                 // has been accepted. startPoll replaces it only after recovery succeeds.
                 if (!acceptRoom(response, response?.recentEvents, true)) throw new Error('Invalid reconnection response.');
-                connected = true; startPoll(); say('Reconnected.');
+                connected = true; anchorClock(game,!game.paused && !terminal(game)); startPoll(); say('Reconnected.');
                 accessible(() => stopAccessibleFeedback());
                 accessible(() => applyAccessProfile(root, profile, game.gameId));
                 accessible(() => onAccessibleSnapshot(game, room.recentEvents));
             } else {
-                if (response) acceptRoom(response);
-                if (action === 'save') say('Game saved.');
+                if (!response || !acceptRoom(response)) throw new Error('Invalid or stale room response.');
+                if (action === 'save') say(saveMessage(game));
             }
         } catch(error) { if (alive()) say(error.message || 'Request failed.'); }
         finally { finishRequest(); }
@@ -242,7 +282,7 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
         else if (focus?.isConnected && focus !== doc.body) nextFocusKey = null;
         const actorColor = game.pending?.actor ?? game.activePlayer;
         const player = game.players.find(p => p.color === actorColor);
-        const seconds = Math.floor(game.elapsedMillis/1000);
+        const clock = clockText();
         const statusText = terminal(game) ? (game.abandoned ? 'Game abandoned.' : 'Game finished.')
             : (game.paused ? 'Paused · ' : '') + (player ? player.name + ' (' + player.color + ') · ' : '')
               + game.difficulty;
@@ -255,6 +295,10 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
             }
             nextActions.append(element(doc,'h3','Final ranking'),ranking,
                 button(doc,'View learning report',showReport,waiting,'report'));
+            if (!game.abandoned) {
+                nextActions.append(element(doc,'p',saveMessage(game),'game-save-status'),
+                    button(doc,'Replay',openReplay,!connected || waiting || !confirmed(game) || !modules,'replay'));
+            }
         } else if (game.paused) {
             nextActions.append(element(doc,'p','Waiting for the players to resume.'));
         } else if (actorColor !== color) {
@@ -279,14 +323,29 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
             }
         }
         let nextBoard, nextDice;
-        if (modules && (recovery || lastBoardVersion !== game.version)) {
+        const permission = [can('SELECT_TOKEN'),can('SELECT_OPPONENT_TOKEN')].join(':');
+        const presentation = game.lastRoll;
+        // Legacy snapshots may display a legal roll, but only a new authoritative
+        // event identity can animate a roll after the first paint.
+        const displayed = presentation?.roll ?? (Object.hasOwn(game,'lastRoll') ? null : game.roll);
+        const diceKey = presentation ? presentation.eventId : displayed ? 'legacy:'+JSON.stringify(displayed) : null;
+        let diceChanged = false;
+        if (modules && (recovery || lastBoardVersion !== game.version || lastBoardPermission !== permission)) {
             nextBoard = element(doc, 'div', undefined, 'tigger-board'); nextBoard.dataset.accessBoard = '';
-            nextDice = element(doc, 'div', undefined, 'dice-panel');
-            modules.board.renderBoard(nextBoard,game,profile,id => {
+            modules.board.renderBoard(nextBoard,game,profile,permission==='false:false' ? undefined : id => {
+                if (board !== nextBoard || !nextBoard.isConnected) return;
                 if (can('SELECT_TOKEN') && game.legalMoves.some(move=>move.tokenId===id)) dispatch('SELECT_TOKEN',id);
                 else if(can('SELECT_OPPONENT_TOKEN') && game.pending?.eligibleTokenIds.includes(id)) dispatch('SELECT_OPPONENT_TOKEN',id);
             });
-            modules.board.renderDice(nextDice,game.roll,profile.reducedMotion);
+        }
+        if (modules && (lastBoardVersion === -1 || recovery || diceKey !== lastDiceKey || !dice.children.length)) {
+            nextDice = element(doc,'div',undefined,'dice-panel');
+            const settled = recovery || lastBoardVersion === -1 || game.paused || terminal(game)
+                || diceKey === lastDiceKey || !presentation;
+            modules.board.renderDice(nextDice,displayed,profile.reducedMotion,
+                {gameId:game.gameId,eventId:diceKey,settled});
+            if (presentation) nextDice.append(element(doc,'p','Last roll: '+presentation.actor+' · '+presentation.diceDifficulty));
+            diceChanged = true;
         }
         const question = modules ? prepareQuestion(recovery) : null;
         // Record reversible DOM edits before applying them. No game tracking
@@ -307,8 +366,8 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
         };
         try {
             set(state,'textContent',statusText);
-            set(timer,'textContent',Math.floor(seconds/60) + ':' + String(seconds%60).padStart(2,'0'));
-            set(save,'disabled',waiting || !connected);
+            set(timer,'textContent',clock);
+            set(save,'disabled',waiting || !connected || !!replay);
             set(leave,'disabled',waiting);
             set(pause,'disabled',waiting || !connected || terminal(game));
             set(pause,'textContent',room.pauseVotes?.includes(color) ? 'Vote to resume' : game.paused ? 'Ready to resume' : 'Vote to pause');
@@ -317,8 +376,8 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
             swap(sidebar,nextActions,actions);
             if (nextBoard) {
                 swap(boardWrap,nextBoard,board);
-                swap(sidebar,nextDice,dice);
             } else if (!modules && moduleError) set(board,'textContent','Board components could not be loaded.');
+            if (nextDice) swap(sidebar,nextDice,dice);
             if (question) {
                 if (question.panel) swap(sidebar,question.panel,learning);
                 if (game.pending?.question && !question.feedbackId)
@@ -333,7 +392,8 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
             throw error;
         }
         actions = nextActions;
-        if (nextBoard) { board = nextBoard; dice = nextDice; lastBoardVersion = game.version; }
+        if (nextBoard) { board = nextBoard; lastBoardVersion = game.version; lastBoardPermission = permission; }
+        if (diceChanged) { dice = nextDice; lastDiceKey = diceKey; }
         if (question) {
             if (question.panel) learning = question.panel;
             ({occurrence:activeQuestionOccurrence, id:activeQuestionId, actor:activeQuestionActor,
@@ -346,7 +406,80 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
             accessible(() => {
                 const target = [...frame.querySelectorAll('[data-focus-key]')].find(node=>node.dataset.focusKey===pendingFocusKey && !node.disabled);
                 if (target) { target.focus(); pendingFocusKey = null; }
+                else if (key?.startsWith('board-token-')) { boardWrap.focus(); pendingFocusKey=null; }
             });
+        }
+    }
+    function confirmed(snapshot) {
+        return snapshot.saveStatus?.state === 'SUCCESS' && snapshot.saveStatus.gameId === snapshot.gameId
+            && snapshot.saveStatus.version === snapshot.version;
+    }
+    function saveMessage(snapshot) {
+        if (confirmed(snapshot)) return 'Game saved.';
+        if (snapshot.saveStatus?.state === 'ERROR') return 'Save failed. Retry Save game.';
+        return 'Save not yet confirmed.';
+    }
+    function closeReplay() {
+        if (!replay) return;
+        replay.controller?.abort(); replay = null;
+        replayHost.replaceChildren(); replayHost.hidden=true; body.hidden=false; setup.hidden=false;
+        draw(); accessible(() => [...frame.querySelectorAll('[data-focus-key]')].find(n=>n.dataset.focusKey==='replay'&&!n.disabled)?.focus());
+    }
+    function openReplay() {
+        if (!alive() || !connected || waiting || !modules || !terminal(game) || game.abandoned || !confirmed(game)) return;
+        replay = {gameId:game.gameId,version:game.version,index:0,controller:null,frame:null};
+        closeTutor(); accessible(() => stopAccessibleFeedback());
+        body.hidden=true; setup.hidden=true; replayHost.hidden=false;
+        void loadReplay(0);
+    }
+    function drawReplay(message = '') {
+        if (!replay) return;
+        const focusKey = replayHost.contains(doc.activeElement) ? doc.activeElement?.dataset.focusKey : null;
+        const current = replay;
+        replayHost.replaceChildren(element(doc,'h3','Read-only replay'));
+        const nav = element(doc,'div',undefined,'replay-controls');
+        const last = current.version;
+        nav.append(button(doc,'First',()=>loadReplay(0),current.index===0,'replay-first'),
+            button(doc,'Previous',()=>loadReplay(current.index-1),current.index===0,'replay-previous'),
+            button(doc,'Next',()=>loadReplay(current.index+1),current.index===last,'replay-next'),
+            button(doc,'Last',()=>loadReplay(last),current.index===last,'replay-last'),
+            button(doc,'Back to results',closeReplay,false,'replay-back'));
+        replayHost.append(nav,element(doc,'p','Frame '+(current.index+1)+' of '+(last+1)));
+        if (message) {
+            const notice=element(doc,'p',message);notice.setAttribute('role','status');replayHost.append(notice);
+        }
+        const target = [...replayHost.querySelectorAll('[data-focus-key]')].find(n=>n.dataset.focusKey===focusKey && !n.disabled);
+        if (target) target.focus();
+        else if (!replayHost.contains(doc.activeElement)) [...replayHost.querySelectorAll('[data-focus-key]')].find(n=>!n.disabled)?.focus();
+        if (!current.frame) return;
+        const scroll=element(doc,'div',undefined,'board-scroll');scroll.dataset.accessBoardScroll='';
+        const host=element(doc,'div',undefined,'tigger-board');host.dataset.accessBoard='';scroll.append(host);
+        modules.board.renderBoard(host,current.frame,profile);
+        const roll=current.frame.lastRoll;
+        const diceHost=element(doc,'div',undefined,'dice-panel');
+        modules.board.renderDice(diceHost,roll?.roll??null,true,{eventId:roll?.eventId,settled:true});
+        replayHost.append(scroll,diceHost);
+        accessible(()=>applyAccessProfile(root,profile,game.gameId));
+    }
+    async function loadReplay(index) {
+        const current=replay;
+        if (!current || !validVersion(index) || index>current.version) return;
+        current.controller?.abort();
+        const controller = new AbortController(); current.controller=controller;
+        current.index=index;current.frame=null; drawReplay('Loading replay frame…');
+        try {
+            const page=await api.replayFrame(code,token,index,{signal:controller.signal});
+            if (!alive() || replay!==current || controller.signal.aborted || current.controller!==controller) return;
+            if (page.gameId!==current.gameId || page.version!==current.version || page.frameCount!==current.version+1
+                    || page.index!==index || page.frames?.length!==1 || !validGame(page.frames[0])
+                    || page.frames[0].gameId!==current.gameId || page.frames[0].version!==index)
+                throw new Error('Invalid replay response.');
+            current.frame=page.frames[0]; drawReplay();
+        } catch(error) {
+            if (alive() && replay===current && !controller.signal.aborted && current.controller===controller) {
+                drawReplay(error.message || 'Replay could not be loaded.');
+                replayHost.append(button(doc,'Retry frame',()=>loadReplay(index)));
+            }
         }
     }
     function prepareQuestion(recovery) {
@@ -411,14 +544,14 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
         const current=polling;
         life.signal.addEventListener('abort',()=>current.abort(),{once:true});
         api.pollRoom(code,token,room.roomVersion,game.version,next=>alive() && !current.signal.aborted && polling===current && acceptRoom(next),current.signal)
-            .catch(error=>{if(alive()&&!current.signal.aborted){connected=false;say(error.message||'Connection lost.');draw();}});
+            .catch(error=>{if(alive()&&!current.signal.aborted){connected=false;stopClock();say(error.message||'Connection lost.');draw();}});
     }
     function destroy() {
-        closeTutor();life.abort();polling?.abort();accessible(() => stopAccessibleFeedback());
+        closeTutor();replay?.controller?.abort();replay=null;unschedule(ticker);stopClock();life.abort();polling?.abort();accessible(() => stopAccessibleFeedback());
         if(activeGame===handle)activeGame=undefined;frame.remove();
     }
     const handle={root,dispatch,acceptRoom,destroy,setAccessProfile(next){profile=next;lastBoardVersion=-1;
-        accessible(() => applyAccessProfile(root,profile,game.gameId));draw();}};
+        accessible(() => applyAccessProfile(root,profile,game.gameId));draw();if(replay)drawReplay();}};
     activeGame=handle;
     Promise.all([import('./board.js'),import('./learning.js')]).then(([board,learning])=>{
         if(alive()){modules={board,learning};draw();}
