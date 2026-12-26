@@ -5,7 +5,10 @@ import Model.BonusContracts.*;
 import Model.GameJournal.Entry;
 import Model.LearningContracts.TopicStats;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -329,6 +332,288 @@ class GameJournalTest {
                 () -> journal.append(command(0, CommandType.ABANDON, null, null, null), active));
         assertFalse(journal.isFinished());
         assertTrue(journal.entries().isEmpty());
+    }
+
+    @Test
+    void confirmationAdvancesOnlyOneAcceptedVersionAndNeverReordersEntries() {
+        GameJournal journal = journal();
+        assertCheckpoint(journal, 0, List.of());
+        assertThrows(IllegalArgumentException.class, () -> journal.confirmEffects(1));
+        var first = entry(0, 10, CommandType.ROLL, null, null, PlayerColor.RED);
+        var second = entry(1, 20, CommandType.PAUSE, null, null, null);
+        var third = entry(2, 20, CommandType.RESUME, null, null, null);
+        journal.append(first);
+        journal.append(second);
+        journal.append(third);
+        var entries = List.of(first, second, third);
+        assertCheckpoint(journal, 0, entries);
+
+        for (int invalid : new int[]{-1, 0, 2, 3, 4, Integer.MAX_VALUE}) {
+            assertThrows(IllegalArgumentException.class, () -> journal.confirmEffects(invalid));
+            assertCheckpoint(journal, 0, entries);
+        }
+        journal.confirmEffects(1);
+        assertCheckpoint(journal, 1, entries);
+        assertThrows(IllegalArgumentException.class, () -> journal.confirmEffects(3));
+        assertCheckpoint(journal, 1, entries);
+        journal.confirmEffects(2);
+        journal.confirmEffects(1); // An acknowledgement already applied is harmless.
+        journal.confirmEffects(2);
+        assertCheckpoint(journal, 2, entries);
+        journal.confirmEffects(3);
+        journal.confirmEffects(3);
+        assertCheckpoint(journal, 3, entries);
+        assertFalse(journal.isFinished());
+    }
+
+    @Test
+    void pendingEffectSuffixIsASnapshotAndCannotMutateOrConfirmTheJournal() {
+        GameJournal journal = journal();
+        var first = entry(0, 10, CommandType.ROLL, null, null, PlayerColor.RED);
+        var second = entry(1, 20, CommandType.PAUSE, null, null, null);
+        var third = entry(2, 20, CommandType.RESUME, null, null, null);
+        journal.append(first);
+        journal.append(second);
+        journal.confirmEffects(1);
+        List<Entry> pending = journal.pendingEffectEntries();
+        assertEquals(List.of(second), pending);
+        assertThrows(UnsupportedOperationException.class, pending::clear);
+        journal.append(third);
+        assertCheckpoint(journal, 1, List.of(first, second, third));
+        journal.confirmEffects(2);
+        assertEquals(List.of(second), pending, "A previously returned suffix must remain unchanged");
+        assertCheckpoint(journal, 2, List.of(first, second, third));
+        journal.confirmEffects(3);
+        assertFalse(journal.hasPendingEffects());
+        var fourth = entry(3, 30, CommandType.PAUSE, null, null, null);
+        journal.append(fourth);
+        assertCheckpoint(journal, 3, List.of(first, second, third, fourth));
+    }
+
+    @Test
+    void historicPrefixesClampWatermarkAndCannotConfirmTheOriginalTerminalJournal() {
+        GameJournal journal = journal();
+        var first = entry(0, 10, CommandType.ROLL, null, null, PlayerColor.RED);
+        var second = entry(1, 20, CommandType.PAUSE, null, null, null);
+        var terminal = entry(2, 20, CommandType.ABANDON, null, null, null);
+        journal.append(first);
+        journal.append(second);
+        journal.confirmEffects(1);
+        journal.confirmEffects(2);
+        journal.append(terminal);
+        var entries = List.of(first, second, terminal);
+        assertTrue(journal.isFinished());
+        assertCheckpoint(journal, 2, entries);
+
+        for (int count = 0; count <= entries.size(); count++) {
+            GameJournal prefix = journal.copyThrough(count);
+            assertCheckpoint(prefix, Math.min(2, count), entries.subList(0, count));
+            assertEquals(count == entries.size(), prefix.isFinished());
+            assertEquals(journal.gameId(), prefix.gameId());
+            assertEquals(journal.seed(), prefix.seed());
+            assertEquals(journal.spec(), prefix.spec());
+        }
+        GameJournal copy = journal.copyThrough(3);
+        copy.confirmEffects(3);
+        assertCheckpoint(copy, 3, entries);
+        assertTrue(copy.isFinished());
+        assertCheckpoint(journal, 2, entries);
+        assertThrows(IllegalStateException.class,
+                () -> journal.append(entry(3, 20, CommandType.RESUME, null, null, null)));
+        journal.confirmEffects(3);
+        assertCheckpoint(journal, 3, entries);
+        assertTrue(journal.isFinished());
+    }
+
+    @Test
+    void durableWatermarkSurvivesActiveSaveTerminalExtensionAndRestart(@TempDir Path directory) throws Exception {
+        var factory = recoveryFactory(directory);
+        var engine = factory.restore(journal());
+        var roll = dispatch(engine, CommandType.ROLL);
+        var pause = dispatch(engine, CommandType.PAUSE);
+
+        Path saves = directory.resolve("saves");
+        var repository = new SavedGameRepository(saves);
+        GameJournal active = engine.journal();
+        List<Entry> originalPrefix = active.entries();
+        active.confirmEffects(1); // In-memory evidence alone is not durable.
+        active.confirmEffects(2);
+        repository.save(active);
+        assertCheckpoint(new SavedGameRepository(saves).load(GAME).orElseThrow(), 0, originalPrefix);
+        assertEquals(1, repository.confirmEffects(GAME, originalPrefix.getFirst()));
+        assertCheckpoint(new SavedGameRepository(saves).load(GAME).orElseThrow(), 1, originalPrefix);
+
+        var resume = dispatch(engine, CommandType.RESUME);
+        var abandoned = dispatch(engine, CommandType.ABANDON);
+        GameJournal finished = engine.journal();
+        assertTrue(finished.isFinished());
+        var entries = finished.entries();
+        assertEquals(originalPrefix, entries.subList(0, 2));
+        for (int version = 1; version <= entries.size(); version++) finished.confirmEffects(version);
+        repository.save(finished); // Must carry forward only the durable checkpoint (one).
+        var restarted = new SavedGameRepository(saves);
+        var recovered = restarted.load(GAME).orElseThrow();
+        assertTrue(recovered.isFinished());
+        assertCheckpoint(recovered, 1, entries);
+        assertEquals(List.of(entries.get(1), entries.get(2), entries.get(3)), recovered.pendingEffectEntries());
+        assertEquals(List.of(new SavedGameRepository.SaveInfo(GAME, START, Difficulty.EASY, true, 4)),
+                restarted.listPendingEffects());
+
+        // Verify every accepted frame before acknowledging the recovered suffix.
+        List<GameSnapshot> frames = List.of(roll.snapshot(), pause.snapshot(), resume.snapshot(), abandoned.snapshot());
+        for (int i = 0; i < frames.size(); i++) recovered.verifyState(i + 1, frames.get(i));
+        Path file = saves.resolve(GAME + ".tgrsave");
+        byte[] beforeReplay = Files.readAllBytes(file);
+        assertEquals(abandoned.snapshot(), factory.replay(recovered, 4).snapshot());
+        assertArrayEquals(beforeReplay, Files.readAllBytes(file));
+        assertCheckpoint(new SavedGameRepository(saves).load(GAME).orElseThrow(), 1, entries);
+
+        // Confirming the final command early must not hide the unconfirmed middle entries.
+        assertThrows(StorageException.class, () -> restarted.confirmEffects(GAME, entries.getLast()));
+        assertArrayEquals(beforeReplay, Files.readAllBytes(file));
+        for (int i = 1; i < entries.size(); i++) {
+            var nextProcess = new SavedGameRepository(saves);
+            assertEquals(i + 1, nextProcess.confirmEffects(GAME, entries.get(i)));
+            var loaded = new SavedGameRepository(saves).load(GAME).orElseThrow();
+            assertCheckpoint(loaded, i + 1, entries);
+            assertTrue(loaded.isFinished());
+        }
+        assertTrue(new SavedGameRepository(saves).listPendingEffects().isEmpty());
+        assertEquals(1, restarted.list().size(), "Completed effect recovery must not delete replay history");
+        byte[] confirmed = Files.readAllBytes(file);
+        assertEquals(4, restarted.confirmEffects(GAME, entries.getFirst()));
+        restarted.save(recovered); // An identical history with a stale checkpoint is a no-op.
+        assertArrayEquals(confirmed, Files.readAllBytes(file));
+    }
+
+    @Test
+    void failedAndConflictingAcknowledgementsLeaveTheDurableSuffixRecoverable(@TempDir Path directory) throws Exception {
+        var engine = recoveryFactory(directory).restore(journal());
+        dispatch(engine, CommandType.ROLL);
+        dispatch(engine, CommandType.PAUSE);
+        dispatch(engine, CommandType.ABANDON);
+        var terminal = engine.journal();
+        var entries = terminal.entries();
+        Path saves = directory.resolve("saves");
+        var repository = new SavedGameRepository(saves);
+        repository.save(terminal);
+        assertEquals(1, repository.confirmEffects(GAME, entries.getFirst()));
+        var pending = entries.get(1);
+        var command = pending.command();
+        var conflicting = List.of(
+                new Entry(new Command(id(9999), command.expectedVersion(), command.actor(), command.type(),
+                        command.value(), command.targetColor()), pending.activeMillis(), pending.stateDigest()),
+                new Entry(command, pending.activeMillis() + 1, pending.stateDigest()),
+                new Entry(command, pending.activeMillis(),
+                        pending.stateDigest().equals("0".repeat(64)) ? "1".repeat(64) : "0".repeat(64)));
+        Path file = saves.resolve(GAME + ".tgrsave");
+        byte[] original = Files.readAllBytes(file);
+        for (Entry wrong : conflicting) {
+            assertThrows(StorageException.class, () -> repository.confirmEffects(GAME, wrong));
+            assertArrayEquals(original, Files.readAllBytes(file));
+            assertCheckpoint(new SavedGameRepository(saves).load(GAME).orElseThrow(), 1, entries);
+        }
+
+        // Simulate unavailable storage after the external operation has succeeded
+        // but before a durable acknowledgement: the earlier valid save stays intact.
+        Path offline = directory.resolve("offline-saves");
+        Files.move(saves, offline);
+        try {
+            assertThrows(StorageException.class, () -> repository.confirmEffects(GAME, pending));
+            assertArrayEquals(original, Files.readAllBytes(offline.resolve(GAME + ".tgrsave")));
+        } finally {
+            Files.move(offline, saves);
+        }
+        var restarted = new SavedGameRepository(saves);
+        assertCheckpoint(restarted.load(GAME).orElseThrow(), 1, entries);
+        assertEquals(pending, restarted.load(GAME).orElseThrow().pendingEffectEntries().getFirst());
+        assertThrows(StorageException.class, () -> restarted.confirmEffects(GAME, entries.getLast()));
+        assertEquals(2, restarted.confirmEffects(GAME, pending));
+        assertCheckpoint(new SavedGameRepository(saves).load(GAME).orElseThrow(), 2, entries);
+        assertEquals(3, restarted.confirmEffects(GAME, entries.getLast()));
+        assertCheckpoint(new SavedGameRepository(saves).load(GAME).orElseThrow(), 3, entries);
+    }
+
+    @Test
+    void realWinningGameRemainsReplayOnlyAndPendingAfterPartialConfirmation(@TempDir Path directory) {
+        var factory = recoveryFactory(directory);
+        var spec = new SessionSpec(GameMode.LOCAL, Difficulty.EASY, List.of(
+                new PlayerSpec(RED_PROFILE, "Red", PlayerColor.RED, PlayerKind.BOT, BotLevel.EASY,
+                        List.of(), "default", "classic"),
+                new PlayerSpec(BLUE_PROFILE, "Green", PlayerColor.GREEN, PlayerKind.BOT, BotLevel.MEDIUM,
+                        List.of(), "default", "classic")));
+        var engine = factory.restore(new GameJournal(EngineFactory.RULES_VERSION, GAME, START, 7,
+                spec, List.of(), Map.of()));
+        Random random = new Random(7);
+        Map<PlayerColor, BotPolicy> policies = Map.of(PlayerColor.RED, new EasyBotPolicy(),
+                PlayerColor.GREEN, new TacticalBotPolicy(BotLevel.MEDIUM));
+        for (int i = 0; i < 2000 && engine.snapshot().phase() != TurnPhase.GAME_FINISHED; i++) {
+            var frame = engine.snapshot();
+            var actor = frame.pending() == null ? frame.activePlayer() : frame.pending().actor();
+            var choice = policies.get(actor).choose(frame, actor, random);
+            var result = engine.dispatch(new Command(id(2000L + frame.version()), choice.expectedVersion(),
+                    choice.actor(), choice.type(), choice.value(), choice.targetColor()));
+            assertTrue(result.accepted(), result.message());
+        }
+        var won = engine.snapshot();
+        assertEquals(TurnPhase.GAME_FINISHED, won.phase());
+        assertFalse(won.abandoned());
+        assertTrue(engine.finalResult().isPresent());
+        assertEquals(Set.of(PlayerColor.RED, PlayerColor.GREEN), Set.copyOf(won.ranking()));
+        GameJournal journal = engine.journal();
+        assertTrue(journal.isFinished());
+        var entries = journal.entries();
+        assertTrue(entries.size() > 2);
+        Path saves = directory.resolve("saves");
+        var repository = new SavedGameRepository(saves);
+        repository.save(journal);
+        assertEquals(1, repository.confirmEffects(GAME, entries.getFirst()));
+        assertEquals(2, repository.confirmEffects(GAME, entries.get(1)));
+
+        var restarted = new SavedGameRepository(saves);
+        var recovered = restarted.load(GAME).orElseThrow();
+        assertTrue(recovered.isFinished());
+        assertCheckpoint(recovered, 2, entries);
+        assertEquals(List.of(new SavedGameRepository.SaveInfo(GAME, START, Difficulty.EASY, true, entries.size())),
+                restarted.listPendingEffects());
+        var replay = factory.replay(recovered, entries.size());
+        assertEquals(won, replay.snapshot());
+        assertFalse(replay.live());
+        assertDoesNotThrow(() -> recovered.verifyState(entries.size(), replay.snapshot()));
+        assertThrows(IllegalStateException.class,
+                () -> recovered.append(new Entry(new Command(id(9999), entries.size(), null,
+                        CommandType.PAUSE, null, null), entries.getLast().activeMillis(), entries.getLast().stateDigest())));
+        assertThrows(StorageException.class, () -> restarted.confirmEffects(GAME, entries.getLast()));
+        assertCheckpoint(new SavedGameRepository(saves).load(GAME).orElseThrow(), 2, entries);
+    }
+
+    private static EngineFactory recoveryFactory(Path directory) {
+        QuestionRepository repository = new QuestionRepository() {
+            @Override public List<Question> loadAll() { throw new AssertionError("Recovery uses the frozen bank"); }
+            @Override public void saveAll(List<Question> ignored) { throw new AssertionError("Replay is read-only"); }
+        };
+        return new EngineFactory(repository, Clock.fixed(START, ZoneOffset.UTC), () -> 0L,
+                new LearningAnalyticsService(directory.resolve("journal-analytics.db")));
+    }
+
+    private static Result dispatch(GameEngine engine, CommandType type) {
+        GameSnapshot frame = engine.snapshot();
+        PlayerColor actor = type == CommandType.ROLL ? frame.activePlayer() : null;
+        Result result = engine.dispatch(command(frame.version(), type, null, null, actor));
+        assertTrue(result.accepted(), result.message());
+        return result;
+    }
+
+    private static void assertCheckpoint(GameJournal journal, int confirmed, List<Entry> entries) {
+        var actual = journal.entries();
+        assertEquals(entries, actual, "Acknowledgement must never change accepted history");
+        assertEquals(confirmed, journal.effectsConfirmedThrough());
+        assertEquals(confirmed < entries.size(), journal.hasPendingEffects());
+        assertEquals(entries.subList(confirmed, entries.size()), journal.pendingEffectEntries());
+        assertEquals(entries.size(), entries.stream().map(entry -> entry.command().commandId()).distinct().count());
+        for (int i = 0; i < entries.size(); i++) {
+            assertEquals(i, actual.get(i).command().expectedVersion());
+        }
     }
 
     private static GameJournal journal() {
