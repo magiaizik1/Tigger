@@ -166,6 +166,33 @@ class OnlineRoomServiceTest {
         } finally { release.countDown(); }
     }
 
+    @Test void saveCannotConfirmNewerUncommittedEngineVersion() {
+        var engine = new java.util.concurrent.atomic.AtomicReference<GameEngine>();
+        var inject = new java.util.concurrent.atomic.AtomicBoolean(true);
+        Runnable advanceDuringPublication = () -> {
+            if (inject.compareAndSet(true,false)) {
+                GameEngine live = engine.get();
+                GameSnapshot state = live.snapshot();
+                assertTrue(live.dispatch(new Command(UUID.randomUUID(),state.version(),state.activePlayer(),
+                        CommandType.ROLL,null,null)).accepted());
+            }
+        };
+        try (var fixture = new OnlineServerTest.Fixture(directory, List.of(), new java.security.SecureRandom(),
+                advanceDuringPublication)) {
+            PlayerSpec owner = human(UUID.randomUUID(),PlayerColor.RED);
+            var receipt = fixture.rooms.createRoom(new OnlineRoomService.LobbySpec(Difficulty.EASY,2,List.of()),owner);
+            var guest = fixture.rooms.join(receipt.code(),human(UUID.randomUUID(),PlayerColor.BLUE));
+            fixture.rooms.setReady(receipt.code(),receipt.token(),true);
+            fixture.rooms.setReady(receipt.code(),guest.token(),true);
+            OnlineRoom room = fixture.registry.find(receipt.code()).orElseThrow();
+            engine.set(fixture.factory.create(room.sessionSpecForStart(owner.profileId()),5L));
+            room.start(owner.profileId(),engine.get(),java.time.Instant.now());
+            assertThrows(IllegalStateException.class,()->fixture.rooms.save(receipt.code(),receipt.token()));
+            assertEquals(1,engine.get().snapshot().version());
+            assertEquals(1,fixture.rooms.save(receipt.code(),receipt.token()).game().version());
+        }
+    }
+
     private static PlayerSpec human(UUID id, PlayerColor color) {
         return new PlayerSpec(id, "Human", color, PlayerKind.HUMAN, null, List.of(), "default", "default");
     }
