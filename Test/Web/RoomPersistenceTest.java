@@ -195,6 +195,71 @@ class RoomPersistenceTest {
     }
 
     /** Real deterministic game, shared by the web recovery tests. */
+    @Test void activeRoomRecoversNewerDurableHistoryWithoutLosingCredentialsOrWatermark() {
+        var factory = factory();
+        var manifests = directory.resolve("rooms");
+        var replay = new SavedGameRepository(directory.resolve("journals"));
+        var durable = new SavedGameRepository(directory.resolve("checkpoints"));
+        var persistence = new RoomPersistence(manifests, replay, factory);
+        var auth = new RoomAuthenticator(new SecureRandom(), Clock.systemUTC());
+        var owner = player(PlayerColor.RED);
+        var guest = player(PlayerColor.BLUE);
+        String token = auth.newToken(), guestToken = auth.newToken();
+        var room = new OnlineRoom("ABC123", owner,
+                new OnlineRoomService.LobbySpec(Difficulty.EASY, 2, List.of()), auth.hash(token), Instant.EPOCH);
+        room.addHuman(guest, auth.hash(guestToken), Instant.EPOCH);
+        room.setReady(owner.profileId(), true, Instant.EPOCH);
+        room.setReady(guest.profileId(), true, Instant.EPOCH);
+        var engine = factory.create(room.sessionSpecForStart(owner.profileId()), 71L);
+        room.start(owner.profileId(), engine, Instant.EPOCH);
+        persistence.save(room);
+        assertTrue(engine.dispatch(new Command(UUID.randomUUID(), 0, engine.snapshot().activePlayer(),
+                CommandType.ROLL, null, null)).accepted());
+        assertTrue(engine.dispatch(new Command(UUID.randomUUID(), 1, null, CommandType.PAUSE, null, null)).accepted());
+        durable.save(engine.journal());
+        durable.confirmEffects(engine.snapshot().gameId(), engine.journal().entries().getFirst());
+
+        var reopened = new RoomPersistence(manifests, new SavedGameRepository(directory.resolve("journals")), factory());
+        reopened.useCheckpoints(new SavedGameRepository(directory.resolve("checkpoints")));
+        var restored = reopened.loadRoom(room.code()).orElseThrow();
+        assertEquals(engine.snapshot(), restored.engine().snapshot());
+        assertEquals(owner.profileId(), auth.requireRoomMember(restored, token));
+        assertEquals(guest.profileId(), auth.requireRoomMember(restored, guestToken));
+        assertEquals(engine.journal().entries(), reopened.committedJournal(room.code(),
+                engine.snapshot().gameId(), 2).entries());
+        assertEquals(1, durable.load(engine.snapshot().gameId()).orElseThrow().effectsConfirmedThrough());
+        assertEquals(engine.journal().entries(), replay.load(engine.snapshot().gameId()).orElseThrow().entries());
+        assertEquals(2, reopened.loadRooms().getFirst().engine().snapshot().version());
+    }
+
+    @Test void divergentCheckpointCannotReplaceCommittedRoomOrPermitStaleSave() {
+        var factory = factory();
+        var persistence = new RoomPersistence(directory.resolve("rooms"),
+                new SavedGameRepository(directory.resolve("journals")), factory);
+        var checkpoints = new SavedGameRepository(directory.resolve("checkpoints"));
+        var owner = player(PlayerColor.RED);
+        var guest = player(PlayerColor.BLUE);
+        var room = new OnlineRoom("ABC123", owner,
+                new OnlineRoomService.LobbySpec(Difficulty.EASY, 2, List.of()), "a".repeat(64), Instant.EPOCH);
+        room.addHuman(guest, "b".repeat(64), Instant.EPOCH);
+        room.setReady(owner.profileId(), true, Instant.EPOCH);
+        room.setReady(guest.profileId(), true, Instant.EPOCH);
+        var engine = factory.create(room.sessionSpecForStart(owner.profileId()), 71L);
+        room.start(owner.profileId(), engine, Instant.EPOCH);
+        var fork = factory.restore(engine.journal().copyThrough(0));
+        assertTrue(engine.dispatch(new Command(UUID.randomUUID(), 0, null, CommandType.PAUSE, null, null)).accepted());
+        persistence.save(room);
+        assertTrue(fork.dispatch(new Command(UUID.randomUUID(), 0, fork.snapshot().activePlayer(),
+                CommandType.ROLL, null, null)).accepted());
+        checkpoints.save(fork.journal());
+        persistence.useCheckpoints(checkpoints);
+        assertThrows(StorageException.class, () -> persistence.loadRoom(room.code()));
+        assertThrows(StorageException.class, () -> persistence.save(room));
+        assertEquals(engine.journal().entries(), persistence.committedJournal(room.code(),
+                engine.snapshot().gameId(), 1).entries());
+        assertEquals(fork.journal().entries(), checkpoints.load(fork.snapshot().gameId()).orElseThrow().entries());
+    }
+
     static void finishGame(GameEngine engine) {
         Random choices = new Random(71);
         for (int i = 0; i < 5000 && engine.snapshot().phase() != TurnPhase.GAME_FINISHED; i++) {
