@@ -1,6 +1,12 @@
 package Web;
 import Model.*;
 import Model.ExtraContracts.Profile;
+import Model.BonusContracts.*;
+import java.time.*;
+import java.nio.file.Files;
+import java.net.http.*;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CountDownLatch;
 import java.time.Clock;
 import java.util.*;
 import org.junit.jupiter.api.Test;
@@ -113,6 +119,98 @@ class WebLauncherTest {
             assertEquals(completed, tournaments.get(id));
             assertEquals(1, achievements.list(champion).stream().filter(a -> a.id().equals("tournament_champion")).count());
         }
+    }
+
+    @Test void restartImportsCommittedFinalManifestBeforeRecoveringAnOlderCheckpoint() throws Exception {
+        UUID gameId;
+        String code, bearer;
+        long version;
+        Path historyPath = directory.resolve("Game.csv");
+        var checkpoints = new SavedGameRepository(directory.resolve("checkpoints"));
+        // Commit a terminal manifest without attaching a live coordinator.
+        // This simulates a process interruption at the publication boundary.
+        try (var fixture = new OnlineServerTest.Fixture(directory)) {
+            var owner = new PlayerSpec(UUID.randomUUID(), "Owner", PlayerColor.RED, PlayerKind.HUMAN,
+                    null, List.of(), "default", "default");
+            var guest = new PlayerSpec(UUID.randomUUID(), "Guest", PlayerColor.BLUE, PlayerKind.HUMAN,
+                    null, List.of(), "default", "default");
+            var host = fixture.rooms.createRoom(new OnlineRoomService.LobbySpec(Difficulty.EASY, 2, List.of()), owner);
+            var other = fixture.rooms.join(host.code(), guest);
+            code = host.code();
+            bearer = host.token();
+            fixture.rooms.setReady(code, bearer, true);
+            fixture.rooms.setReady(code, other.token(), true);
+            var room = fixture.registry.find(code).orElseThrow();
+            GameEngine engine = fixture.factory.create(room.sessionSpecForStart(owner.profileId()), 71L);
+            room.start(owner.profileId(), engine, Instant.now());
+            RoomPersistenceTest.finishGame(engine);
+            gameId = engine.snapshot().gameId();
+            version = engine.snapshot().version();
+            checkpoints.save(engine.journal().copyThrough(Math.toIntExact(version - 1)));
+            new RoomPersistence(directory.resolve("rooms"),
+                    new SavedGameRepository(directory.resolve("room-journals")), fixture.factory).save(room);
+            assertEquals(version - 1, checkpoints.load(gameId).orElseThrow().entries().size());
+        }
+        // Startup must recover the complete final journal, not its old prefix.
+        Files.createDirectory(historyPath);
+        try (var fixture = new OnlineServerTest.Fixture(directory);
+             var launcher = new WebLauncher(fixture.server)) {
+            var releaseRecovery = new CountDownLatch(1);
+            fixture.io.submit(() -> {
+                try { releaseRecovery.await(); }
+                catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+            });
+            URI uri;
+            try {
+                fixture.rooms.restoreSavedRooms();
+                uri = launcher.start(new InetSocketAddress("127.0.0.1", 0));
+                var pending = fixture.rooms.get(code, bearer);
+                assertEquals(new SaveStatusDto(gameId, version, SaveState.PENDING), pending.game().saveStatus());
+                assertEquals(409, roomRequest(uri, code, "replay", "GET", bearer).statusCode());
+            } finally {
+                releaseRecovery.countDown();
+            }
+            fixture.io.submit(() -> {}).get(30, TimeUnit.SECONDS);
+            assertEquals(version, checkpoints.load(gameId).orElseThrow().entries().size());
+            assertTrue(checkpoints.load(gameId).orElseThrow().hasPendingEffects());
+            var failed = fixture.rooms.get(code, bearer);
+            assertEquals(new SaveStatusDto(gameId, version, SaveState.ERROR), failed.game().saveStatus());
+            assertEquals(409, roomRequest(uri, code, "replay", "GET", bearer).statusCode());
+            Files.delete(historyPath);
+            var retry = roomRequest(uri, code, "save", "POST", bearer);
+            assertTrue(retry.statusCode() == 200 || retry.statusCode() == 409, retry.body());
+            fixture.io.submit(() -> {}).get(30, TimeUnit.SECONDS);
+            assertEquals(200, roomRequest(uri, code, "save", "POST", bearer).statusCode());
+            assertEquals(version, checkpoints.load(gameId).orElseThrow().effectsConfirmedThrough());
+            var event = roomRequest(uri, code, "events?rv=" + failed.roomVersion() + "&gv=" + version, "GET", bearer);
+            assertEquals(200, event.statusCode(), event.body());
+            var confirmed = new OnlineJsonCodec().decode(event.body(), OnlineRoomService.RoomSnapshot.class);
+            assertEquals(version, confirmed.game().version());
+            assertTrue(confirmed.roomVersion() > failed.roomVersion());
+            assertTrue(confirmed.game().saveStatus().confirmedFor(gameId, version));
+            assertEquals(200, roomRequest(uri, code, "replay", "GET", bearer).statusCode());
+        }
+        try (var fixture = new OnlineServerTest.Fixture(directory);
+             var launcher = new WebLauncher(fixture.server)) {
+            fixture.rooms.restoreSavedRooms();
+            URI uri = launcher.start(new InetSocketAddress("127.0.0.1", 0));
+            fixture.io.submit(() -> {}).get(30, TimeUnit.SECONDS);
+            assertEquals(200, roomRequest(uri, code, "replay", "GET", bearer).statusCode());
+            assertEquals(1, new CsvGameHistoryRepository(historyPath, ZoneOffset.UTC).loadAll().size());
+            assertEquals(version, checkpoints.load(gameId).orElseThrow().effectsConfirmedThrough());
+            assertEquals(version, fixture.registry.find(code).orElseThrow().engine().snapshot().version());
+            assertTrue(fixture.rooms.get(code, bearer).game().saveStatus().confirmedFor(gameId, version));
+        }
+    }
+
+    private static HttpResponse<String> roomRequest(URI uri, String code, String action,
+                                                     String method, String token) throws Exception {
+        var builder = HttpRequest.newBuilder(uri.resolve("/api/rooms/" + code + "/" + action))
+                .header("Authorization", "Bearer " + token);
+        if (method.equals("POST")) builder.header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("{}"));
+        else builder.GET();
+        return HttpClient.newHttpClient().send(builder.build(), HttpResponse.BodyHandlers.ofString());
     }
 
     @Test void invalidPortIsRejected(){
