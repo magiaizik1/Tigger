@@ -25,6 +25,9 @@ import java.awt.GridLayout;
 import java.awt.RenderingHints;
 import java.awt.Rectangle;
 import java.util.Objects;
+import java.util.UUID;
+import java.util.Set;
+import java.util.HashSet;
 import java.awt.event.HierarchyEvent;
 import java.awt.geom.Ellipse2D;
 import java.awt.geom.RoundRectangle2D;
@@ -55,6 +58,7 @@ public final class DiceAnimationPanel extends JPanel {
     private final Timer animation;
 
     private RollDto shown;
+    private final Set<UUID> shownEvents = new HashSet<>();
     private Difficulty difficulty;
     private boolean reducedMotion;
     private long animationStartedNanos;
@@ -133,7 +137,7 @@ public final class DiceAnimationPanel extends JPanel {
             return;
         }
         if (difficulty == null) throw new IllegalStateException("Set session difficulty before showing a roll.");
-        displayRoll(roll);
+        displayRoll(roll, false, true);
     }
 
     /** Atomic snapshot adapter: use snapshot.roll() and snapshot.difficulty(). */
@@ -147,8 +151,30 @@ public final class DiceAnimationPanel extends JPanel {
         showRoll(roll);
     }
 
-    private void displayRoll(RollDto roll) {
-        if (roll == shown) return;
+    /** Event-aware adapter: retries/replayed snapshots cannot animate a roll twice. */
+    public void showRoll(RollDto roll, Difficulty sessionDifficulty, UUID eventId) {
+        showEventRoll(roll, sessionDifficulty, eventId, true);
+    }
+
+    /** Restore a saved result without replaying its animation. */
+    public void showSettledRoll(RollDto roll, Difficulty sessionDifficulty, UUID eventId) {
+        showEventRoll(roll, sessionDifficulty, eventId, false);
+    }
+
+    private void showEventRoll(RollDto roll, Difficulty sessionDifficulty, UUID eventId, boolean animate) {
+        Objects.requireNonNull(roll, "Authoritative roll");
+        Objects.requireNonNull(sessionDifficulty, "Session difficulty");
+        Objects.requireNonNull(eventId, "Roll event ID");
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> showEventRoll(roll, sessionDifficulty, eventId, animate));
+            return;
+        }
+        setDifficulty(sessionDifficulty);
+        if (shownEvents.add(eventId)) displayRoll(roll, true, animate);
+    }
+
+    private void displayRoll(RollDto roll, boolean force, boolean animate) {
+        if (!force && roll == shown) return;
         stopAnimation();
         shown = roll;
         regular.display("Regular die", roll.regular(), DieStyle.REGULAR);
@@ -170,7 +196,7 @@ public final class DiceAnimationPanel extends JPanel {
         updateStatus();
         revalidate();
         repaint();
-        if (!reducedMotion && isVisible() && (!isDisplayable() || isShowing())) {
+        if (animate && !reducedMotion && isVisible() && (!isDisplayable() || isShowing())) {
             animationStartedNanos = System.nanoTime();
             status.setText("Showing roll...");
             setAnimationProgress(0.0);
@@ -198,6 +224,7 @@ public final class DiceAnimationPanel extends JPanel {
         }
         stopAnimation();
         shown = null;
+        shownEvents.clear();
         regular.display("Regular die", null, DieStyle.REGULAR);
         hideMultiplier();
         commonSteps.setText("Common path: —");
