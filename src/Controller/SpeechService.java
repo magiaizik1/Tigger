@@ -56,6 +56,7 @@ public final class SpeechService implements AutoCloseable {
     private boolean enabled;
     private boolean closed;
     private boolean draining;
+    private boolean terminationUnconfirmed;
     private long generation;
     private Playback activePlayback;
     private volatile boolean available;
@@ -87,7 +88,7 @@ public final class SpeechService implements AutoCloseable {
 
     public synchronized void setEnabled(boolean enabled) {
         if (closed) return;
-        boolean retry = enabled && !this.enabled && command != null && !available;
+        boolean retry = enabled && !this.enabled && command != null && !available && !terminationUnconfirmed;
         this.enabled = enabled;
         if (!enabled) cancelPending();
         else if (retry) {
@@ -260,7 +261,14 @@ public final class SpeechService implements AutoCloseable {
                     }
                     stopped.countDown();
                 } catch (RuntimeException failure) {
-                    LOG.warning("Unable to confirm narration process termination.");
+                    // Some process adapters throw from waitFor despite having exited.
+                    // Release the gate only after independently confirming exit;
+                    // otherwise fail closed rather than start overlapping speech.
+                    boolean exited = false;
+                    try { exited = !doomed.isAlive(); }
+                    catch (RuntimeException ignored) { }
+                    if (!exited) markTerminationUnconfirmed();
+                    stopped.countDown();
                 } finally {
                     try { doomed.getOutputStream().close(); } catch (IOException | RuntimeException ignored) { }
                     try { doomed.getInputStream().close(); } catch (IOException | RuntimeException ignored) { }
@@ -268,6 +276,14 @@ public final class SpeechService implements AutoCloseable {
                 }
             });
         }
+    }
+
+    private synchronized void markTerminationUnconfirmed() {
+        terminationUnconfirmed = true;
+        available = false;
+        queue.clear();
+        if (!closed) statusMessage = UNAVAILABLE;
+        LOG.warning("Unable to confirm narration process termination.");
     }
 
     private synchronized void reportFailure(long ticket) {
