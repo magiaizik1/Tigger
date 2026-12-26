@@ -33,7 +33,7 @@ public final class RoomPersistence {
         this.factory = Objects.requireNonNull(factory);
     }
 
-    public void save(OnlineRoom room) {
+    public long save(OnlineRoom room) {
         Objects.requireNonNull(room);
         synchronized (room) {
             GameEngine engine = Objects.requireNonNull(room.engine(), "Game has not started.");
@@ -69,6 +69,7 @@ public final class RoomPersistence {
                             "Could not synchronize replay copy of saved room; authoritative save committed.", failure);
                 }
                 cleanObsoleteVersions(data);
+                return data.gameVersion();
             }
         }
     }
@@ -139,6 +140,23 @@ public final class RoomPersistence {
         try { return Optional.of(restore(data)); }
         catch (IOException | RuntimeException failure) {
             throw new StorageException("Could not restore saved room.", failure);
+        }
+    }
+
+    /** Read the committed journal without restoring a room or repairing any files. */
+    synchronized GameJournal committedJournal(String code, UUID gameId, long version) {
+        try {
+            Manifest data = read(file(code));
+            if (!data.gameId().equals(gameId) || data.gameVersion() != version)
+                throw new IllegalStateException("The requested game version has not been saved.");
+            GameJournal journal = loadJournal(data);
+            if (!journal.gameId().equals(gameId))
+                throw new IOException("Unmatched journal game ID.");
+            return journal;
+        } catch (NoSuchFileException missing) {
+            throw new IllegalStateException("The requested game has not been saved.");
+        } catch (IOException failure) {
+            throw new StorageException("Could not read the committed room journal.", failure);
         }
     }
 
