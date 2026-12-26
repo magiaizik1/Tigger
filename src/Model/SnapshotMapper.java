@@ -3,12 +3,14 @@ package Model;
 import Model.BonusContracts.AnswerDto;
 import Model.BonusContracts.CommandType;
 import Model.BonusContracts.GameSnapshot;
+import Model.BonusContracts.LastRollDto;
 import Model.BonusContracts.MoveDto;
 import Model.BonusContracts.PendingDto;
 import Model.BonusContracts.PlayerDto;
 import Model.BonusContracts.PlayerSpec;
 import Model.BonusContracts.QuestionDto;
 import Model.BonusContracts.RollDto;
+import Model.BonusContracts.SaveStatusDto;
 import Model.BonusContracts.SessionSpec;
 
 import java.util.EnumMap;
@@ -51,6 +53,24 @@ public final class SnapshotMapper {
     public GameSnapshot map(Game game, SessionSpec spec, long version,
                             ActiveGameClock clock, PendingDto pending, AnswerDto answer,
                             UUID lastAnswerEventId, boolean abandoned, String notice) {
+        return map(game, spec, version, clock, pending, answer, lastAnswerEventId, abandoned,
+                notice, null, null);
+    }
+
+    /**
+     * Same authoritative gameplay projection, enriched with optional presentation
+     * evidence. The engine supplies the committed (or candidate) dice event,
+     * independently of Game.currentRoll. Only the persistence owner may supply
+     * a save receipt for this exact game/version. Missing evidence stays absent,
+     * including on terminal, restored and replayed frames.
+     *
+     * Neither value influences the legal move or command projection. GameSnapshot
+     * validates their identity, version and scope.
+     */
+    public GameSnapshot map(Game game, SessionSpec spec, long version,
+                            ActiveGameClock clock, PendingDto pending, AnswerDto answer,
+                            UUID lastAnswerEventId, boolean abandoned, String notice,
+                            LastRollDto lastRoll, SaveStatusDto saveStatus) {
         Objects.requireNonNull(game, "Game is required");
         Objects.requireNonNull(spec, "Session specification is required");
         Objects.requireNonNull(clock, "Active clock is required");
@@ -102,7 +122,7 @@ public final class SnapshotMapper {
                 terminal ? null : game.getCurrentPlayer().getColor(), phase,
                 rollDto(game.getCurrentRoll()), input.moves(),
                 input.commands(), input.pending(), feedback, feedbackId, ranking, paused,
-                abandoned, elapsed, notice, game.getStartTime());
+                abandoned, elapsed, notice, game.getStartTime(), lastRoll, saveStatus);
     }
 
     /** Match metadata by color, never by editable names or collection index. */
