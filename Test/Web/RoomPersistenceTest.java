@@ -63,6 +63,7 @@ class RoomPersistenceTest {
         room.start(owner.profileId(),engine,Instant.EPOCH);
         // Both snapshots are paused when restored; first save before a resume/roll.
         GameSnapshot snapshot=engine.snapshot();
+        assertTrue(persistence.findCommittedJournal(room.code(), snapshot.gameId(), snapshot.version()).isEmpty());
         Result pause=engine.dispatch(new Command(UUID.randomUUID(),snapshot.version(),null,CommandType.PAUSE,null,null));
         assertTrue(pause.accepted());
         persistence.save(room);
@@ -71,6 +72,10 @@ class RoomPersistenceTest {
         assertTrue(resume.accepted());
         RoomPersistence failing=new RoomPersistence(manifests,journals,factory,()->{throw new StorageException("Publication failed.");});
         assertThrows(StorageException.class,()->failing.save(room));
+        UUID gameId = engine.snapshot().gameId();
+        assertTrue(persistence.findCommittedJournal(room.code(), gameId, oldVersion).isPresent());
+        assertTrue(persistence.findCommittedJournal(room.code(), gameId, oldVersion + 1).isEmpty());
+        assertTrue(persistence.findCommittedJournal(room.code(), UUID.randomUUID(), oldVersion).isEmpty());
         SavedGameRepository reopenedJournals = new SavedGameRepository(directory.resolve("journals"));
         assertEquals(oldVersion, reopenedJournals.load(engine.snapshot().gameId()).orElseThrow().entries().size());
         OnlineRoom restored = new RoomPersistence(manifests, reopenedJournals, factory()).loadRooms().getFirst();
@@ -146,6 +151,70 @@ class RoomPersistenceTest {
                 .loadRoom("ABC123").orElseThrow();
         assertEquals(committedVersion, repaired.engine().snapshot().version());
         assertEquals(committedVersion, repairedReplay.load(gameId).orElseThrow().entries().size());
+    }
+
+    @Test void committedTerminalManifestRecoversMissingAndOlderCheckpointsEvenWithoutReplayCopy() throws Exception {
+        Path manifests = directory.resolve("rooms");
+        Path replayDir = directory.resolve("journals");
+        var factory = factory();
+        var persistence = new RoomPersistence(manifests, new SavedGameRepository(replayDir), factory);
+        PlayerSpec owner = player(PlayerColor.RED), guest = player(PlayerColor.BLUE);
+        RoomAuthenticator auth = new RoomAuthenticator(new SecureRandom(), Clock.systemUTC());
+        String token = auth.newToken();
+        var room = new OnlineRoom("ABC123", owner,
+                new OnlineRoomService.LobbySpec(Difficulty.EASY, 2, List.of()), auth.hash(token), Instant.EPOCH);
+        room.addHuman(guest, auth.hash(auth.newToken()), Instant.EPOCH);
+        room.setReady(owner.profileId(), true, Instant.EPOCH);
+        room.setReady(guest.profileId(), true, Instant.EPOCH);
+        GameEngine engine = factory.create(room.sessionSpecForStart(owner.profileId()), 71L);
+        room.start(owner.profileId(), engine, Instant.EPOCH);
+        finishGame(engine);
+        var journal = engine.journal();
+        UUID id = journal.gameId();
+        int version = journal.entries().size();
+        // Failure after manifest publication, before the secondary replay save.
+        Files.writeString(replayDir, "Unavailable");
+        assertEquals(version, persistence.save(room));
+        assertTrue(Files.isRegularFile(manifests.resolve("ABC123.room")));
+        var stale = new SavedGameRepository(directory.resolve("older-checkpoint"));
+        stale.save(journal.copyThrough(version - 1));
+        stale.confirmEffects(id, journal.entries().getFirst());
+        var fresh = new SavedGameRepository(directory.resolve("missing-checkpoint"));
+        var reopened = new RoomPersistence(manifests, new SavedGameRepository(replayDir), factory());
+        assertEquals(1, reopened.recoverTerminalCheckpoints(fresh));
+        assertEquals(1, reopened.recoverTerminalCheckpoints(stale));
+        assertEquals(journal.entries(), fresh.load(id).orElseThrow().entries());
+        assertEquals(journal.entries(), stale.load(id).orElseThrow().entries());
+        assertEquals(0, fresh.load(id).orElseThrow().effectsConfirmedThrough());
+        assertEquals(1, stale.load(id).orElseThrow().effectsConfirmedThrough());
+        assertEquals(1, reopened.recoverTerminalCheckpoints(stale));
+        assertEquals(1, stale.load(id).orElseThrow().effectsConfirmedThrough(), "Never certify effects during import");
+        var restored = reopened.loadRoom("ABC123").orElseThrow();
+        assertEquals(engine.snapshot(), restored.engine().snapshot());
+        assertEquals(owner.profileId(), auth.requireRoomMember(restored, token));
+    }
+
+    /** Real deterministic game, shared by the web recovery tests. */
+    static void finishGame(GameEngine engine) {
+        Random choices = new Random(71);
+        for (int i = 0; i < 5000 && engine.snapshot().phase() != TurnPhase.GAME_FINISHED; i++) {
+            GameSnapshot state = engine.snapshot();
+            PlayerColor actor = state.pending() == null ? state.activePlayer() : state.pending().actor();
+            CommandType type = List.of(CommandType.ACK, CommandType.ANSWER, CommandType.SELECT_OPPONENT,
+                    CommandType.OPPONENT_ROLL, CommandType.SELECT_OPPONENT_TOKEN, CommandType.SELECT_TOKEN,
+                    CommandType.SPECIAL_ROLL, CommandType.ROLL).stream()
+                    .filter(state.allowedCommands()::contains).findFirst().orElseThrow();
+            Integer value = switch (type) {
+                case ANSWER -> 0;
+                case SELECT_TOKEN -> state.legalMoves().get(choices.nextInt(state.legalMoves().size())).tokenId();
+                case SELECT_OPPONENT_TOKEN -> state.pending().eligibleTokenIds().getFirst();
+                default -> null;
+            };
+            PlayerColor target = type == CommandType.SELECT_OPPONENT ? state.pending().opponents().getFirst() : null;
+            Result result = engine.dispatch(new Command(UUID.randomUUID(), state.version(), actor, type, value, target));
+            assertTrue(result.accepted(), result.message());
+        }
+        assertEquals(TurnPhase.GAME_FINISHED, engine.snapshot().phase());
     }
 
     private static PlayerSpec player(PlayerColor color){
