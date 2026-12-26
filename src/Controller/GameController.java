@@ -90,12 +90,15 @@ public final class GameController {
     private BotTurnRunner bonusBots;
     private SessionEventCoordinator bonusCoordinator;
     private Consumer<Result> bonusPresentation = result -> {};
+    private Runnable bonusExitAction = () -> {};
     private volatile GameEngine bonusEngine;
     private EngineSession bonusSession;
     private Consumer<Result> bonusListener;
     private GameSnapshot bonusFrame;
+    // Both watermarks belong to the installed game and are confined to the EDT.
+    // A failure in an unconfirmed prefix also blocks subsequent checkpoints.
     private long savedVersion = -1;
-    private boolean saveFailed;
+    private long failedVersion = -1;
 
     private record EngineSession(GameEngine engine) implements SessionEventCoordinator.Session {
         @Override public boolean live() { return engine.live(); }
@@ -109,6 +112,13 @@ public final class GameController {
     /** Install providers once; the constructor and existing controller methods remain compatible. */
     public void configureBonus(EngineFactory factory, BotTurnRunner bots,
                                SessionEventCoordinator coordinator, Consumer<Result> presentation) {
+        configureBonus(factory, bots, coordinator, presentation, () -> {});
+    }
+
+    /** The host owns narration and other presentation resources; notify it once on actual detachment. */
+    public void configureBonus(EngineFactory factory, BotTurnRunner bots,
+                               SessionEventCoordinator coordinator, Consumer<Result> presentation,
+                               Runnable onExit) {
         requireEventDispatchThread();
         if (game != null || bonusEngine != null || bonusFactory != null)
             throw new IllegalStateException("Configure bonus services before starting a game.");
@@ -116,6 +126,7 @@ public final class GameController {
         bonusBots = Objects.requireNonNull(bots);
         bonusCoordinator = Objects.requireNonNull(coordinator);
         bonusPresentation = Objects.requireNonNull(presentation);
+        bonusExitAction = Objects.requireNonNull(onExit);
         coordinator.setStatusAction(update -> SwingUtilities.invokeLater(() -> onBonusSave(update)));
     }
 
@@ -149,7 +160,7 @@ public final class GameController {
         bonusEngine = engine;
         bonusSession = new EngineSession(engine);
         savedVersion = -1;
-        saveFailed = false;
+        failedVersion = -1;
         bonusListener = result -> {
             Runnable present = () -> { if (bonusEngine == engine) presentBonus(result); };
             if (SwingUtilities.isEventDispatchThread()) present.run();
@@ -201,8 +212,7 @@ public final class GameController {
             gameView.setPauseAction(() -> sendBonus(expected, state, CommandType.PAUSE, null, null));
             gameView.setResumeAction(() -> sendBonus(expected, state, CommandType.RESUME, null, null));
             gameView.setSaveAction(() -> { if (bonusEngine == expected) requestBonusSave(); });
-            if (saveFailed) gameView.showSaveError(state.gameId(), state.version(), "An earlier checkpoint needs retry.");
-            else gameView.showSavePending(state.gameId(), state.version());
+            publishBonusSaveState();
         }
         questionController.presentSnapshot(state);
         bonusPresentation.accept(result);
@@ -241,32 +251,61 @@ public final class GameController {
     }
 
     private void onBonusSave(SessionEventCoordinator.Update update) {
+        requireEventDispatchThread();
         if (bonusFrame == null || !bonusFrame.gameId().equals(update.gameId())) return;
-        if (update.status() == SessionEventCoordinator.Status.SAVED)
-            savedVersion = Math.max(savedVersion, update.version());
-        if (update.version() != bonusFrame.version()) {
-            // A failed older batch blocks newer versions too. Retry must be offered.
-            if (update.status() == SessionEventCoordinator.Status.FAILED) {
-                saveFailed = true;
-                if (gameView != null) gameView.showSaveError(bonusFrame.gameId(), bonusFrame.version(), "An earlier checkpoint needs retry.");
-            }
-            return;
-        }
-        saveFailed = update.status() == SessionEventCoordinator.Status.FAILED;
-        if (gameView == null) return;
+        long version = update.version();
+        // A notification cannot certify an unseen turn or invalidate a version
+        // whose effects have already been durably confirmed. The live engine's
+        // presentation listener is registered before the persistence listener.
+        if (version < 0 || version > bonusFrame.version() || version <= savedVersion) return;
+
         switch (update.status()) {
-            case PENDING -> gameView.showSavePending(update.gameId(), update.version());
-            case SAVED -> gameView.showSaveSuccess(update.gameId(), update.version());
-            case FAILED -> gameView.showSaveError(update.gameId(), update.version(), "Please retry saving.");
+            case SAVED -> {
+                savedVersion = version;
+                if (failedVersion <= savedVersion) failedVersion = -1;
+            }
+            case FAILED -> {
+                // Only the head of the ordered queue can fail. Retain an
+                // earlier unresolved failure even if a later message arrives.
+                failedVersion = failedVersion < 0 ? version : Math.min(failedVersion, version);
+            }
+            case PENDING -> {
+                // An actual retry of the failed checkpoint clears its error,
+                // but never certifies the newer, currently presented version.
+                if (failedVersion == version) failedVersion = -1;
+            }
         }
+        publishBonusSaveState();
+    }
+
+    private boolean currentBonusSaveConfirmed() {
+        return bonusFrame != null && savedVersion == bonusFrame.version() && failedVersion < 0;
+    }
+
+    private void publishBonusSaveState() {
+        if (gameView == null || bonusFrame == null) return;
+        UUID id = bonusFrame.gameId();
+        long version = bonusFrame.version();
+        if (currentBonusSaveConfirmed()) gameView.showSaveSuccess(id, version);
+        else if (failedVersion >= 0) {
+            gameView.showSaveError(id, version, failedVersion == version
+                    ? "Please retry saving." : "An earlier checkpoint needs retry.");
+        } else gameView.showSavePending(id, version);
+    }
+
+    /** Navigation can authorize replay only for the confirmed terminal version of this live session. */
+    public boolean isBonusReplayAvailable() {
+        requireEventDispatchThread();
+        return currentBonusSaveConfirmed()
+                && (bonusFrame.abandoned() || bonusFrame.phase() == TurnPhase.GAME_FINISHED);
     }
 
     /** Autosaves are serialized by the coordinator. Manual save retries the same version, not a second writer. */
     public void requestBonusSave() {
         requireEventDispatchThread();
         if (bonusFrame == null) return;
-        if (savedVersion >= bonusFrame.version() && !saveFailed) {
-            if (gameView != null) gameView.showSaveSuccess(bonusFrame.gameId(), bonusFrame.version());
+        if (currentBonusSaveConfirmed()) {
+            publishBonusSaveState();
         } else {
             if (gameView != null) gameView.showSavePending(bonusFrame.gameId(), bonusFrame.version());
             bonusCoordinator.retryPending(bonusFrame.gameId());
@@ -282,7 +321,7 @@ public final class GameController {
             showMessage("Game paused. Wait for the checkpoint to save, then return to the menu.");
             return false;
         }
-        if (savedVersion < state.version() || saveFailed) {
+        if (!currentBonusSaveConfirmed()) {
             requestBonusSave();
             showMessage("Please wait while the game is saved.");
             return false;
@@ -302,16 +341,27 @@ public final class GameController {
         bonusListener = null;
         bonusFrame = null;
         savedVersion = -1;
-        saveFailed = false;
-        if (questionController != null) { questionController.reset(); questionController.setDispatch(null); }
-        if (gameView != null) {
-            gameView.endGameDisplay();
-            gameView.resetResultDisplay();
-            gameView.setRollAction(null);
-            gameView.setTokenSelectionAction(null);
-            gameView.setPauseAction(null);
-            gameView.setResumeAction(null);
-            gameView.setSaveAction(null);
+        failedVersion = -1;
+        try {
+            if (questionController != null) { questionController.reset(); questionController.setDispatch(null); }
+            if (gameView != null) {
+                gameView.endGameDisplay();
+                gameView.resetResultDisplay();
+                gameView.setRollAction(null);
+                gameView.setTokenSelectionAction(null);
+                gameView.setPauseAction(null);
+                gameView.setResumeAction(null);
+                gameView.setSaveAction(null);
+            }
+        } finally {
+            try {
+                bonusExitAction.run();
+            } catch (RuntimeException failure) {
+                // Do not strand a successfully detached session if a host
+                // presentation resource fails to stop.
+                System.getLogger(getClass().getName()).log(System.Logger.Level.WARNING,
+                        "Bonus session presentation cleanup failed.", failure);
+            }
         }
     }
 

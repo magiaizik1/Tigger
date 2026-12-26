@@ -45,16 +45,17 @@ import java.util.UUID;
 
 /**
  * Durable, versioned storage for one journal per game ID. It stores the
- * original session inputs and accepted commands, not mutable Game objects.
- * No repository, analytics, history, credentials or native Java object
- * deserialization is involved.
+ * original session inputs, accepted commands and a durable effect checkpoint,
+ * not mutable Game objects. It does not execute analytics, history, or other
+ * external effects and never uses native Java object deserialization.
  *
  * The caller chooses the directory (desktop saves and online room storage
  * must use separate directories). File names are canonical UUIDs. Writes
  * use a temporary file in that directory and an atomic replacement; a failed
  * write never replaces an existing valid save with an incomplete one. All
  * repository instances in the same JVM serialize modifications of the same
- * canonical save path. A terminal save may only be retried identically.
+ * canonical save path. A terminal command history is immutable, while its
+ * effect checkpoint can advance independently as external writes complete.
  *
  * A checksum detects accidental file corruption, not malicious tampering.
  * The replay engine must independently reconstruct and verify every state
@@ -84,7 +85,8 @@ public final class SavedGameRepository {
     }
 
     private final Path directory;
-    private final int formatVersion = 1;
+    private static final int LEGACY_FORMAT_VERSION = 1;
+    private static final int FORMAT_VERSION = 2;
 
     /** finished means terminal (won or abandoned), so resume is unavailable. */
     public record SaveInfo(UUID gameId, Instant startedAt, Difficulty difficulty,
@@ -127,32 +129,127 @@ public final class SavedGameRepository {
 
     /** Compare and replace under one shared lock; no check-then-write race. */
     private void saveLocked(Path destination, GameJournal snapshot) throws IOException {
-        boolean terminal = false;
+        GameJournal previous = null;
         try {
-            // Fail closed if the previous file is corrupt: its terminal
-            // status cannot be trusted, and the last data must be retained.
-            terminal = readFile(destination, snapshot.gameId()).isFinished();
+            // Fail closed on corruption: never overwrite an unverified history.
+            previous = readFile(destination, snapshot.gameId());
         } catch (NoSuchFileException absent) {
-            // A new game has no saved state yet.
-        }
-        if (terminal && !snapshot.isFinished()) {
-            throw new IOException("A completed or abandoned game cannot be replaced by a resumable save");
+            // A new game begins with no durable effect confirmations.
         }
 
+        int checkpoint = 0;
+        if (previous != null) {
+            List<Entry> oldEntries = previous.entries();
+            List<Entry> newEntries = snapshot.entries();
+            int oldCount = oldEntries.size(), newCount = newEntries.size();
+            int common = Math.min(oldCount, newCount);
+            if (!sameSessionInputs(previous, snapshot)
+                    || !oldEntries.subList(0, common).equals(newEntries.subList(0, common))) {
+                throw new IOException("Save does not extend the same accepted game history");
+            }
+            if (previous.isFinished() && (!snapshot.isFinished() || oldCount != newCount)) {
+                throw new IOException("A terminal game cannot be replaced by another history");
+            }
+            if (oldCount == newCount && previous.isFinished() != snapshot.isFinished()) {
+                throw new IOException("Conflicting terminal state for the same command version");
+            }
+            if (newCount < oldCount) {
+                if (snapshot.isFinished()) {
+                    throw new IOException("A stale prefix cannot declare a different terminal state");
+                }
+                return; // A late matching active prefix must not roll the save backwards.
+            }
+            if (oldCount == newCount) {
+                // Exact retry (including legacy format): preserve existing bytes,
+                // checkpoint and timestamp. Only confirmEffects can advance it.
+                return;
+            }
+            checkpoint = previous.effectsConfirmedThrough();
+        }
+        replaceFile(destination, withCheckpoint(snapshot, checkpoint));
+    }
+
+    /**
+     * An ordinary game save never asserts that external effects succeeded.
+     * Carry forward only the previously persisted checkpoint for this exact
+     * history. A journal copied from another repository or a stale in-memory
+     * checkpoint is not authoritative.
+     */
+    private static GameJournal withCheckpoint(GameJournal source, int checkpoint) {
+        if (source.effectsConfirmedThrough() == checkpoint) return source;
+        var copy = new GameJournal(source.rulesVersion(), source.gameId(), source.startedAt(),
+                source.seed(), source.spec(), source.frozenBank(), source.statsAtStart());
+        List<Entry> entries = source.entries();
+        for (int i = 0; i < entries.size(); i++) {
+            copy.append(entries.get(i), source.isFinished() && i == entries.size() - 1);
+        }
+        copy.restoreEffectsCheckpoint(checkpoint);
+        return copy;
+    }
+
+    /** Compare every frozen input, with the original question order and contents. */
+    private static boolean sameSessionInputs(GameJournal left, GameJournal right) {
+        if (left.rulesVersion() != right.rulesVersion() || !left.gameId().equals(right.gameId())
+                || !left.startedAt().equals(right.startedAt()) || left.seed() != right.seed()
+                || !left.spec().equals(right.spec()) || !left.statsAtStart().equals(right.statsAtStart())) {
+            return false;
+        }
+        List<Question> a = left.frozenBank(), b = right.frozenBank();
+        if (a.size() != b.size()) return false;
+        for (int i = 0; i < a.size(); i++) {
+            Question x = a.get(i), y = b.get(i);
+            if (x.getId() != y.getId() || !x.getText().equals(y.getText())
+                    || !x.getOptions().equals(y.getOptions())
+                    || x.getCorrectOptionIndex() != y.getCorrectOptionIndex()
+                    || x.getDifficulty() != y.getDifficulty() || x.getTopic() != y.getTopic()
+                    || !x.getSources().equals(y.getSources())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Atomically confirm one already-saved accepted command after all its
+     * external effects succeed. Compare the entire expected entry (command
+     * ID, version, active time and state digest), not just the version.
+     *
+     * A stale identical acknowledgement is idempotent, even after a newer
+     * command has been saved. A gap, unknown version, or conflicting entry
+     * is rejected. Terminal journals can be confirmed without changing their
+     * immutable command history. Returns the durable contiguous checkpoint.
+     */
+    public synchronized int confirmEffects(UUID gameId, Entry expectedEntry) {
+        Objects.requireNonNull(gameId, "Game ID is required");
+        Objects.requireNonNull(expectedEntry, "Expected accepted entry is required");
+        try {
+            Path destination = directory.toRealPath().resolve(gameId + EXTENSION);
+            synchronized (writeLock(destination)) {
+                GameJournal journal = readFile(destination, gameId);
+                long expectedVersion = expectedEntry.command().expectedVersion();
+                List<Entry> entries = journal.entries();
+                if (expectedVersion < 0 || expectedVersion >= entries.size()
+                        || !entries.get((int) expectedVersion).equals(expectedEntry)) {
+                    throw new IOException("Effect acknowledgement does not match an accepted command");
+                }
+                int version = Math.toIntExact(expectedVersion + 1);
+                int before = journal.effectsConfirmedThrough();
+                journal.confirmEffects(version);
+                if (journal.effectsConfirmedThrough() != before) {
+                    replaceFile(destination, journal);
+                }
+                return journal.effectsConfirmedThrough();
+            }
+        } catch (IOException | RuntimeException failure) {
+            throw new StorageException("Unable to confirm saved game effects " + gameId, failure);
+        }
+    }
+
+    private void replaceFile(Path destination, GameJournal snapshot) throws IOException {
         Path temporary = Files.createTempFile(destination.getParent(), snapshot.gameId() + ".", ".tmp");
         try {
             writeFile(temporary, snapshot);
-            if (terminal) {
-                // Compare the entire deterministic file, not just the command
-                // count or final digest. A different terminal history (or
-                // different frozen inputs) is not an idempotent retry.
-                if (Files.mismatch(destination, temporary) != -1) {
-                    throw new IOException("A terminal game can only be saved again with identical contents");
-                }
-                return;  // Preserve the original file, including its timestamp.
-            }
-            // No non-atomic fallback: on an unsupported filesystem the old save
-            // remains intact and the caller receives an actionable error.
+            // No non-atomic fallback: a failed move retains the previous save.
             Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE,
                     StandardCopyOption.REPLACE_EXISTING);
         } finally {
@@ -188,6 +285,15 @@ public final class SavedGameRepository {
      * reports a StorageException.
      */
     public synchronized List<SaveInfo> list() {
+        return list(false);
+    }
+
+    /** Includes unfinished effects on active AND terminal journals, for restart recovery. */
+    public synchronized List<SaveInfo> listPendingEffects() {
+        return list(true);
+    }
+
+    private List<SaveInfo> list(boolean pendingOnly) {
         List<SaveInfo> result = new ArrayList<>();
         try (DirectoryStream<Path> files = Files.newDirectoryStream(directory, "*" + EXTENSION)) {
             for (Path path : files) {
@@ -195,6 +301,7 @@ public final class SavedGameRepository {
                 if (id.isEmpty()) continue;
                 try {
                     GameJournal journal = readFile(path, id.get());
+                    if (pendingOnly && !journal.hasPendingEffects()) continue;
                     result.add(new SaveInfo(journal.gameId(), journal.startedAt(),
                             journal.spec().difficulty(), journal.isFinished(), journal.entries().size()));
                 } catch (NoSuchFileException missing) {
@@ -271,8 +378,10 @@ public final class SavedGameRepository {
                      new BoundedOutputStream(Channels.newOutputStream(channel))), digest);
              DataOutputStream out = new DataOutputStream(checked)) {
             out.writeInt(MAGIC);
-            out.writeInt(formatVersion);
+            out.writeInt(FORMAT_VERSION);
             new Encoder(out).journal(journal);
+            // V2 adds the checkpoint before the checksum; V1 layout remains readable.
+            out.writeInt(journal.effectsConfirmedThrough());
             out.flush();
             checked.on(false);
             out.write(digest.digest());
@@ -293,14 +402,23 @@ public final class SavedGameRepository {
                 throw new IOException("Invalid saved game size");
             }
             if (in.readInt() != MAGIC) throw new IOException("Unrecognized save file");
-            if (in.readInt() != formatVersion) throw new IOException("Unsupported save format version");
+            int formatVersion = in.readInt();
+            if (formatVersion != LEGACY_FORMAT_VERSION && formatVersion != FORMAT_VERSION)
+                throw new IOException("Unsupported save format version");
             GameJournal journal = new Decoder(in).journal(expectedId);
+            int checkpoint = formatVersion == FORMAT_VERSION ? in.readInt() : 0;
             checked.on(false);
             byte[] checksum = new byte[SHA256_BYTES];
             in.readFully(checksum);
             if (!MessageDigest.isEqual(digest.digest(), checksum) || in.read() != -1) {
                 throw new IOException("Saved game integrity check failed");
             }
+            // An older save has unknown completion status; reconcile safely
+            // from zero using idempotent external effect identities.
+            if (checkpoint < 0 || checkpoint > journal.entries().size()) {
+                throw new IOException("Invalid saved effect checkpoint");
+            }
+            journal.restoreEffectsCheckpoint(checkpoint);
             return journal;
         }
     }

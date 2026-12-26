@@ -349,35 +349,73 @@ public final class TournamentService {
     }
 
     /**
-     * Only a trusted SessionEventCoordinator should call this method with the
-     * authoritative engine's final ranking mapped from colors to profile IDs.
-     * An identical retry is safe; changed results and mismatched IDs are rejected.
+     * Records a trusted match result and attempts the champion award. The
+     * bracket remains durable even if the separate achievement store is
+     * temporarily unavailable. For checkpoint confirmation use
+     * {@link #confirmGameResult(UUID, List)} instead.
      */
     public TournamentSnapshot recordResult(UUID tournamentId, UUID matchId,
                                             UUID gameId, List<UUID> ranking) {
         Objects.requireNonNull(gameId, "Completed game ID is required.");
         List<UUID> result = List.copyOf(ranking);
-        TournamentSnapshot snapshot = transaction(c -> {
-            Bracket b = load(c, tournamentId);
-            Slot slot = b.find(matchId);
-            TournamentMatch m = slot.match();
-            if (m.profileIds().size() != 2 || !gameId.equals(m.gameId())
-                    || result.size() != 2 || new HashSet<>(result).size() != 2
-                    || !m.profileIds().containsAll(result))
-                throw new IllegalArgumentException("Game ID or result does not match the bound two-player match.");
-            if (m.finished()) {
-                if (!m.ranking().equals(result))
-                    throw new IllegalArgumentException("Finished match has a different result.");
-                return b.snapshot();
-            }
-            b.current(matchId);
-            b.replace(slot, new TournamentMatch(matchId, m.profileIds(), gameId, m.roomCode(), result, true));
-            advance(b);
-            write(c, b);
-            return b.snapshot();
-        });
+        TournamentSnapshot snapshot = transaction(c -> recordMatchResult(c, tournamentId, matchId, gameId, result));
         if (snapshot.status() == TournamentStatus.FINISHED) tryAwardChampion(tournamentId);
         return snapshot;
+    }
+
+    /**
+     * Checkpoint completion boundary, shared by desktop and web coordinators.
+     * Ordinary games have no tournament binding. For a bound game, commit and
+     * validate its exact ranking; for the final, also durably publish the
+     * champion award and its confirmation flag before returning. A failure
+     * must reach the coordinator, even when the bracket already committed.
+     * Retrying the same game/ranking never advances the bracket twice.
+     */
+    public void confirmGameResult(UUID gameId, List<UUID> rankedProfiles) {
+        Objects.requireNonNull(gameId, "Completed game ID is required.");
+        List<UUID> ranking = List.copyOf(rankedProfiles);
+        UUID finalTournament = transaction(c -> {
+            UUID tournamentId, matchId;
+            try (PreparedStatement query = c.prepareStatement(
+                    "SELECT tournament_id, match_id FROM tournament_matches WHERE game_id=?")) {
+                query.setString(1, gameId.toString());
+                try (ResultSet rows = query.executeQuery()) {
+                    if (!rows.next()) return null;
+                    tournamentId = UUID.fromString(rows.getString(1));
+                    matchId = UUID.fromString(rows.getString(2));
+                }
+            }
+            TournamentSnapshot snapshot = recordMatchResult(c, tournamentId, matchId, gameId, ranking);
+            // Only the actual final owns this effect, even if a semifinal is
+            // reconciled after the bracket has already reached FINISHED.
+            return snapshot.status() == TournamentStatus.FINISHED
+                    && snapshot.matches().getLast().matchId().equals(matchId) ? tournamentId : null;
+        });
+        // Unlike best-effort maintenance, this call deliberately propagates
+        // failures. The coordinator keeps this checkpoint unconfirmed until
+        // the idempotent award and its durable flag both succeed.
+        if (finalTournament != null) awardChampion(finalTournament);
+    }
+
+    private static TournamentSnapshot recordMatchResult(Connection c, UUID tournamentId, UUID matchId,
+                                                        UUID gameId, List<UUID> result) throws SQLException {
+        Bracket b = load(c, tournamentId);
+        Slot slot = b.find(matchId);
+        TournamentMatch m = slot.match();
+        if (m.profileIds().size() != 2 || !gameId.equals(m.gameId())
+                || result.size() != 2 || new HashSet<>(result).size() != 2
+                || !m.profileIds().containsAll(result))
+            throw new IllegalArgumentException("Game ID or result does not match the bound two-player match.");
+        if (m.finished()) {
+            if (!m.ranking().equals(result))
+                throw new IllegalArgumentException("Finished match has a different result.");
+            return b.snapshot();
+        }
+        b.current(matchId);
+        b.replace(slot, new TournamentMatch(matchId, m.profileIds(), gameId, m.roomCode(), result, true));
+        advance(b);
+        write(c, b);
+        return b.snapshot();
     }
 
     /** Alternative trusted adapter that verifies completion directly against the engine. */

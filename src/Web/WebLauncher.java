@@ -64,6 +64,9 @@ public final class WebLauncher implements AutoCloseable {
                 new CsvGameHistoryRepository(Path.of("Game.csv"),ZoneOffset.UTC),checkpoints,tournamentResults(tournaments),io);
         OnlineRoomService rooms=new OnlineRoomService(registry,factory,auth,coordinator,tournaments,persistence);
         try{
+            // Terminal rooms do not reattach a live engine. Recover their
+            // unfinished effects from the durable coordinator checkpoints.
+            coordinator.recoverPending();
             rooms.restoreSavedRooms();
             RoomEventStream stream=new RoomEventStream(rooms);rooms.setEventStream(stream);
             WebProfileSessionService profiles=new WebProfileSessionService(
@@ -88,17 +91,7 @@ public final class WebLauncher implements AutoCloseable {
      */
     static SessionEventCoordinator.TournamentResults tournamentResults(TournamentService tournaments) {
         Objects.requireNonNull(tournaments);
-        return (gameId, rankedProfiles) -> {
-            for (var tournament : tournaments.list()) {
-                for (var match : tournament.matches()) {
-                    if (gameId.equals(match.gameId())) {
-                        tournaments.recordResult(tournament.tournamentId(), match.matchId(),
-                                gameId, rankedProfiles);
-                        return;
-                    }
-                }
-            }
-        };
+        return tournaments::confirmGameResult;
     }
 
     public synchronized void stop(){

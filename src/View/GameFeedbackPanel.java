@@ -7,9 +7,11 @@ import Model.TurnPhase;
 
 import javax.swing.*;
 import java.awt.*;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 /** Read-only feedback, final rankings and storage status for a session. */
@@ -22,9 +24,12 @@ public final class GameFeedbackPanel extends JPanel {
     private final JButton report = new JButton("Learning report");
     private final JButton back = new JButton("Return");
     private GameSnapshot current;
+    private final Set<UUID> retiredGames = new HashSet<>();
     private Runnable replayAction, reportAction, returnAction;
-    private long savedVersion = -1;
-    private boolean saving;
+    // Scoped to the currently rendered game/version. CONFIRMED is a
+    // monotonic terminal state for that checkpoint, not a global saved flag.
+    private enum SaveState { UNCONFIRMED, PENDING, FAILED, CONFIRMED }
+    private SaveState saveState = SaveState.UNCONFIRMED;
     private AccessProfile profile = AccessProfile.defaults();
 
     public GameFeedbackPanel() {
@@ -64,8 +69,16 @@ public final class GameFeedbackPanel extends JPanel {
         if (!SwingUtilities.isEventDispatchThread()) {
             SwingUtilities.invokeLater(() -> render(snapshot, copy)); return;
         }
+        if (retiredGames.contains(snapshot.gameId())) return;
         boolean newGame = current == null || !current.gameId().equals(snapshot.gameId());
         if (!newGame && snapshot.version() < current.version()) return;
+        // A refresh may update presentation/elapsed time, but completion and
+        // final ranking cannot change without a new accepted command.
+        if (!newGame && snapshot.version() == current.version()
+                && (snapshot.abandoned() != current.abandoned()
+                    || (snapshot.phase() == TurnPhase.GAME_FINISHED) != (current.phase() == TurnPhase.GAME_FINISHED)
+                    || terminal() && !snapshot.ranking().equals(current.ranking()))) return;
+        if (newGame && current != null) retiredGames.add(current.gameId());
         if (newGame || snapshot.version() != current.version()) clearSaveStatus();
         current = snapshot;
         duration.setText("Active time: " + time(snapshot.elapsedMillis()) + "  •  " + snapshot.difficulty());
@@ -136,9 +149,23 @@ public final class GameFeedbackPanel extends JPanel {
         revalidate(); repaint();
     }
 
-    public void setReplayAction(Runnable action) { replayAction = action; updateActions(); }
-    public void setReportAction(Runnable action) { reportAction = action; updateActions(); }
-    public void setReturnAction(Runnable action) { returnAction = action; updateActions(); }
+    public void setReplayAction(Runnable action) {
+        onEdt(() -> { replayAction = action; updateActions(); });
+    }
+
+    public void setReportAction(Runnable action) {
+        onEdt(() -> { reportAction = action; updateActions(); });
+    }
+
+    /**
+     * A guarded host request to leave, not unconditional navigation. On a
+     * failed terminal save the existing controller retries that checkpoint
+     * and refuses departure. Reuse the same request for the retry affordance
+     * rather than creating a second persistence writer.
+     */
+    public void setReturnAction(Runnable action) {
+        onEdt(() -> { returnAction = action; updateActions(); });
+    }
 
     /**
      * Every storage callback must identify the version captured when the save
@@ -146,31 +173,34 @@ public final class GameFeedbackPanel extends JPanel {
      * The controller publishes the snapshot before reporting its save state.
      */
     public void showSavePending(UUID gameId, long version) {
-        updateSave(gameId, version, "Saving game...", false, true);
+        updateSave(gameId, version, "Saving game...", SaveState.PENDING);
     }
 
     public void showSaveSuccess(UUID gameId, long version) {
-        updateSave(gameId, version, "Game saved.", true, false);
+        updateSave(gameId, version, "Game saved.", SaveState.CONFIRMED);
     }
 
     public void showSaveError(UUID gameId, long version, String message) {
-        updateSave(gameId, version, "Game not saved: " + Objects.requireNonNull(message), false, false);
+        updateSave(gameId, version, "Game not saved: " + Objects.requireNonNull(message), SaveState.FAILED);
     }
 
-    private void updateSave(UUID id, long version, String message, boolean success, boolean pending) {
+    private void updateSave(UUID id, long version, String message, SaveState next) {
         if (!SwingUtilities.isEventDispatchThread()) {
-            SwingUtilities.invokeLater(() -> updateSave(id, version, message, success, pending)); return;
+            SwingUtilities.invokeLater(() -> updateSave(id, version, message, next)); return;
         }
         if (current == null || !current.gameId().equals(id) || current.version() != version) return;
-        savedVersion = success ? version : -1;
-        saving = pending;
-        saveStatus.setText(message); saveStatus.setToolTipText(message);
+        // No late PENDING/FAILED message may reopen an acknowledged version.
+        // An actual newer frame resets the state, and a failed version can
+        // still transition through PENDING on retry before it is confirmed.
+        if (saveState == SaveState.CONFIRMED) return;
+        saveState = next;
+        saveStatus.setText(message);
+        saveStatus.setToolTipText(message);
         updateActions();
     }
 
     private void clearSaveStatus() {
-        savedVersion = -1;
-        saving = false;
+        saveState = SaveState.UNCONFIRMED;
         saveStatus.setText(" ");
         saveStatus.setToolTipText(null);
     }
@@ -181,6 +211,7 @@ public final class GameFeedbackPanel extends JPanel {
             SwingUtilities.invokeLater(this::clearSession); return;
         }
         current = null;
+        retiredGames.clear();
         clearSaveStatus();
         status.setText("Waiting for game");
         status.setToolTipText(null);
@@ -194,9 +225,23 @@ public final class GameFeedbackPanel extends JPanel {
     }
 
     private void updateActions() {
-        replay.setEnabled(terminal() && savedVersion == current.version() && !saving && replayAction != null);
-        report.setEnabled(current != null && reportAction != null);
-        back.setEnabled(!saving && returnAction != null);
+        boolean finished = terminal();
+        boolean confirmed = saveState == SaveState.CONFIRMED;
+        boolean retry = finished && saveState == SaveState.FAILED;
+        replay.setEnabled(finished && confirmed && replayAction != null);
+        // During a final save the learning report must not navigate to
+        // partially persisted data. Active-session behavior is unchanged.
+        report.setEnabled(current != null && (!finished || confirmed) && reportAction != null);
+        back.setText(retry ? "Retry save" : "Return");
+        back.setToolTipText(retry ? "Retry saving this result before returning."
+                : finished && !confirmed ? "Wait for the final save to finish." : null);
+        back.setEnabled(current != null && returnAction != null
+                && saveState != SaveState.PENDING && (!finished || confirmed || retry));
+    }
+
+    private static void onEdt(Runnable action) {
+        if (SwingUtilities.isEventDispatchThread()) action.run();
+        else SwingUtilities.invokeLater(action);
     }
 
     private static String time(long millis) {

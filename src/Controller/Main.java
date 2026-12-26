@@ -29,6 +29,7 @@ import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
 import javax.swing.JButton;
+import javax.swing.JLabel;
 import javax.swing.JDialog;
 import javax.swing.SwingWorker;
 
@@ -93,6 +94,7 @@ public final class Main {
             CourseCorpus corpus = CourseCorpus.loadBundled();
             DesktopBonus bonus = new DesktopBonus(questions, history, corpus,
                     Path.of(System.getProperty("user.home"), ".tigger", "desktop"));
+            bonus.awaitInitialRecovery();
             SwingUtilities.invokeLater(() -> openApplication(questions, history, configuredAuth,
                     new Dice(), corpus.catalog(), bonus));
         } catch (RuntimeException failure) {
@@ -152,6 +154,10 @@ public final class Main {
                 new GameSetupController(setupView, controller, true);
         CardLayout cards = new CardLayout();
         JPanel screens = new JPanel(cards);
+        Consumer<String> navigate = card -> {
+            if (bonus == null) cards.show(screens, card);
+            else bonus.go(card);
+        };
         screens.add(startView, START);
         screens.add(setupView, SETUP);
 
@@ -175,19 +181,20 @@ public final class Main {
                         configured, loginView, adminView);
                 if (bonus != null) controller.setSuggestionService(
                         new QuestionSuggestionService(bonus.corpus, repository, configured, bonus.learning));
-                controller.setNavigationActions(() -> cards.show(screens, ADMIN),
-                        () -> cards.show(screens, START));
+                controller.setNavigationActions(() -> navigate.accept(ADMIN),
+                        () -> navigate.accept(START));
             }
         }
         AdminAccess adminAccess = new AdminAccess();
         if (auth != null) adminAccess.configure(auth);
         historyView.setBackAction(() -> {
             historyController.closeHistory();
-            cards.show(screens, START);
+            navigate.accept(START);
         });
         startView.setHistoryAction(() -> {
-            cards.show(screens, HISTORY);
-            historyController.showHistory();
+            navigate.accept(HISTORY);
+            if (bonus == null) historyController.showHistory();
+            else bonus.work(() -> null, ignored -> historyController.showHistory(), bonus::error);
         });
         startView.setAdminAction(() -> {
             if (adminAccess.controller == null) {
@@ -195,11 +202,11 @@ public final class Main {
                 if (adminAccess.controller == null) return;
             }
             loginView.clearPassword();
-            cards.show(screens, ADMIN_LOGIN);
+            navigate.accept(ADMIN_LOGIN);
         });
         setupView.setBackAction(() -> {
             setupController.cancelPreparation();
-            cards.show(screens, START);
+            navigate.accept(START);
         });
 
         // Register the actual views as two independent observers.
@@ -219,16 +226,16 @@ public final class Main {
                     gameView.endGameDisplay();
                     gameView.resetResultDisplay();
                     setupView.clearValidationError();
-                    cards.show(screens, SETUP);
+                    navigate.accept(SETUP);
                 }));
         controller.setQuestionController(eventController);
         controller.setGameView(gameView);
 
         startView.setNewGameAction(() -> {
             setupView.clearValidationError();
-            cards.show(screens, SETUP);
+            navigate.accept(SETUP);
         });
-        setupController.setOnGameStarted(() -> cards.show(screens, GAME));
+        setupController.setOnGameStarted(() -> navigate.accept(GAME));
         gameView.setReturnToMenuAction(() -> {
             if (bonus != null && controller.bonusSnapshot() != null) {
                 bonus.returnFromGame();
@@ -247,7 +254,7 @@ public final class Main {
             tryLeaveGame(controller, () -> {
                 gameView.endGameDisplay();
                 gameView.resetResultDisplay();
-                cards.show(screens, START);
+                navigate.accept(START);
             });
         });
 
@@ -367,6 +374,9 @@ public final class Main {
         private GameSetupView setup;
         private GameView game;
         private SavedGamesPanel savedPanel;
+        private JLabel recoveryStatus;
+        private JButton recoveryRetry;
+        private final CompletableFuture<Void> initialRecovery;
         private ProfilePanel profilePanel;
         private PracticePanel practicePanel;
         private LearningReportPanel reportPanel;
@@ -424,16 +434,45 @@ public final class Main {
                     BotLevel.MEDIUM, new TacticalBotPolicy(BotLevel.MEDIUM),
                     BotLevel.HARD, new TacticalBotPolicy(BotLevel.HARD)), new Random());
             coordinator = new SessionEventCoordinator(learning, achievements, history, saves,
-                    (gameId, ranking) -> {
-                        for (TournamentSnapshot tournament : tournaments.list()) {
-                            for (TournamentMatch match : tournament.matches()) {
-                                if (gameId.equals(match.gameId())) {
-                                    tournaments.recordResult(tournament.tournamentId(), match.matchId(), gameId, ranking);
-                                    return;
-                                }
-                            }
+                    tournaments::confirmGameResult, storage);
+            initialRecovery = scheduleRecovery(false).exceptionally(failure -> {
+                // A save-storage outage must not disable unrelated screens.
+                // The saved-game page reports the error and offers an explicit retry.
+                System.getLogger(Main.class.getName()).log(System.Logger.Level.WARNING,
+                        "Saved-game startup recovery could not complete.", failure);
+                return null;
+            });
+        }
+
+        /**
+         * Scan plus drain on the single desktop storage executor. A barrier
+         * queued after recoverPending includes all the batches it scheduled.
+         * Discovery and effects must not run on the EDT or the replay path.
+         */
+        private CompletableFuture<Void> scheduleRecovery(boolean retryFailures) {
+            var completed = new CompletableFuture<Void>();
+            try {
+                storage.execute(() -> {
+                    try {
+                        coordinator.recoverPending();
+                        if (retryFailures) {
+                            for (var info : saves.listPendingEffects()) coordinator.retryPending(info.gameId());
                         }
-                    }, storage);
+                        storage.execute(() -> completed.complete(null));
+                    } catch (RuntimeException failure) {
+                        completed.completeExceptionally(failure);
+                    }
+                });
+            } catch (RejectedExecutionException failure) {
+                completed.completeExceptionally(failure);
+            }
+            return completed;
+        }
+
+        private void awaitInitialRecovery() {
+            if (SwingUtilities.isEventDispatchThread())
+                throw new IllegalStateException("Do not wait for recovery on the EDT.");
+            initialRecovery.join();
         }
 
         private static Thread thread(Runnable task, String name) {
@@ -452,7 +491,7 @@ public final class Main {
                 access.applyQuestionScale(eventHost);
                 if (gameTutorContext != null
                         && !gameTutorContext.equals(GameTutorContext.from(result.snapshot()))) closeTutorDialog();
-            });
+            }, this::endGamePresentation);
 
             setup.enableSessions();
             for (int i = 0; i < 4; i++) {
@@ -472,27 +511,38 @@ public final class Main {
             questionController.setTutorAction(this::openGameTutor);
 
             savedPanel = new SavedGamesPanel();
-            screens.add(savedPanel, "saved");
+            // Do not pass an unconfirmed entry to the panel as a playable or
+            // deletable save. Keep it on disk and expose a separate retry action.
+            var savedScreen = new JPanel(new BorderLayout(6, 6));
+            var recoveryBar = new JPanel(new BorderLayout(6, 0));
+            recoveryStatus = new JLabel(" ");
+            recoveryStatus.setName("saveRecoveryStatus");
+            recoveryStatus.setVisible(false);
+            recoveryRetry = new JButton("Retry unfinished saves");
+            recoveryRetry.setName("retrySaveRecovery");
+            NavigationButtonStyle.apply(recoveryRetry);
+            recoveryRetry.setVisible(false);
+            recoveryRetry.addActionListener(event -> retrySavedEffects());
+            recoveryBar.add(recoveryStatus, BorderLayout.CENTER);
+            recoveryBar.add(recoveryRetry, BorderLayout.EAST);
+            savedScreen.add(recoveryBar, BorderLayout.NORTH);
+            savedScreen.add(savedPanel, BorderLayout.CENTER);
+            screens.add(savedScreen, "saved");
             savedPanel.setReturnAction(() -> go(START));
-            savedPanel.setResumeAction(id -> work(() -> restore(id), session -> {
-                tournamentId = null;
-                controller.installBonusGame(session.engine(), session.frames());
-                go(GAME);
-            }, this::error));
-            savedPanel.setReplayAction(id -> work(() -> replays.frames(id), savedPanel::showFrames, this::error));
-            savedPanel.setDeleteAction(id -> work(() -> { saves.delete(id); return saves.list(); }, savedPanel::render, this::error));
+            setSavedActionsEnabled(false);
             start.setResumeAction(this::openSaves);
             start.setReplayAction(this::openSaves);
             game.setReplayAction(() -> {
                 GameSnapshot snapshot = controller.bonusSnapshot();
-                if (snapshot == null || !tryLeaveGame(controller, () -> {})) return;
-                closeTutorDialog();
+                if (snapshot == null || !controller.isBonusReplayAvailable()
+                        || !tryLeaveGame(controller, () -> {})) return;
                 go("saved");
-                work(() -> new ReplayView(saves.list(), replays.frames(snapshot.gameId())), value -> {
-                    savedPanel.render(value.saves());
+                showSavedLoading();
+                work(() -> new ReplayView(savedCatalog(), confirmedReplay(snapshot.gameId())), value -> {
+                    renderSavedCatalog(value.catalog());
                     savedPanel.selectGame(snapshot.gameId());
                     savedPanel.showFrames(value.frames());
-                }, this::error);
+                }, this::savedActionFailed);
             });
 
             profilePanel = new ProfilePanel(profiles.allowedAvatars(), profiles.allowedTokenStyles());
@@ -541,6 +591,7 @@ public final class Main {
             screens.add(practicePanel, "practice");
             practicePanel.setReturnAction(() -> { practice = null; closeTutorDialog(); go(START); });
             practicePanel.setStartAction((topics, difficulty, count) -> {
+                access.cancelNarration();
                 UUID request = practicePanel.activeRequestId();
                 UUID profile = practiceProfile;
                 work(() -> new PracticeSession(profile, topics, difficulty, count, questions, new Random(), learning, achievements),
@@ -594,10 +645,29 @@ public final class Main {
         }
 
         private record RestoredSession(GameEngine engine, List<GameSnapshot> frames) {}
+        private GameJournal requireConfirmedSave(UUID id) {
+            var journal = saves.load(id).orElseThrow(() -> new IllegalArgumentException("Saved game does not exist."));
+            if (journal.hasPendingEffects())
+                throw new IllegalStateException("This game's save is not fully confirmed. Retry unfinished saves first.");
+            return journal;
+        }
+
         private RestoredSession restore(UUID id) {
+            var journal = requireConfirmedSave(id);
+            if (journal.isFinished()) throw new IllegalStateException("Completed games are replay-only.");
+            // Internal replay frames preserve question occurrence identities.
+            // The public Replay action is deliberately stricter.
             return new RestoredSession(replays.resume(id), replays.frames(id));
         }
-        private record ReplayView(List<SavedGameRepository.SaveInfo> saves, List<GameSnapshot> frames) {}
+
+        private List<GameSnapshot> confirmedReplay(UUID id) {
+            if (!requireConfirmedSave(id).isFinished())
+                throw new IllegalStateException("Finish the game before replaying it.");
+            return replays.frames(id);
+        }
+
+        private record SavedCatalog(List<SavedGameRepository.SaveInfo> ready, int pending) {}
+        private record ReplayView(SavedCatalog catalog, List<GameSnapshot> frames) {}
         private record ProfileView(Profile profile, List<Achievement> achievements) {}
         private record TournamentView(List<Profile> profiles, List<TournamentSnapshot> tournaments) {}
         private record TutorialView(TutorialState state, GameSnapshot snapshot) {}
@@ -611,8 +681,16 @@ public final class Main {
             return panel;
         }
 
+        private void endGamePresentation() {
+            closeTutorDialog();
+            access.resetGameTracking();
+        }
+
         private void go(String card) {
             closeTutorDialog();
+            // The initial gameplay snapshot is published before navigation to
+            // GAME, so do not cancel its fresh narration on entry.
+            if (!GAME.equals(card)) access.cancelNarration();
             navigation++;
             working = false;
             cards.show(screens, card);
@@ -629,7 +707,10 @@ public final class Main {
             long ticket = navigation;
             working = true;
             new SwingWorker<T, Void>() {
-                @Override protected T doInBackground() { return operation.get(); }
+                @Override protected T doInBackground() {
+                    awaitInitialRecovery();
+                    return operation.get();
+                }
                 @Override protected void done() {
                     if (closed || ticket != navigation) return;
                     working = false;
@@ -643,7 +724,78 @@ public final class Main {
             }.execute();
         }
 
-        private void openSaves() { go("saved"); work(saves::list, savedPanel::render, this::error); }
+        private SavedCatalog savedCatalog() {
+            var all = saves.list();
+            var pending = saves.listPendingEffects().stream()
+                    .map(SavedGameRepository.SaveInfo::gameId).collect(java.util.stream.Collectors.toSet());
+            return new SavedCatalog(all.stream().filter(info -> !pending.contains(info.gameId())).toList(),
+                    pending.size());
+        }
+
+        private void setSavedActionsEnabled(boolean enabled) {
+            if (!enabled) {
+                savedPanel.setResumeAction(null);
+                savedPanel.setReplayAction(null);
+                savedPanel.setDeleteAction(null);
+                return;
+            }
+            savedPanel.setResumeAction(id -> work(() -> restore(id), session -> {
+                tournamentId = null;
+                controller.installBonusGame(session.engine(), session.frames());
+                go(GAME);
+            }, this::savedActionFailed));
+            savedPanel.setReplayAction(id -> work(() -> confirmedReplay(id), savedPanel::showFrames, this::savedActionFailed));
+            savedPanel.setDeleteAction(id -> work(() -> {
+                requireConfirmedSave(id);
+                saves.delete(id);
+                return savedCatalog();
+            }, this::renderSavedCatalog, this::savedActionFailed));
+        }
+
+        private void showSavedLoading() {
+            // Do not discard a still-valid UUID selection on refresh, but
+            // disable actions until the current durable catalog is known.
+            setSavedActionsEnabled(false);
+            recoveryStatus.setText("Checking saved games...");
+            recoveryStatus.setVisible(true);
+            recoveryRetry.setVisible(false);
+        }
+
+        private void renderSavedCatalog(SavedCatalog catalog) {
+            savedPanel.render(catalog.ready());
+            setSavedActionsEnabled(true);
+            recoveryStatus.setText(catalog.pending() == 0 ? " " : catalog.pending()
+                    + " saved game(s) need recovery before they can be opened or deleted.");
+            recoveryStatus.setVisible(catalog.pending() > 0);
+            recoveryRetry.setVisible(catalog.pending() > 0);
+            recoveryRetry.setEnabled(catalog.pending() > 0);
+        }
+
+        private void savedActionFailed(String message) {
+            setSavedActionsEnabled(false);
+            recoveryStatus.setText(message);
+            recoveryStatus.setVisible(true);
+            recoveryRetry.setVisible(true);
+            recoveryRetry.setEnabled(true);
+        }
+
+        private void openSaves() {
+            go("saved");
+            showSavedLoading();
+            work(this::savedCatalog, this::renderSavedCatalog, this::savedActionFailed);
+        }
+
+        private void retrySavedEffects() {
+            if (working || closed) return;
+            setSavedActionsEnabled(false);
+            recoveryRetry.setEnabled(false);
+            recoveryStatus.setText("Recovering unfinished saves...");
+            // An explicit user retry, never a side effect of the Replay action.
+            work(() -> {
+                scheduleRecovery(true).join();
+                return savedCatalog();
+            }, this::renderSavedCatalog, this::savedActionFailed);
+        }
 
         private void openProfiles() { go("profile"); refreshProfiles(profileId); }
 
@@ -698,6 +850,7 @@ public final class Main {
             // Next invalidates the current feedback immediately, not when the
             // background operation finishes. On failure the user can reopen it.
             closeTutorDialog();
+            access.cancelNarration();
             work(() -> {
                 PracticeSnapshot snapshot = action.apply(session);
                 return new PracticeView(snapshot, snapshot.finished() ? session.result() : null);
@@ -804,6 +957,7 @@ public final class Main {
         }
 
         private void tutorialAction(Supplier<TutorialState> action) {
+            access.cancelNarration();
             work(() -> new TutorialView(action.get(), tutorial.demoSnapshot()),
                     value -> tutorialPanel.render(value.state(), value.snapshot()), tutorialPanel::showError);
         }
@@ -826,8 +980,6 @@ public final class Main {
 
         private void returnFromGame() {
             if (!tryLeaveGame(controller, () -> {})) return;
-            closeTutorDialog();
-            access.resetGameTracking();
             if (tournamentId != null) openTournaments(); else go(START);
         }
 
@@ -836,13 +988,28 @@ public final class Main {
             JDialog dialog = new JDialog(frame, "Accessibility", Dialog.ModalityType.APPLICATION_MODAL);
             dialog.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
             panel.setCancelAction(dialog::dispose);
-            panel.setApplyAction(value -> work(() -> { preferences.save(value); return value; }, profile -> {
-                access.applyTo(screens, profile);
-                practicePanel.setAccessProfile(profile);
-                tutorialPanel.setAccessProfile(profile);
-                tournamentPanel.setAccessProfile(profile);
-                dialog.dispose();
-            }, this::error));
+            panel.setApplyAction(new Consumer<AccessProfile>() {
+                @Override public void accept(AccessProfile value) {
+                    // Cancel/close discards an unsubmitted draft. Once Apply is
+                    // explicitly confirmed, prevent a misleading cancel while
+                    // that atomic preferences write is in flight.
+                    panel.setApplyAction(null);
+                    panel.setCancelAction(null);
+                    dialog.setDefaultCloseOperation(JDialog.DO_NOTHING_ON_CLOSE);
+                    work(() -> { preferences.save(value); return value; }, profile -> {
+                        access.applyTo(screens, profile);
+                        practicePanel.setAccessProfile(profile);
+                        tutorialPanel.setAccessProfile(profile);
+                        tournamentPanel.setAccessProfile(profile);
+                        dialog.dispose();
+                    }, message -> {
+                        panel.setApplyAction(this);
+                        panel.setCancelAction(dialog::dispose);
+                        dialog.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
+                        error(message);
+                    });
+                }
+            });
             dialog.setContentPane(panel);
             dialog.pack();
             dialog.setLocationRelativeTo(frame);
@@ -868,11 +1035,23 @@ public final class Main {
             closeTutorDialog();
             bots.stop();
             botExecutor.shutdownNow();
-            storage.shutdown();
+            // Let a discovery task enqueue its recovery batches before stopping
+            // submissions. Already queued effects remain eligible to complete.
+            try { storage.execute(storage::shutdown); }
+            catch (RejectedExecutionException alreadyClosed) { storage.shutdown(); }
             speech.close();
             sound.close();
-            // Web shutdown can drain storage; never wait for it on EDT.
-            Thread cleanup = thread(web::close, "tigger-web-shutdown");
+            // Drain durable writes and web resources away from the EDT. The
+            // non-daemon cleanup thread also keeps the JVM alive during shutdown.
+            Thread cleanup = thread(() -> {
+                try {
+                    if (!storage.awaitTermination(30, TimeUnit.SECONDS))
+                        System.getLogger(Main.class.getName()).log(System.Logger.Level.WARNING,
+                                "Desktop save recovery remains pending at shutdown.");
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                } finally { web.close(); }
+            }, "tigger-storage-shutdown");
             cleanup.setDaemon(false);
             cleanup.start();
         }
