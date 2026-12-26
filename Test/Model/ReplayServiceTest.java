@@ -138,6 +138,51 @@ class ReplayServiceTest {
         assertThrows(IllegalStateException.class, () -> s.service().resume(game.snapshot().gameId()));
     }
 
+    @Test void individuallyRequestedFramesMatchFullReplayAndDoNotMutateLiveSessionOrStorage() throws Exception {
+        var nanos = new AtomicLong();
+        var s = setup(nanos::get);
+        var game = s.game();
+        for (int i = 0; i < 30; i++) {
+            nanos.addAndGet(100_000_000L);
+            assertTrue(game.dispatch(GameEngineTest.next(game.snapshot(), new Random(i))).accepted());
+        }
+        var live = game.snapshot();
+        var id = live.gameId();
+        s.saves().save(game.journal());
+        var stored = s.saves().load(id).orElseThrow();
+        var path = dir.resolve("saves").resolve(id + ".tgrsave");
+        byte[] original = java.nio.file.Files.readAllBytes(path);
+        var all = s.service().frames(id);
+        assertEquals(live.version() + 1, all.size());
+        LastRollDto previous = null;
+        for (int i = 1; i < all.size(); i++) {
+            var frame = all.get(i);
+            var command = stored.entries().get(i - 1).command();
+            if (Set.of(CommandType.ROLL, CommandType.SPECIAL_ROLL, CommandType.OPPONENT_ROLL)
+                    .contains(command.type())) {
+                assertNotNull(frame.lastRoll());
+                assertEquals(i, frame.lastRoll().version());
+                assertEquals(command.type(), frame.lastRoll().commandType());
+                if (previous != null) assertNotEquals(previous.eventId(), frame.lastRoll().eventId());
+            } else {
+                assertEquals(previous, frame.lastRoll());
+            }
+            assertNull(frame.saveStatus(), "Historical frames are not new save receipts.");
+            previous = frame.lastRoll();
+        }
+        for (int i = all.size() - 1; i >= 0; i--) {
+            var frame = s.service().frame(stored, i);
+            assertEquals(i, frame.version());
+            assertEquals(all.get(i), frame);
+            assertEquals(id, frame.gameId());
+        }
+        assertThrows(IllegalArgumentException.class, () -> s.service().frame(stored, -1));
+        assertThrows(IllegalArgumentException.class, () -> s.service().frame(stored, all.size()));
+        assertEquals(live, game.snapshot());
+        assertArrayEquals(original, java.nio.file.Files.readAllBytes(path));
+        assertEquals(stored.effectsConfirmedThrough(), s.saves().load(id).orElseThrow().effectsConfirmedThrough());
+    }
+
     @Test void absentSaveReturnsExplicitError() {
         var s = setup();
         assertThrows(IllegalArgumentException.class, () -> s.service().frames(UUID.randomUUID()));
