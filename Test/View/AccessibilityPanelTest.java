@@ -225,6 +225,37 @@ class AccessibilityPanelTest {
     }
 
     @Test
+    void asynchronousApplyDisablesControlsAndKeepsBaselineOnFailure() throws Exception {
+        var future = new java.util.concurrent.CompletableFuture<Void>();
+        var reference = new java.util.concurrent.atomic.AtomicReference<AccessibilityPanel>();
+        SwingUtilities.invokeAndWait(() -> {
+            AccessibilityPanel panel = new AccessibilityPanel(AccessProfile.defaults());
+            reference.set(panel);
+            panel.setCancelAction(() -> {});
+            panel.setAsyncApplyAction(ignored -> future);
+            chooseCustom(panel);
+            find(panel, "apply", JButton.class).doClick(0);
+            assertFalse(find(panel, "apply", JButton.class).isEnabled());
+            assertFalse(find(panel, "cancel", JButton.class).isEnabled());
+            assertFalse(find(panel, "highContrast", JCheckBox.class).isEnabled());
+        });
+        future.completeExceptionally(new Model.StorageException("Save failed"));
+        SwingUtilities.invokeAndWait(() -> {
+            AccessibilityPanel panel = reference.get();
+            assertTrue(find(panel, "apply", JButton.class).isEnabled());
+            assertEquals(CUSTOM, panel.getProfile());
+            assertTrue(find(panel, "applyFeedback", JTextArea.class).getText().contains("Save failed"));
+            find(panel, "cancel", JButton.class).doClick(0);
+            assertEquals(AccessProfile.defaults(), panel.getProfile());
+            chooseCustom(panel);
+            panel.setAsyncApplyAction(value -> java.util.concurrent.CompletableFuture.completedFuture(null));
+            find(panel, "apply", JButton.class).doClick(0);
+            find(panel, "cancel", JButton.class).doClick(0);
+            assertEquals(CUSTOM, panel.getProfile());
+        });
+    }
+
+    @Test
     void largeFontsKeepLabelsAndIconsUnclipped() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             AccessibilityPanel panel = new AccessibilityPanel(AccessProfile.defaults());
