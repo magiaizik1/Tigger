@@ -43,6 +43,7 @@ public final class AccessibilityPanel extends JPanel {
     private AccessProfile appliedProfile;
     private Function<AccessProfile, CompletionStage<Void>> applyAction;
     private boolean applying;
+    private long applyGeneration;
     private Runnable cancelAction;
     private boolean updating;
 
@@ -197,6 +198,7 @@ public final class AccessibilityPanel extends JPanel {
     /** Replaces the applied baseline as well as the editable draft. */
     public void setProfile(AccessProfile profile) {
         appliedProfile = Objects.requireNonNull(profile, "Accessibility profile is required.");
+        invalidatePendingApply();
         updating = true;
         try {
             textSize.setSelectedItem(profile.textPercent());
@@ -224,6 +226,7 @@ public final class AccessibilityPanel extends JPanel {
 
     /** For asynchronous persistence: complete successfully only after the save succeeds. */
     public void setAsyncApplyAction(Function<AccessProfile, CompletionStage<Void>> action) {
+        if (applying) invalidatePendingApply();
         applyAction = action;
         updateActionState();
     }
@@ -237,20 +240,32 @@ public final class AccessibilityPanel extends JPanel {
         if (applyAction == null || applying) return;
         AccessProfile selected = getProfile();
         applying = true;
+        long ticket = ++applyGeneration;
         updateActionState();
         showFeedback("Applying accessibility preferences...");
         try {
             Objects.requireNonNull(applyAction.apply(selected)).whenComplete((ignored, failure) -> {
-                Runnable finish = () -> finishApply(selected, failure);
+                Runnable finish = () -> finishApply(ticket, selected, failure);
                 if (SwingUtilities.isEventDispatchThread()) finish.run();
                 else SwingUtilities.invokeLater(finish);
             });
         } catch (RuntimeException failure) {
-            finishApply(selected, failure);
+            finishApply(ticket, selected, failure);
         }
     }
 
-    private void finishApply(AccessProfile selected, Throwable failure) {
+    private void invalidatePendingApply() {
+        applyGeneration++;
+        if (!applying) return;
+        applying = false;
+        updateActionState();
+        showFeedback("");
+    }
+
+    private void finishApply(long ticket, AccessProfile selected, Throwable failure) {
+        // A profile may change even when both profiles have identical settings.
+        // Ignore an older completion entirely, including its status and controls.
+        if (ticket != applyGeneration || !applying) return;
         applying = false;
         updateActionState();
         if (failure == null) {
