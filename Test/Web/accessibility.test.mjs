@@ -478,3 +478,28 @@ test('manual narration replaces earlier speech and tolerates a failing voice API
     assert.equal(liveText(), 'Text fallback');
     assert.match(statusText(), /unavailable/);
 });
+
+test('failed cancellation prevents additional utterances until confirmed recovery', () => {
+    apply({narration: true});
+    access.narrate('First screen');
+    const old = speech.spoken.at(-1);
+    const cancel = speech.cancel;
+    speech.cancel = () => { throw new Error('Cannot stop browser speech'); };
+    try {
+        access.narrate('New screen');
+        assert.equal(speech.spoken.length, 1, 'Do not queue new speech when cancellation fails');
+        assert.match(statusText(), /could not be stopped/);
+        assert.equal(liveText(), 'New screen');
+        old.onstart();
+        assert.match(statusText(), /could not be stopped/, 'Obsolete callbacks cannot clear the failure');
+        access.applyAccessProfile(root, {...defaults(), narration: false});
+        assert.match(statusText(), /could not be stopped/);
+        access.applyAccessProfile(root, {...defaults(), narration: true});
+        access.narrate('Still unsafe');
+        assert.equal(speech.spoken.length, 1);
+        speech.cancel = cancel;
+        access.narrate('Recovered');
+        assert.equal(speech.spoken.length, 2);
+        assert.doesNotMatch(statusText(), /could not be stopped/);
+    } finally { speech.cancel = cancel; }
+});
