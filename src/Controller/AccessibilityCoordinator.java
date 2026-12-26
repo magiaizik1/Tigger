@@ -26,6 +26,9 @@ public final class AccessibilityCoordinator {
     private volatile AccessProfile profile;
     private GameSnapshot lastSnapshot;
     private UUID confirmedFeedbackEvent;
+    private Component activeCard;
+    private String activeScreen;
+    private boolean currentGameNarration = true;
 
     /** The caller loads and saves preferences through AccessibilityPreferences. */
     public AccessibilityCoordinator(AccessibilityPreferences prefs, SpeechService speech, SoundService sound) {
@@ -46,10 +49,11 @@ public final class AccessibilityCoordinator {
         Objects.requireNonNull(value);
         onEdt(() -> {
             synchronized (this) {
+                observeCard(root);
                 boolean enableNarration = !profile.narration() && value.narration();
                 profile = value;
                 audio.configure(value);
-                if (enableNarration && lastSnapshot != null && audio.narrationAvailable()) {
+                if (enableNarration && currentGameNarration && lastSnapshot != null && audio.narrationAvailable()) {
                     List<String> current = new ArrayList<>();
                     addStateText(lastSnapshot, null, List.of(),
                             confirmedFeedbackEvent != null, current, true);
@@ -63,7 +67,43 @@ public final class AccessibilityCoordinator {
     /** Applies the current settings when a question or other dynamic panel is mounted. */
     public void applyQuestionScale(JComponent root) {
         Objects.requireNonNull(root);
-        onEdt(() -> applyVisuals(root, profile));
+        onEdt(() -> {
+            synchronized (this) { observeCard(root); }
+            applyVisuals(root, profile);
+        });
+    }
+
+    // Main already calls applyQuestionScale after CardLayout.show. Do not
+    // interpret a refresh of a question or embedded panel as navigation.
+    private void observeCard(JComponent root) {
+        if (!(root.getLayout() instanceof CardLayout)) return;
+        for (Component card : root.getComponents()) {
+            if (!card.isVisible()) continue;
+            if (activeCard != null && activeCard != card && !containsGameView(card)) {
+                currentGameNarration = false;
+                audio.stop();
+            }
+            activeCard = card;
+            break;
+        }
+    }
+
+    private static boolean containsGameView(Component component) {
+        if (component instanceof GameView) return true;
+        if (component instanceof Container container)
+            for (Component child : container.getComponents())
+                if (containsGameView(child)) return true;
+        return false;
+    }
+
+    /** Explicit navigation hook for callers that do not use CardLayout. */
+    public synchronized void onScreenChanged(String screenName) {
+        String name = Objects.requireNonNull(screenName).strip();
+        if (name.isEmpty()) throw new IllegalArgumentException("Screen name is required.");
+        if (name.equals(activeScreen)) return;
+        activeScreen = name;
+        currentGameNarration = false;
+        audio.stop();
     }
 
     private void applyVisuals(JComponent root, AccessProfile value) {
@@ -142,6 +182,7 @@ public final class AccessibilityCoordinator {
             previous = null;
         }
         lastSnapshot = state;
+        currentGameNarration = true;
         audio.configure(profile);
 
         boolean answerFeedback = currentAnswerFeedback(state, previous, received)
@@ -349,6 +390,7 @@ public final class AccessibilityCoordinator {
     /** Call before entering a new session or replaying/resuming a previously opened game. */
     public synchronized void resetGameTracking() {
         lastSnapshot = null;
+        currentGameNarration = false;
         confirmedFeedbackEvent = null;
         announcedEvents.clear();
         retiredGames.clear();
