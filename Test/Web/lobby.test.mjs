@@ -3,6 +3,7 @@
 import {test, beforeEach, afterEach} from 'node:test';
 import assert from 'node:assert/strict';
 import {mountLobby, renderLobby} from '../../src/Web/static/lobby.js';
+import {loadAccessProfile, saveAccessProfile} from '../../src/Web/static/accessibility.js';
 
 class Element {
     constructor(doc, tag, text = '') {
@@ -16,6 +17,7 @@ class Element {
         this.value = '';
         this.checked = false;
         this.disabled = false;
+        this.style = {setProperty: (key, value) => {this.style[key] = String(value);}};
     }
     append(...nodes) { for (const node of nodes) { node.parentNode = this; this.children.push(node); } }
     replaceChildren(...nodes) {
@@ -37,15 +39,22 @@ class Element {
         if (selector === 'button') return this.tagName === 'BUTTON';
         if (selector === '[data-action]') return Object.hasOwn(this.dataset, 'action');
         if (selector === 'button[data-action]') return this.tagName === 'BUTTON' && Object.hasOwn(this.dataset, 'action');
+        if (selector.startsWith('[data-') && selector.endsWith(']')) {
+            const key = selector.slice(6,-1).replace(/-([a-z])/g, (_,c)=>c.toUpperCase());
+            return Object.hasOwn(this.dataset,key);
+        }
         return false;
     }
     querySelectorAll(selector) { return descendants(this).filter(node => node.matches(selector)); }
+    querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+    get isConnected() { return this === root || root?.contains(this) || this === this.ownerDocument.head || this.ownerDocument.head?.contains(this); }
     closest(selector) { return this.matches(selector) ? this : this.parentNode?.closest(selector); }
     focus() { this.ownerDocument.activeElement = this; }
     addEventListener(type, listener) {
         if (!this.listeners.has(type)) this.listeners.set(type, []);
-        this.listeners.get(type).push(listener);
+        if (!this.listeners.get(type).includes(listener)) this.listeners.get(type).push(listener);
     }
+    removeEventListener(type, listener) { this.listeners.set(type,(this.listeners.get(type)||[]).filter(fn=>fn!==listener)); }
     emit(type, options = {}) {
         const event = {target: this, preventDefault() {}, ...options};
         for (const listener of this.listeners.get(type) || []) listener(event);
@@ -110,6 +119,8 @@ beforeEach(() => {
         createElement(tag) { return new Element(this, tag); },
         createTextNode(text) { return new Element(this, '#text', text); }
     };
+    doc.head = doc.createElement('head');
+    doc.getElementById = id => descendants(doc.head).find(node => node.id === id);
     root = doc.createElement('main');
     storage = new Map();
     requests = [];
@@ -120,6 +131,11 @@ beforeEach(() => {
         getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value),
         removeItem: key => storage.delete(key)
     }});
+    const prefs = new Map();
+    Object.defineProperty(globalThis, 'localStorage', {configurable: true, value: {
+        getItem: key => prefs.get(key) ?? null, setItem: (key, value) => prefs.set(key, value),
+        removeItem: key => prefs.delete(key)
+    }});
     Object.defineProperty(globalThis, 'location', {configurable: true, value: {
         origin: 'http://127.0.0.1:8080', pathname: '/', href: 'http://127.0.0.1:8080/?room=ABC123'
     }});
@@ -128,6 +144,9 @@ afterEach(() => {
     controller?.destroy();
     controller = undefined;
     delete globalThis.sessionStorage;
+    delete globalThis.localStorage;
+    delete globalThis.speechSynthesis;
+    delete globalThis.SpeechSynthesisUtterance;
     delete globalThis.location;
 });
 
@@ -494,7 +513,12 @@ test('malformed game snapshots cannot persist a seat, replace a valid room or ha
             .map(game => ({started: true, game})),
         ...[false, 0, '', undefined, {gameId: 'game', version: 1}]
             .map(game => ({started: false, game})),
-        {started: 'true', game: {gameId: 'game', version: 1}}
+        {started: 'true', game: {gameId: 'game', version: 1}},
+        {started: true, game: {gameId: '00000000-0000-4000-8000-000000000001',
+            version: 2, lastRoll: null, saveStatus: {gameId: '00000000-0000-4000-8000-000000000001',
+                version: 1, state: 'SUCCESS'}}},
+        {started: true, game: {gameId: '00000000-0000-4000-8000-000000000001',
+            version: 2, lastRoll: null}}
     ];
     for (const fields of malformed) {
         assert.throws(() => controller.acceptReceipt(receipt(room(fields))), /invalid room/);
@@ -513,4 +537,40 @@ test('malformed game snapshots cannot persist a seat, replace a valid room or ha
     push(room({roomVersion: 2, started: true, game: {gameId: 'game', version: 0}}));
     assert.equal(joined.length, 1);
     assert.equal(joined[0].room.game.gameId, 'game');
+});
+
+
+test('lobby applies profile preferences and announces meaningful updates only with enabled narration', async () => {
+    const base = loadAccessProfile(PROFILE.profile.profileId);
+    const spoken = [];
+    let cancellations = 0;
+    globalThis.SpeechSynthesisUtterance = class {constructor(text) {this.text = text;}};
+    globalThis.speechSynthesis = {
+        getVoices: () => [{lang:'en-US'}],
+        speak: utterance => spoken.push(utterance.text),
+        cancel: () => {cancellations++;}
+    };
+    assert.equal(saveAccessProfile({...base,textPercent:200,highContrast:true,keyboardHints:true}, PROFILE.profile.profileId),true);
+    const handle = setup();
+    assert.equal(root.dataset.highContrast,'true');
+    assert.equal(root.style['--tigger-text-size'],'200%');
+    assert.equal(root.querySelector('[data-access-key-hints]').hidden,false);
+    handle.acceptReceipt(receipt());
+    assert.equal(spoken.length,0,'Never force speech for a disabled preference');
+    handle.setAccessProfile({...base,narration:true,textPercent:150});
+    push(room({roomVersion:2,players:[OWNER,GUEST],connected:['RED','GREEN']}));
+    assert.equal(spoken.length,1);
+    assert.match(spoken[0], /2 of 2 seats occupied/);
+    push(room({roomVersion:3,players:[OWNER,GUEST],connected:['RED','GREEN']}));
+    assert.equal(spoken.length,1,'Presence refresh without a meaningful change must not repeat narration');
+    const before = cancellations;
+    handle.setProfileSession({profile:{...PROFILE.profile,profileId:'other'},token:'other-profile-token'});
+    assert.ok(cancellations>before);
+    assert.equal(root.dataset.highContrast,'false');
+    assert.equal(root.style['--tigger-text-size'],'100%');
+    assert.equal(root.querySelector('[data-access-live]').textContent,'');
+    assert.ok(polling[0].signal.aborted);
+    const beforeExit = cancellations;
+    handle.destroy();
+    assert.ok(cancellations>beforeExit);
 });
