@@ -747,7 +747,7 @@ class BonusSaveReplayFlowTest {
             assertEquals(enabled, button(panel, "Learning report").isEnabled());
         });
     }
-    private record RoomPlayers(String code, OnlineRoomService.JoinReceipt owner, OnlineRoomService.JoinReceipt guest) {
+    private record RoomPlayers(String code, OnlineRoomService.JoinReceipt owner, OnlineRoomService.JoinReceipt guest, boolean reportsSaveStatus) {
         String credential(PlayerColor actor) {
             if (actor == owner.color()) return owner.token();
             if (actor == guest.color()) return guest.token();
@@ -769,11 +769,32 @@ class BonusSaveReplayFlowTest {
         // The initial response is a genuine public transport DTO.
         var codec = new OnlineJsonCodec();
         assertEquals(started, codec.decode(codec.encode(started), OnlineRoomService.RoomSnapshot.class));
-        return new RoomPlayers(owner.code(), owner, guest);
+        var players = new RoomPlayers(owner.code(), owner, guest, started.game().saveStatus() != null);
+        assertSaveStatus(players, started.game(), SaveState.PENDING);
+        return players;
     }
 
     private static OnlineRoomService.RoomSnapshot room(Runtime runtime, RoomPlayers players) {
         return runtime.registry.find(players.code()).orElseThrow().snapshotFor(players.owner().profileId());
+    }
+
+    // The engine/replay state does not contain presentation-only storage receipts.
+    // Full equality of every gameplay field is retained, and the receipt is checked
+    // separately on service responses. Older standalone room services expose no receipt.
+    private static void assertGameplay(GameSnapshot expected, GameSnapshot actual) {
+        assertEquals(expected.withSaveStatus(null), actual.withSaveStatus(null));
+    }
+
+    private static void assertSaveStatus(RoomPlayers players, GameSnapshot actual, SaveState state) {
+        if (players.reportsSaveStatus())
+            assertEquals(new SaveStatusDto(actual.gameId(), actual.version(), state), actual.saveStatus());
+        else
+            assertNull(actual.saveStatus());
+    }
+
+    private static void assertSaved(RoomPlayers players, GameSnapshot expected, GameSnapshot actual) {
+        assertGameplay(expected, actual);
+        assertSaveStatus(players, actual, SaveState.SUCCESS);
     }
 
     private static Result onlineStep(Runtime runtime, RoomPlayers players, Choices choices) {
@@ -844,7 +865,7 @@ class BonusSaveReplayFlowTest {
             }
             saved = room(first, players).game();
             first.confirmed(saved);
-            assertEquals(saved, first.rooms.save(players.code(), players.owner().token()).game());
+            assertSaved(players, saved, first.rooms.save(players.code(), players.owner().token()).game());
             journal = first.saves.load(saved.gameId()).orElseThrow();
             verifyJournal(journal, first.roomJournals.load(saved.gameId()).orElseThrow());
             assertEquals(saved.version(), journal.effectsConfirmedThrough());
@@ -873,6 +894,8 @@ class BonusSaveReplayFlowTest {
             var one = restarted.rooms.reconnect(players.code(), players.owner().token());
             assertEquals(Set.of(players.owner().color()), one.connected());
             assertTrue(one.game().paused());
+            assertGameplay(restored, one.game());
+            assertSaveStatus(players, one.game(), pauseFirst ? SaveState.SUCCESS : SaveState.PENDING);
             restarted.nanos.addAndGet(900 * SECOND);
             assertEquals(restored.elapsedMillis(), room(restarted, players).game().elapsedMillis());
             var both = restarted.rooms.reconnect(players.code(), players.guest().token());
@@ -887,6 +910,8 @@ class BonusSaveReplayFlowTest {
             assertFalse(both.game().paused());
             assertEquals(restored.version() + 1, both.game().version());
             assertEquals(saved.elapsedMillis(), both.game().elapsedMillis());
+            assertGameplay(room(restarted, players).game(), both.game());
+            assertSaveStatus(players, both.game(), SaveState.PENDING);
             restarted.confirmed(both.game());
             if (pauseFirst) {
                 assertEquals(saved.pending().eventId(), both.game().pending().eventId());
@@ -911,7 +936,7 @@ class BonusSaveReplayFlowTest {
             restarted.confirmed(latest);
             var newJournal = restarted.saves.load(saved.gameId()).orElseThrow();
             verifyJournal(journal, newJournal.copyThrough(journal.entries().size()));
-            assertEquals(latest.version(), restarted.rooms.save(players.code(), players.guest().token()).game().version());
+            assertSaved(players, latest, restarted.rooms.save(players.code(), players.guest().token()).game());
             verifyJournal(newJournal, restarted.roomJournals.load(saved.gameId()).orElseThrow());
             assertEquals(latest.version() + 1, restarted.roomReplays.frames(saved.gameId()).size());
             assertEquals(latest, restarted.roomReplays.frames(saved.gameId()).getLast());
@@ -942,7 +967,7 @@ class BonusSaveReplayFlowTest {
             }
             first.confirmed(frames.getLast());
             var early = first.rooms.save(players.code(), players.owner().token()).game();
-            assertEquals(frames.getLast(), early);
+            assertSaved(players, frames.getLast(), early);
             assertThrows(IllegalStateException.class, () -> first.rooms.replay(players.code(),
                     players.owner().token(), 0, first.roomReplays));
             Files.createDirectory(first.historyPath);
@@ -960,6 +985,7 @@ class BonusSaveReplayFlowTest {
                             .filter(p -> p.color() == color).findFirst().orElseThrow().name()).toList(),
                     Duration.ofMillis(terminal.elapsedMillis()));
             first.failed(terminal);
+            assertSaveStatus(players, first.rooms.get(players.code(), players.owner().token()).game(), SaveState.ERROR);
             journal = first.saves.load(terminal.gameId()).orElseThrow();
             assertTrue(journal.isFinished());
             assertEquals(early.version(), first.roomJournals.load(terminal.gameId()).orElseThrow().entries().size(),
@@ -982,6 +1008,7 @@ class BonusSaveReplayFlowTest {
             restarted.rooms.restoreSavedRooms();
             restarted.failed(terminal);
             assertEquals(terminal, room(restarted, players).game());
+            assertSaveStatus(players, restarted.rooms.get(players.code(), players.owner().token()).game(), SaveState.ERROR);
             assertTrue(Files.isDirectory(restarted.historyPath));
             assertTrue(placements(restarted, terminal.gameId()).isEmpty());
             var before = fingerprint(root);
@@ -997,12 +1024,12 @@ class BonusSaveReplayFlowTest {
             try {
                 var saved = restarted.rooms.save(players.code(), players.owner().token());
                 assertEquals(terminal.version(), restarted.saves.load(terminal.gameId()).orElseThrow().effectsConfirmedThrough());
-                assertEquals(terminal, saved.game());
+                assertSaved(players, terminal, saved.game());
             } catch (IllegalStateException pending) {
                 assertTrue(pending.getMessage().contains("completion"));
             }
             restarted.drain();
-            assertEquals(terminal, restarted.rooms.save(players.code(), players.guest().token()).game());
+            assertSaved(players, terminal, restarted.rooms.save(players.code(), players.guest().token()).game());
             assertCompletion(restarted, session, terminal, expected, events);
             verifyJournal(journal, restarted.saves.load(terminal.gameId()).orElseThrow());
             assertEquals(terminal.version(), restarted.saves.load(terminal.gameId()).orElseThrow().effectsConfirmedThrough());

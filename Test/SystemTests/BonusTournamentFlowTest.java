@@ -729,7 +729,7 @@ class BonusTournamentFlowTest {
     }
 
 
-    private record MatchRoom(String code, UUID owner, Map<PlayerColor, OnlineRoomService.JoinReceipt> seats) {
+    private record MatchRoom(String code, UUID owner, Map<PlayerColor, OnlineRoomService.JoinReceipt> seats, boolean reportsSaveStatus) {
         MatchRoom { seats = Map.copyOf(seats); }
         String token(PlayerColor color) { return seats.get(color).token(); }
         OnlineRoomService.JoinReceipt ownerSeat() {
@@ -776,7 +776,7 @@ class BonusTournamentFlowTest {
         }
         assertEquals(2, receipts.size());
         UUID owner = playingHost ? host : spec.players().getFirst().profileId();
-        var room = new MatchRoom(creation.code(), owner, receipts);
+        var room = new MatchRoom(creation.code(), owner, receipts, false);
         assertEquals(owner, runtime.rooms.get(room.code(), room.ownerSeat().token()).players().stream()
                 .filter(p -> p.color() == runtime.rooms.get(room.code(), room.ownerSeat().token()).owner())
                 .findFirst().orElseThrow().profileId());
@@ -798,7 +798,25 @@ class BonusTournamentFlowTest {
         assertEquals(started, codec.decode(codec.encode(started), OnlineRoomService.RoomSnapshot.class));
         bracket.bind(match.matchId(), started.game().gameId(), creation.code());
         bracket.verify(runtime, tournament, entrants, spec.difficulty(), GameMode.ONLINE, host);
-        return room;
+        var startedRoom = new MatchRoom(room.code(), room.owner(), room.seats(), started.game().saveStatus() != null);
+        assertSaveStatus(startedRoom, started.game(), SaveState.PENDING);
+        return startedRoom;
+    }
+
+    private static void assertGameplay(GameSnapshot expected, GameSnapshot actual) {
+        assertEquals(expected.withSaveStatus(null), actual.withSaveStatus(null));
+    }
+
+    private static void assertSaveStatus(MatchRoom room, GameSnapshot actual, SaveState state) {
+        if (room.reportsSaveStatus())
+            assertEquals(new SaveStatusDto(actual.gameId(), actual.version(), state), actual.saveStatus());
+        else
+            assertNull(actual.saveStatus());
+    }
+
+    private static void assertSaved(MatchRoom room, GameSnapshot expected, GameSnapshot actual) {
+        assertGameplay(expected, actual);
+        assertSaveStatus(room, actual, SaveState.SUCCESS);
     }
 
     private static OnlineRoomService.RoomSnapshot room(Runtime runtime, MatchRoom room) {
@@ -920,11 +938,13 @@ class BonusTournamentFlowTest {
                     var one = current.rooms.votePause(matchRoom.code(), matchRoom.ownerSeat().token(), true);
                     assertFalse(one.game().paused());
                     var both = current.rooms.votePause(matchRoom.code(), matchRoom.otherSeat().token(), true);
-                    var paused = both.game();
+                    var paused = room(current, matchRoom).game();
+                    assertGameplay(paused, both.game());
+                    assertSaveStatus(matchRoom, both.game(), SaveState.PENDING);
                     assertTrue(paused.paused());
                     frames.add(paused);
                     current.checkpoint(paused, true);
-                    assertEquals(paused, current.rooms.save(matchRoom.code(), matchRoom.ownerSeat().token()).game());
+                    assertSaved(matchRoom, paused, current.rooms.save(matchRoom.code(), matchRoom.ownerSeat().token()).game());
                     var savedBracket = bracket.verify(current, tournament, registration, Difficulty.EASY, GameMode.ONLINE, host);
                     var checkpoint = current.saves.load(gameId).orElseThrow();
                     assertEquals(checkpoint.entries(), current.roomSaves.load(gameId).orElseThrow().entries());
@@ -943,7 +963,10 @@ class BonusTournamentFlowTest {
                     assertTrue(restarted.rooms.reconnect(matchRoom.code(), matchRoom.otherSeat().token()).game().paused());
                     assertTrue(restarted.rooms.votePause(matchRoom.code(), matchRoom.ownerSeat().token(), false).game().paused());
                     runtime.nanos.addAndGet(300 * SECOND);
-                    var resumed = restarted.rooms.votePause(matchRoom.code(), matchRoom.otherSeat().token(), false).game();
+                    var resumedResponse = restarted.rooms.votePause(matchRoom.code(), matchRoom.otherSeat().token(), false).game();
+                    var resumed = room(restarted, matchRoom).game();
+                    assertGameplay(resumed, resumedResponse);
+                    assertSaveStatus(matchRoom, resumedResponse, SaveState.PENDING);
                     assertFalse(resumed.paused());
                     assertEquals(paused.version() + 1, resumed.version());
                     assertEquals(paused.elapsedMillis(), resumed.elapsedMillis());
@@ -971,7 +994,7 @@ class BonusTournamentFlowTest {
                 runtime.checkpoint(terminal, true);
                 bracket.complete(completed);
                 var state = bracket.verify(runtime, tournament, registration, Difficulty.EASY, GameMode.ONLINE, host);
-                assertEquals(terminal, runtime.rooms.save(matchRoom.code(), matchRoom.ownerSeat().token()).game());
+                assertSaved(matchRoom, terminal, runtime.rooms.save(matchRoom.code(), matchRoom.ownerSeat().token()).game());
                 assertEquals(terminal.version(), runtime.roomSaves.load(gameId).orElseThrow().entries().size());
                 assertEquals(runtime.saves.load(gameId).orElseThrow().entries(), runtime.roomSaves.load(gameId).orElseThrow().entries());
                 assertEquals(terminal.version() + 1, frames.size());

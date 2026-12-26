@@ -162,6 +162,79 @@ class SavedGamesPanelTest {
         });
     }
 
+    @Test void recordedDiceSeekUsesEventIdentityAndNeverAnimatesOrDispatches() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            var panel = new SavedGamesPanel();
+            var requests = new ArrayList<UUID>();
+            panel.setResumeAction(requests::add);
+            panel.setReplayAction(requests::add);
+            panel.setDeleteAction(requests::add);
+            panel.render(List.of(new SaveInfo(FIRST, Instant.EPOCH, Difficulty.HARD, true, 4), FINISHED));
+            panel.selectGame(FIRST);
+            var first = recordedFrame(FIRST, 1, Difficulty.HARD, CommandType.ROLL, Difficulty.HARD, 3, 2);
+            var second = recordedFrame(FIRST, 2, Difficulty.HARD, CommandType.SPECIAL_ROLL, Difficulty.HARD, 6, 4);
+            var opponent = recordedFrame(FIRST, 3, Difficulty.HARD, CommandType.OPPONENT_ROLL, Difficulty.EASY, 5, null);
+            panel.showFrames(List.of(frame(FIRST, 0), first, second, opponent));
+            var dice = find(panel, DiceAnimationPanel.class);
+            assertEquals("No roll yet.", dice.getAccessibleContext().getAccessibleDescription());
+            button(panel, "Next").doClick(0);
+            String firstSummary = dice.getAccessibleContext().getAccessibleDescription();
+            assertTrue(firstSummary.contains("Regular die: 3"), firstSummary);
+            assertTrue(firstSummary.contains("UltraBoost: 2"), firstSummary);
+            button(panel, "Next").doClick(0);
+            String special = dice.getAccessibleContext().getAccessibleDescription();
+            assertTrue(special.contains("Special roll"), special);
+            assertTrue(special.contains("Regular die: 6"), special);
+            assertTrue(special.contains("UltraBoost: 4"), special);
+            button(panel, "Next").doClick(0);
+            String easy = dice.getAccessibleContext().getAccessibleDescription();
+            assertTrue(easy.contains("Regular die: 5"), easy);
+            assertFalse(easy.contains("Boost"), easy);
+            button(panel, "Previous").doClick(0);
+            assertEquals(special, dice.getAccessibleContext().getAccessibleDescription());
+            button(panel, "Previous").doClick(0);
+            assertEquals(firstSummary, dice.getAccessibleContext().getAccessibleDescription());
+            button(panel, "Previous").doClick(0);
+            assertEquals("No roll yet.", dice.getAccessibleContext().getAccessibleDescription());
+            assertFalse(labelContains(panel, "Showing roll"));
+            assertTrue(requests.isEmpty());
+            panel.selectGame(SECOND);
+            assertEquals("No roll yet.", dice.getAccessibleContext().getAccessibleDescription());
+        });
+    }
+
+    @Test void replayMediumBoostAndLegacyFrameDoNotInventOrRetainDice() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            var panel = new SavedGamesPanel();
+            panel.render(List.of(new SaveInfo(FIRST, Instant.EPOCH, Difficulty.MEDIUM, true, 2)));
+            panel.selectGame(FIRST);
+            panel.showFrames(List.of(recordedFrame(FIRST, 1, Difficulty.MEDIUM, CommandType.ROLL,
+                    Difficulty.MEDIUM, 4, 2), frame(FIRST, 2)));
+            var dice = find(panel, DiceAnimationPanel.class);
+            String summary = dice.getAccessibleContext().getAccessibleDescription();
+            assertTrue(summary.contains("Boost: 2"), summary);
+            assertFalse(summary.contains("UltraBoost"), summary);
+            button(panel, "Next").doClick(0);
+            assertEquals("No roll yet.", dice.getAccessibleContext().getAccessibleDescription());
+            button(panel, "Previous").doClick(0);
+            assertEquals(summary, dice.getAccessibleContext().getAccessibleDescription());
+        });
+    }
+
+    private static GameSnapshot recordedFrame(UUID id, long version, Difficulty difficulty,
+            CommandType command, Difficulty diceDifficulty, int regular, Integer multiplier) {
+        var kind = command == CommandType.SPECIAL_ROLL ? RollKind.SPECIAL : RollKind.NORMAL;
+        var roll = new DiceRollResult(diceDifficulty, regular, multiplier, kind);
+        var dto = new RollDto(regular, multiplier, kind, roll.getCommonPathSteps(), roll.getHomePathSteps());
+        var actor = command == CommandType.OPPONENT_ROLL ? PlayerColor.BLUE : PlayerColor.RED;
+        var players = List.of(new PlayerDto(FIRST, "Red", PlayerColor.RED, PlayerKind.HUMAN, "default", "default", 0),
+                new PlayerDto(SECOND, "Blue", PlayerColor.BLUE, PlayerKind.HUMAN, "default", "default", 0));
+        return new GameSnapshot(id, version, difficulty, players, List.of(), List.of(), PlayerColor.RED,
+                TurnPhase.WAITING_FOR_ROLL, null, List.of(), Set.of(), null, null, null, List.of(),
+                false, false, version * 1000, "Recorded state", Instant.EPOCH,
+                new LastRollDto(UUID.randomUUID(), version, actor, command, diceDifficulty, dto), null);
+    }
+
     private static GameSnapshot frame(UUID id, long version) {
         return new GameSnapshot(id,version,Difficulty.EASY,List.of(),List.of(),List.of(),PlayerColor.RED,
                 TurnPhase.WAITING_FOR_ROLL,null,List.of(),Set.of(),null,null,null,List.of(),false,false,

@@ -28,6 +28,8 @@ public final class SavedGamesPanel extends JPanel {
     private final DefaultListModel<SaveInfo> model = new DefaultListModel<>();
     private final JList<SaveInfo> saves = new JList<>(model);
     private final BoardView board = new BoardView();
+    private final DiceAnimationPanel recordedDice = new DiceAnimationPanel();
+    private final JLabel recordedDiceLabel = new JLabel("Recorded dice");
     private final JPanel replayBoard = new JPanel(new BorderLayout(8, 8));
     private final JButton resume = new JButton("Resume");
     private final JButton replay = new JButton("Replay");
@@ -105,6 +107,12 @@ public final class SavedGamesPanel extends JPanel {
         JPanel bottom = new JPanel(new BorderLayout(5,5));
         bottom.add(transport, BorderLayout.NORTH);
         bottom.add(new JScrollPane(details), BorderLayout.CENTER);
+        recordedDice.setReducedMotion(true);
+        recordedDice.getAccessibleContext().setAccessibleName("Recorded dice");
+        JPanel diceArea = new JPanel(new BorderLayout(0, 4));
+        diceArea.add(recordedDiceLabel, BorderLayout.NORTH);
+        diceArea.add(recordedDice, BorderLayout.CENTER);
+        bottom.add(diceArea, BorderLayout.EAST);
         replayBoard.add(bottom, BorderLayout.SOUTH);
         JSplitPane split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, left, replayBoard);
         split.setResizeWeight(.32);
@@ -147,7 +155,7 @@ public final class SavedGamesPanel extends JPanel {
         position.addChangeListener(sliderChanged);
         addHierarchyListener(event -> { if (!isShowing()) stopPlayback(); });
         for (Component component : List.of(title, saves, resume, replay, delete, back, previous, next, play,
-                frameLabel, details, position)) {
+                frameLabel, details, position, recordedDiceLabel)) {
             scalable.add(component);
             originalFonts.put(component, component.getFont());
         }
@@ -256,6 +264,8 @@ public final class SavedGamesPanel extends JPanel {
         board.setVisible(false);
         frameLabel.setText("Select Replay to view recorded moves.");
         details.setText("");
+        recordedDice.reset();
+        recordedDiceLabel.setText("Recorded dice");
     }
 
     private void displayFrame(int index) {
@@ -276,6 +286,19 @@ public final class SavedGamesPanel extends JPanel {
             text.append("\nQuestion: ").append(state.pending().question().text());
         if (state.lastAnswer() != null)
             text.append("\nPrevious answer: ").append(state.lastAnswer().correct() ? "Correct" : "Incorrect");
+        // Each frame is authoritative. Reset the event cache so seeking backwards
+        // to an earlier throw displays it again, even at the same difficulty.
+        recordedDice.reset();
+        var lastRoll = state.lastRoll();
+        if (lastRoll != null) {
+            recordedDice.showSettledRoll(lastRoll.roll(), lastRoll.diceDifficulty(), lastRoll.eventId());
+            recordedDiceLabel.setText("Recorded dice – " + lastRoll.actor());
+            text.append("\nRecorded dice: ").append(lastRoll.actor()).append(" | ")
+                    .append(lastRoll.commandType()).append(" | ").append(lastRoll.diceDifficulty())
+                    .append(" | Version ").append(lastRoll.version());
+        } else {
+            recordedDiceLabel.setText("Recorded dice");
+        }
         if (!state.ranking().isEmpty()) text.append("\nRanking: ").append(state.ranking());
         details.setText(text.toString()); details.setCaretPosition(0);
         if (index == frames.size()-1) stopPlayback();
