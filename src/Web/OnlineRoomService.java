@@ -68,6 +68,11 @@ public final class OnlineRoomService implements AutoCloseable {
     private final Map<OnlineRoom, Running> running = new ConcurrentHashMap<>();
     private final Map<OnlineRoom, MatchBinding> matches = new ConcurrentHashMap<>();
     private final Set<OnlineRoom> reservedOwners = ConcurrentHashMap.newKeySet();
+    // The web coordinator is dedicated to this service. Its observer records
+    // only registered room instances and never acquires a room/engine lock.
+    private record StorageObservation(OnlineRoom room, SessionEventCoordinator.Update update) {}
+    private final Map<UUID, StorageObservation> observations = new ConcurrentHashMap<>();
+    private final Map<OnlineRoom, SaveStatusDto> saveFailures = new ConcurrentHashMap<>();
     private volatile RoomEventStream stream;
     private volatile boolean closed;
 
@@ -99,6 +104,7 @@ public final class OnlineRoomService implements AutoCloseable {
         this.tournaments = Objects.requireNonNull(tournaments); this.persistence = Objects.requireNonNull(persistence);
         this.clock = Objects.requireNonNull(clock);
         this.checkpoints = checkpoints;
+        coordinator.setStatusAction(this::observeStorage);
         botExecutor.scheduleWithFixedDelay(this::checkPresence, 10, 10, TimeUnit.SECONDS);
     }
 
@@ -138,7 +144,7 @@ public final class OnlineRoomService implements AutoCloseable {
                 room.addHuman(player, auth.hash(token), now());
             }
             changed(room);
-            return new JoinReceipt(room.code(), token, player.color(), player.profileId(), room.snapshotFor(player.profileId()));
+            return new JoinReceipt(room.code(), token, player.color(), player.profileId(), snapshotFor(room, player.profileId()));
         }
     }
 
@@ -146,7 +152,7 @@ public final class OnlineRoomService implements AutoCloseable {
         OnlineRoom room = room(code);
         synchronized (room) {
             UUID id = member(room, token);
-            return room.snapshotFor(id);
+            return snapshotFor(room, id);
         }
     }
 
@@ -160,7 +166,7 @@ public final class OnlineRoomService implements AutoCloseable {
         synchronized (room) {
             UUID id = member(room, token);
             room.setReady(id, ready, now()); changed(room);
-            return room.snapshotFor(id);
+            return snapshotFor(room, id);
         }
     }
 
@@ -170,7 +176,7 @@ public final class OnlineRoomService implements AutoCloseable {
             UUID id = member(room, token);
             if (matches.containsKey(room)) throw new IllegalStateException("Tournament lobby is fixed.");
             room.updateLobby(id, lobby, now()); changed(room);
-            return room.snapshotFor(id);
+            return snapshotFor(room, id);
         }
     }
 
@@ -185,7 +191,7 @@ public final class OnlineRoomService implements AutoCloseable {
             room.start(id, engine, now());
             attach(room);
             changed(room);
-            return room.snapshotFor(id);
+            return snapshotFor(room, id);
         }
     }
 
@@ -208,7 +214,7 @@ public final class OnlineRoomService implements AutoCloseable {
         synchronized (room) {
             UUID id = member(room, token);
             GameEngine engine = engine(room);
-            if (terminal(engine.snapshot())) return room.snapshotFor(id);
+            if (terminal(engine.snapshot())) return snapshotFor(room, id);
             boolean previous = room.pauseProfiles().contains(id);
             room.setPauseVote(id, pause, now());
             try {
@@ -220,7 +226,7 @@ public final class OnlineRoomService implements AutoCloseable {
                 throw failure;
             }
             changed(room);
-            return room.snapshotFor(id);
+            return snapshotFor(room, id);
         }
     }
 
@@ -245,7 +251,7 @@ public final class OnlineRoomService implements AutoCloseable {
                         system(engine, CommandType.RESUME);
                 }
                 changed(room);
-                return room.snapshotFor(id);
+                return snapshotFor(room, id);
             }
         }
         throw new IllegalStateException("Room changed during reconnection; retry.");
@@ -293,28 +299,108 @@ public final class OnlineRoomService implements AutoCloseable {
         OnlineRoom room = room(code);
         synchronized (room) {
             UUID id = member(room, token);
-            engine(room);
-            long savedVersion = persistence.save(room);
-            RoomSnapshot current = room.snapshotFor(id);
-            if (current.game().version() != savedVersion)
+            GameSnapshot requested = engine(room).snapshot();
+            trackStorage(room, requested.gameId());
+            saveFailures.remove(room);
+            long savedVersion;
+            try {
+                savedVersion = persistence.save(room);
+            } catch (RuntimeException failure) {
+                recordSaveFailure(room, requested);
+                throw failure;
+            }
+            GameSnapshot state = engine(room).snapshot();
+            if (state.version() != savedVersion)
                 throw new IllegalStateException("The game advanced during save; retry the current version.");
-            GameSnapshot state = current.game();
             if (state.phase() == TurnPhase.GAME_FINISHED && !state.abandoned()) {
-                GameJournal journal = persistence.committedJournal(room.code(), state.gameId(), savedVersion);
-                if (!completionConfirmed(journal)) {
-                    // Publish the verified journal into the coordinator's own
-                    // repository. An ordinary save never advances its effect
-                    // watermark. Existing queued work and startup recovery
-                    // both use the coordinator's single ordered queue.
-                    checkpoints.save(journal);
-                    coordinator.retryPending(state.gameId());
-                    coordinator.recoverPending();
-                    if (!completionConfirmed(journal))
-                        throw new IllegalStateException("Game completion is not yet confirmed; retry save.");
+                try {
+                    GameJournal journal = persistence.committedJournal(room.code(), state.gameId(), savedVersion);
+                    if (!completionConfirmed(journal)) {
+                        // Import the committed journal without advancing its effect watermark.
+                        checkpoints.save(journal);
+                        coordinator.retryPending(state.gameId());
+                        coordinator.recoverPending();
+                    }
+                } catch (RuntimeException failure) {
+                    recordSaveFailure(room, state);
+                    throw failure;
                 }
             }
+            RoomSnapshot current = snapshotFor(room, id);
+            if (current.game().version() != savedVersion)
+                throw new IllegalStateException("The game advanced during save; retry the current version.");
+            if (!current.game().saveStatus().confirmedFor(state.gameId(), savedVersion))
+                throw new IllegalStateException("Game completion is not yet confirmed; retry save.");
             return current;
         }
+    }
+
+    private void recordSaveFailure(OnlineRoom room, GameSnapshot state) {
+        saveFailures.put(room, new SaveStatusDto(state.gameId(), state.version(), SaveState.ERROR));
+        changed(room);
+    }
+
+    private void trackStorage(OnlineRoom room, UUID gameId) {
+        observations.compute(gameId, (id, previous) -> previous != null && previous.room() == room
+                ? previous : new StorageObservation(room, null));
+    }
+
+    private void observeStorage(SessionEventCoordinator.Update update) {
+        if (closed) return;
+        StorageObservation observed = observations.computeIfPresent(update.gameId(), (id, previous) -> {
+            if (previous.update() != null && previous.update().version() > update.version()) return previous;
+            return new StorageObservation(previous.room(), update);
+        });
+        if (observed != null) changed(observed.room());
+    }
+
+    /** Completion is evidence from durable storage, not from phase or a queued callback. */
+    private SaveStatusDto saveStatus(OnlineRoom room, GameSnapshot game) {
+        SaveState state = SaveState.PENDING;
+        SaveStatusDto failure = saveFailures.get(room);
+        if (failure != null && !failure.matches(game.gameId(), game.version())) {
+            saveFailures.remove(room, failure);
+            failure = null;
+        }
+        try {
+            var committed = persistence.findCommittedJournal(room.code(), game.gameId(), game.version());
+            if (committed.isPresent()) {
+                if (game.phase() != TurnPhase.GAME_FINISHED || game.abandoned()
+                        || completionConfirmed(committed.get())) {
+                    return new SaveStatusDto(game.gameId(), game.version(), SaveState.SUCCESS);
+                }
+            }
+            var observed = observations.get(game.gameId());
+            if (failure != null || observed != null && observed.room() == room
+                    && observed.update() != null && observed.update().version() <= game.version()
+                    && observed.update().status() == SessionEventCoordinator.Status.FAILED) {
+                state = SaveState.ERROR;
+            }
+        } catch (RuntimeException storageFailure) {
+            state = SaveState.ERROR;
+        }
+        return new SaveStatusDto(game.gameId(), game.version(), state);
+    }
+
+    private RoomSnapshot snapshotFor(OnlineRoom room, UUID id) {
+        RoomSnapshot raw = room.snapshotFor(id);
+        if (raw.game() == null) return raw;
+        GameSnapshot game = raw.game();
+        trackStorage(room, game.gameId());
+        SaveStatusDto status = saveStatus(room, game);
+        // Room notice doubles as a versioned publication of a storage transition.
+        // A same-game-version transition must wake version-based long polling.
+        String notice = switch (status.state()) {
+            case PENDING -> "Current game version is not yet confirmed saved.";
+            case ERROR -> "Save not confirmed. Retry save.";
+            case SUCCESS -> "Current game version saved.";
+        };
+        long before = room.roomVersion();
+        room.setNotice(notice, now());
+        if (room.roomVersion() != before) changed(room);
+        return new RoomSnapshot(raw.code(), room.roomVersion(), raw.started(), raw.lobby(), raw.players(),
+                raw.connected(), raw.ready(), raw.pauseVotes(), raw.owner(),
+                game.withSaveStatus(status), raw.recentEvents(), notice);
     }
 
     /** A bounded replay response; index 0 is the initial frame. */
@@ -405,9 +491,14 @@ public final class OnlineRoomService implements AutoCloseable {
 
     public synchronized void restoreSavedRooms() {
         if (closed) throw new IllegalStateException("Room service closed.");
+        // Import committed terminal manifests before scheduling recovery.
+        // Capacity-limited restoration and live engine attachment are not
+        // prerequisites for finishing the effects of a completed game.
+        if (checkpoints != null) persistence.recoverTerminalCheckpoints(checkpoints);
         registry.restoreSavedRooms();
-        // Before accepting HTTP actions, discover durable pending effects
-        // (including games with no currently active room).
+        for (OnlineRoom room : registry.roomsSnapshot()) {
+            if (room.started()) trackStorage(room, engine(room).snapshot().gameId());
+        }
         coordinator.recoverPending();
     }
     public void checkJoinAttempt(String clientKey) { auth.checkJoinAttempt(clientKey); }
@@ -447,6 +538,8 @@ public final class OnlineRoomService implements AutoCloseable {
                     matches.remove(room); reservedOwners.remove(room);
                 }
             }
+            observations.entrySet().removeIf(entry -> !registry.contains(entry.getValue().room()));
+            saveFailures.keySet().removeIf(room -> !registry.contains(room));
             for (OnlineRoom room : List.copyOf(running.keySet())) {
                 if (!registry.contains(room)) detach(room);
             }
@@ -465,6 +558,7 @@ public final class OnlineRoomService implements AutoCloseable {
         for (OnlineRoom prior : List.copyOf(running.keySet())) {
             if (prior != room && prior.code().equals(room.code())) detach(prior);
         }
+        trackStorage(room, engine.snapshot().gameId());
         if (terminal(engine.snapshot()) || running.containsKey(room)) return;
         EngineSession session = new EngineSession(engine);
         BotTurnRunner runner = new BotTurnRunner(botExecutor, Map.of(BotLevel.EASY, new EasyBotPolicy(),
@@ -548,6 +642,8 @@ public final class OnlineRoomService implements AutoCloseable {
                 }
             }
         } finally {
+            observations.clear();
+            saveFailures.clear();
             matches.clear();
             reservedOwners.clear();
             botExecutor.shutdownNow();
