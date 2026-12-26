@@ -355,3 +355,48 @@ test('answer completion does not steal focus moved outside the practice screen d
         assert.equal(f.find('Finish practice').disabled,false);
     } finally { handle.destroy(); }
 });
+
+test('missing match room preserves tournament membership after authoritative refresh', async()=>{
+    const f=fixture(),clock=fakeTimers(),entrants=[1,2,3,4].map(player);
+    let handle, reads=0, joins=0;
+    const key='tigger.tournament.id.'+player(1).profileId;
+    const api={async request(path){
+        if(path==='/api/profile')return entrants[0];
+        if(path==='/api/rooms/ABC123/join'){joins++;throw fail(404,'NOT_FOUND');}
+        assert.equal(path,'/api/tournaments/'+tid);
+        reads++;
+        return reads===1?tournament(entrants,'ABC123'):tournament(entrants,'NEW123');
+    }};
+    try {
+        handle=await openTournament(f,api);
+        await f.click('Join match');
+        assert.equal(joins,1);
+        assert.equal(reads,2);
+        assert.equal(JSON.parse(sessionStorage.getItem(key)),tid);
+        assert.match(f.root.textContent,/Room code: NEW123/);
+        assert.match(f.root.textContent,/tournament remains accessible/i);
+        assert.doesNotMatch(f.root.textContent,/access was lost/i);
+        assert.equal(clock.count(),1);
+    } finally {handle?.destroy();clock.restore();}
+});
+
+test('room failure discards bracket only after the tournament endpoint confirms access loss', async()=>{
+    const f=fixture(),clock=fakeTimers(),entrants=[1,2,3,4].map(player);
+    let handle, reads=0;
+    const key='tigger.tournament.id.'+player(1).profileId;
+    const api={async request(path){
+        if(path==='/api/profile')return entrants[0];
+        if(path==='/api/rooms/ABC123/join')throw fail(403,'FORBIDDEN');
+        assert.equal(path,'/api/tournaments/'+tid);
+        if(++reads===1)return tournament(entrants,'ABC123');
+        throw fail(403,'FORBIDDEN');
+    }};
+    try {
+        handle=await openTournament(f,api);
+        await f.click('Join match');
+        assert.equal(reads,2);
+        assert.equal(sessionStorage.getItem(key),null);
+        assert.match(f.root.textContent,/access was lost/i);
+        assert.equal(clock.count(),0);
+    } finally {handle?.destroy();clock.restore();}
+});
