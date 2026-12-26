@@ -49,6 +49,7 @@ public final class SessionEventCoordinator {
     private final ExecutorService io;
     private final EngineFactory recoveryFactory;
     private volatile Consumer<Update> status = update -> {};
+    private final CopyOnWriteArrayList<Consumer<Update>> statusListeners = new CopyOnWriteArrayList<>();
 
     private static final class QueueState {
         final Deque<Batch> pending = new ArrayDeque<>();
@@ -86,6 +87,15 @@ public final class SessionEventCoordinator {
 
     /** Observers receive the saved version. Swing observers should marshal to the EDT. */
     public void setStatusAction(Consumer<Update> action) { status = Objects.requireNonNull(action); }
+
+    /** Additional observers do not replace the existing desktop or application callback. */
+    public void addStatusListener(Consumer<Update> listener) {
+        statusListeners.addIfAbsent(Objects.requireNonNull(listener));
+    }
+
+    public void removeStatusListener(Consumer<Update> listener) {
+        statusListeners.remove(listener);
+    }
 
     public void attach(Session engine) {
         if (!engine.live()) return;
@@ -340,7 +350,12 @@ public final class SessionEventCoordinator {
     }
 
     private void publish(Update update) {
-        try { status.accept(update); }
+        notifyStatus(status, update);
+        for (Consumer<Update> listener : statusListeners) notifyStatus(listener, update);
+    }
+
+    private void notifyStatus(Consumer<Update> listener, Update update) {
+        try { listener.accept(update); }
         catch (RuntimeException error) {
             System.getLogger(getClass().getName()).log(System.Logger.Level.WARNING,
                     "Storage status observer failed", error);
