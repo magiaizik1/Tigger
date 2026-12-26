@@ -1341,6 +1341,19 @@ private void animateDiceRoll() {
     }
 
     /**
+     * Read-only session/version check for presentation callbacks. The coordinator
+     * calls this on the EDT after the controller has rendered the snapshot.
+     */
+    public boolean isPresentingSnapshot(GameSnapshot state) {
+        Objects.requireNonNull(state, "Snapshot is required");
+        if (!SwingUtilities.isEventDispatchThread())
+            throw new IllegalStateException("Snapshot presentation must be checked on the EDT.");
+        return localInputEnabled && bonusSnapshot != null
+                && bonusSnapshot.gameId().equals(state.gameId())
+                && bonusSnapshot.version() == state.version();
+    }
+
+    /**
      * Presents the authoritative immutable game state. The engine owns all
      * rules, command versions, elapsed time and question handling.
      */
