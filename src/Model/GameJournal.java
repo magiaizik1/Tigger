@@ -58,8 +58,12 @@ public final class GameJournal {
     // All access to the mutable append-only portion is synchronized.
     private final List<Entry> entries = new ArrayList<>();
     private final Set<UUID> commandIds = new HashSet<>();
-    // A completed or abandoned session is replay-only. The marker belongs to the last entry.
+    // A completed or abandoned session accepts no more commands. Its effects can
+    // still be pending independently of the terminal marker.
     private boolean finished;
+    // Contiguous, one-based prefix whose external effects have been confirmed.
+    // Zero is also the safe default when reading an older journal.
+    private int effectsConfirmedThrough;
 
     /**
      * A command already accepted by the engine, active milliseconds after it,
@@ -215,8 +219,62 @@ public final class GameJournal {
         finished = terminal || command.type() == BonusContracts.CommandType.ABANDON;
     }
 
-    /** True when the journal is terminal and may be replayed but not resumed. */
+    /** True when the journal is terminal and cannot accept or resume gameplay. */
     public synchronized boolean isFinished() { return finished; }
+
+    /**
+     * Last contiguous command version for which all external persistence
+     * effects were confirmed. This is storage metadata, not game state:
+     * it does not change the command sequence, terminal flag or state digest.
+     */
+    public synchronized int effectsConfirmedThrough() {
+        return effectsConfirmedThrough;
+    }
+
+    /** Terminal journals can still have unfinished effects after a partial failure. */
+    public synchronized boolean hasPendingEffects() {
+        return effectsConfirmedThrough < entries.size();
+    }
+
+    /**
+     * Immutable ordered suffix to reconcile. Each entry's expectedVersion plus
+     * one is the stable command version; its command ID and digest identify
+     * that exact accepted command. No replay or external effect is executed here.
+     */
+    public synchronized List<Entry> pendingEffectEntries() {
+        return List.copyOf(entries.subList(effectsConfirmedThrough, entries.size()));
+    }
+
+    /**
+     * Advance by exactly one accepted command after all its external effects
+     * have completed. An identical or older acknowledgement is harmless; a
+     * skipped version or a version not in this journal is rejected.
+     *
+     * The repository must persist this checkpoint atomically. Merely calling
+     * this method in memory does not imply a durable confirmation.
+     */
+    public synchronized void confirmEffects(int version) {
+        if (version < 1 || version > entries.size()) {
+            throw new IllegalArgumentException("Effect version is outside the journal");
+        }
+        if (version <= effectsConfirmedThrough) return;
+        if (version != effectsConfirmedThrough + 1) {
+            throw new IllegalArgumentException("Effect confirmations must be contiguous");
+        }
+        effectsConfirmedThrough = version;
+    }
+
+    /**
+     * Repository-only restoration of a checked, durable prefix. Use only after
+     * the saved bytes and matching journal history have been validated. A
+     * restored checkpoint cannot move backwards or exceed the command count.
+     */
+    synchronized void restoreEffectsCheckpoint(int version) {
+        if (version < effectsConfirmedThrough || version > entries.size()) {
+            throw new IllegalArgumentException("Invalid restored effect checkpoint");
+        }
+        effectsConfirmedThrough = version;
+    }
 
     private static boolean terminal(GameSnapshot snapshot) {
         return snapshot.abandoned() || snapshot.phase() == TurnPhase.GAME_FINISHED;
@@ -245,6 +303,8 @@ public final class GameJournal {
         for (int i = 0; i < count; i++) {
             copy.append(entries.get(i), finished && i == entries.size() - 1);
         }
+        // A historical prefix cannot claim effects for commands it does not contain.
+        copy.restoreEffectsCheckpoint(Math.min(effectsConfirmedThrough, count));
         return copy;
     }
 
