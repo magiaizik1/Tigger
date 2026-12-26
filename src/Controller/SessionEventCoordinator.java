@@ -28,7 +28,12 @@ public final class SessionEventCoordinator {
         void removeListener(Consumer<Result> listener);
     }
 
-    /** The tournament owner resolves the game binding and ignores ordinary games. */
+    /**
+     * Resolve the durable match binding and ignore ordinary games. Return
+     * normally only after all required tournament effects (including the
+     * final champion award) are durably confirmed. Throw on failure so the
+     * journal watermark cannot advance; exact retries must be idempotent.
+     */
     @FunctionalInterface public interface TournamentResults {
         void finished(UUID gameId, List<UUID> rankedProfiles);
     }

@@ -434,16 +434,7 @@ public final class Main {
                     BotLevel.MEDIUM, new TacticalBotPolicy(BotLevel.MEDIUM),
                     BotLevel.HARD, new TacticalBotPolicy(BotLevel.HARD)), new Random());
             coordinator = new SessionEventCoordinator(learning, achievements, history, saves,
-                    (gameId, ranking) -> {
-                        for (TournamentSnapshot tournament : tournaments.list()) {
-                            for (TournamentMatch match : tournament.matches()) {
-                                if (gameId.equals(match.gameId())) {
-                                    tournaments.recordResult(tournament.tournamentId(), match.matchId(), gameId, ranking);
-                                    return;
-                                }
-                            }
-                        }
-                    }, storage);
+                    tournaments::confirmGameResult, storage);
             initialRecovery = scheduleRecovery(false).exceptionally(failure -> {
                 // A save-storage outage must not disable unrelated screens.
                 // The saved-game page reports the error and offers an explicit retry.

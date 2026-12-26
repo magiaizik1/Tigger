@@ -436,6 +436,199 @@ class SessionEventCoordinatorTest {
         assertTrue(saves.listPendingEffects().isEmpty());
     }
 
+    private record ChampionFinal(UUID tournamentId, GameEngine engine, Result result,
+                                 TournamentService tournaments, SessionEventCoordinator coordinator) {}
+
+    /** Play two genuine semifinals and the final; persist all but the final command. */
+    private ChampionFinal prepareChampionFinal() throws Exception {
+        var factory = factory();
+        var tournaments = new TournamentService(directory.resolve("tournaments"), factory, achievements);
+        var entrants = List.of(
+                new Profile(red, "Red", "default", "default", List.of()),
+                new Profile(UUID.randomUUID(), "Second", "default", "default", List.of()),
+                new Profile(UUID.randomUUID(), "Third", "default", "default", List.of()),
+                new Profile(blue, "Blue", "default", "default", List.of()));
+        UUID tournamentId = tournaments.create(entrants, Difficulty.EASY).tournamentId();
+        var actual = coordinator(history, tournaments::confirmGameResult);
+        for (int i = 0; i < 2; i++) {
+            var match = tournaments.nextMatch(tournamentId).orElseThrow();
+            var engine = factory.create(tournaments.matchSpec(tournamentId, match.matchId(), GameMode.LOCAL), 7 + i);
+            var id = engine.snapshot().gameId();
+            tournaments.bindGame(tournamentId, match.matchId(), id);
+            var result = playToFinish(engine);
+            saves.save(engine.journal());
+            assertEquals(1, actual.recoverPending());
+            expectSaved(id, result.snapshot().version());
+        }
+        var match = tournaments.nextMatch(tournamentId).orElseThrow();
+        var engine = factory.create(tournaments.matchSpec(tournamentId, match.matchId(), GameMode.LOCAL), 7);
+        tournaments.bindGame(tournamentId, match.matchId(), engine.snapshot().gameId());
+        var result = playToFinish(engine);
+        var journal = engine.journal();
+        saves.save(journal.copyThrough(journal.entries().size() - 1));
+        assertEquals(1, actual.recoverPending());
+        expectSaved(journal.gameId(), result.snapshot().version() - 1);
+        return new ChampionFinal(tournamentId, engine, result, tournaments, actual);
+    }
+
+    private void tournamentSql(String sql) throws Exception {
+        try (var connection = DriverManager.getConnection("jdbc:sqlite:" + directory.resolve("tournaments/tournaments.sqlite"));
+             var statement = connection.createStatement()) {
+            statement.executeUpdate(sql);
+        }
+    }
+
+    private int championFlag(UUID tournamentId) throws Exception {
+        try (var connection = DriverManager.getConnection("jdbc:sqlite:" + directory.resolve("tournaments/tournaments.sqlite"));
+             var statement = connection.prepareStatement("SELECT champion_awarded FROM tournaments WHERE id=?")) {
+            statement.setString(1, tournamentId.toString());
+            try (var rows = statement.executeQuery()) {
+                assertTrue(rows.next());
+                return rows.getInt(1);
+            }
+        }
+    }
+
+    private int championAwards(UUID champion) throws Exception {
+        return countRows("SELECT count(*) FROM achievement_awards WHERE profile_id=? AND achievement_id='tournament_champion'", champion);
+    }
+
+    private TournamentSnapshot assertChampionPending(ChampionFinal fixture, TournamentService tournaments, int awards)
+            throws Exception {
+        var frame = fixture.result().snapshot();
+        var bracket = tournaments.get(fixture.tournamentId());
+        assertEquals(Model.ExtraContracts.TournamentStatus.FINISHED, bracket.status(),
+                "The real bracket must remain finished even while the award is pending.");
+        assertEquals(frame.version() - 1, stored(frame.gameId()).effectsConfirmedThrough());
+        assertEquals(frame.version(), stored(frame.gameId()).entries().size());
+        assertEquals(List.of(frame.gameId()), saves.listPendingEffects().stream()
+                .map(SavedGameRepository.SaveInfo::gameId).toList());
+        assertEquals(0, championFlag(fixture.tournamentId()));
+        assertEquals(awards, championAwards(bracket.finalRanking().getFirst()));
+        assertEquals(3, history.loadAll().size(), "All three match results must already be durable.");
+        assertEquals(1, history.loadAll().stream().filter(row -> row.getGameId().equals(frame.gameId())).count());
+        assertEquals(2, countRows("SELECT count(*) FROM achievement_game_finishes WHERE game_id=?", frame.gameId()));
+        return bracket;
+    }
+
+    private void assertChampionConfirmed(ChampionFinal fixture, TournamentService tournaments,
+                                         TournamentSnapshot bracket, SessionEventCoordinator actual) throws Exception {
+        var frame = fixture.result().snapshot();
+        expectSaved(frame.gameId(), frame.version());
+        assertEquals(bracket, tournaments.get(fixture.tournamentId()));
+        assertEquals(1, championFlag(fixture.tournamentId()));
+        UUID champion = bracket.finalRanking().getFirst();
+        assertEquals(1, championAwards(champion));
+        assertEquals(1, countRows("SELECT count(*) FROM achievement_awards WHERE source_id=? AND achievement_id='tournament_champion'", fixture.tournamentId()));
+        assertEquals(3, history.loadAll().size());
+        assertEquals(2, countRows("SELECT count(*) FROM achievement_game_finishes WHERE game_id=?", frame.gameId()));
+        assertTrue(saves.listPendingEffects().isEmpty());
+        actual.retryPending(frame.gameId());
+        assertEquals(0, actual.recoverPending());
+        io.submit(() -> {}).get(5, TimeUnit.SECONDS);
+        assertTrue(updates.isEmpty(), "No new write should be queued for a confirmed version.");
+        assertEquals(1, championAwards(champion));
+        assertEquals(3, history.loadAll().size());
+    }
+
+    @Test void championInsertFailureKeepsFinalPendingUntilLiveRetrySucceeds() throws Exception {
+        var fixture = prepareChampionFinal();
+        var frame = fixture.result().snapshot();
+        var session = new LiveSession(fixture.engine());
+        var actual = fixture.coordinator();
+        executeSql("""
+                CREATE TRIGGER fail_champion BEFORE INSERT ON achievement_awards
+                WHEN NEW.achievement_id='tournament_champion'
+                BEGIN SELECT RAISE(ABORT, 'injected champion failure'); END
+                """);
+        try {
+            actual.attach(session);
+            actual.onAccepted(session, fixture.result());
+            expect(frame.gameId(), Status.PENDING, frame.version());
+            expect(frame.gameId(), Status.FAILED, frame.version());
+            var bracket = assertChampionPending(fixture, fixture.tournaments(), 0);
+            // A late semifinal retry must not be blocked by the missing
+            // champion award of the final, nor advance the bracket again.
+            var semifinal = bracket.matches().getFirst();
+            fixture.tournaments().confirmGameResult(semifinal.gameId(), semifinal.ranking());
+            assertEquals(bracket, fixture.tournaments().get(fixture.tournamentId()));
+            actual.retryPending(frame.gameId());
+            expect(frame.gameId(), Status.PENDING, frame.version());
+            expect(frame.gameId(), Status.FAILED, frame.version());
+            assertChampionPending(fixture, fixture.tournaments(), 0);
+            executeSql("DROP TRIGGER fail_champion");
+            actual.retryPending(frame.gameId());
+            assertChampionConfirmed(fixture, fixture.tournaments(), bracket, actual);
+            var finalMatch = bracket.matches().getLast();
+            assertThrows(IllegalArgumentException.class, () -> fixture.tournaments().confirmGameResult(
+                    finalMatch.gameId(), finalMatch.ranking().reversed()));
+            fixture.tournaments().confirmGameResult(finalMatch.gameId(), finalMatch.ranking());
+            assertEquals(bracket, fixture.tournaments().get(fixture.tournamentId()));
+            assertEquals(1, championAwards(bracket.finalRanking().getFirst()));
+        } finally {
+            executeSql("DROP TRIGGER IF EXISTS fail_champion");
+            actual.detach(session);
+        }
+    }
+
+    @Test void championInsertFailureRemainsPendingAfterRestartUntilRecoveryRetry() throws Exception {
+        verifyChampionRestart(false);
+    }
+
+    @Test void championFlagFailureAfterAwardCommitRecoversWithoutDuplicateAfterRestart() throws Exception {
+        verifyChampionRestart(true);
+    }
+
+    private void verifyChampionRestart(boolean failFlag) throws Exception {
+        var fixture = prepareChampionFinal();
+        var frame = fixture.result().snapshot();
+        var actual = fixture.coordinator();
+        var session = new LiveSession(fixture.engine());
+        if (failFlag) tournamentSql("""
+                CREATE TRIGGER fail_champion_flag BEFORE UPDATE OF champion_awarded ON tournaments
+                WHEN NEW.champion_awarded=1 AND OLD.champion_awarded=0
+                BEGIN SELECT RAISE(ABORT, 'injected confirmation failure'); END
+                """);
+        else executeSql("""
+                CREATE TRIGGER fail_champion BEFORE INSERT ON achievement_awards
+                WHEN NEW.achievement_id='tournament_champion'
+                BEGIN SELECT RAISE(ABORT, 'injected champion failure'); END
+                """);
+        TournamentSnapshot bracket;
+        try {
+            actual.attach(session);
+            actual.onAccepted(session, fixture.result());
+            expect(frame.gameId(), Status.PENDING, frame.version());
+            expect(frame.gameId(), Status.FAILED, frame.version());
+            bracket = assertChampionPending(fixture, fixture.tournaments(), failFlag ? 1 : 0);
+            actual.detach(session);
+            // Reopen while the failure persists: startup maintenance may try
+            // the award, but it cannot certify the coordinator's checkpoint.
+            var reopened = new TournamentService(directory.resolve("tournaments"), factory(),
+                    new AchievementService(directory.resolve("learning.db"), Clock.systemUTC()));
+            var recovered = restart(reopened::confirmGameResult);
+            assertEquals(1, recovered.recoverPending());
+            expect(frame.gameId(), Status.PENDING, frame.version());
+            expect(frame.gameId(), Status.FAILED, frame.version());
+            assertChampionPending(fixture, reopened, failFlag ? 1 : 0);
+            if (failFlag) tournamentSql("DROP TRIGGER fail_champion_flag");
+            else executeSql("DROP TRIGGER fail_champion");
+            recovered.retryPending(frame.gameId());
+            assertChampionConfirmed(fixture, reopened, bracket, recovered);
+            // A later independent service and coordinator restart finds no
+            // outstanding effects and preserves the unique champion award.
+            var finalReopen = new TournamentService(directory.resolve("tournaments"), factory(), achievements);
+            assertEquals(0, restart(finalReopen::confirmGameResult).recoverPending());
+            assertEquals(bracket, finalReopen.get(fixture.tournamentId()));
+            assertEquals(1, championFlag(fixture.tournamentId()));
+            assertEquals(1, championAwards(bracket.finalRanking().getFirst()));
+        } finally {
+            actual.detach(session);
+            if (failFlag) tournamentSql("DROP TRIGGER IF EXISTS fail_champion_flag");
+            else executeSql("DROP TRIGGER IF EXISTS fail_champion");
+        }
+    }
+
     @Test void restoredPauseCheckpointReconcilesMissingPrefixBeforeNewActions() throws Exception {
         var factory = factory();
         var initial = realGame(factory, Difficulty.HARD);
