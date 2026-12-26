@@ -278,9 +278,47 @@ public final class OnlineRoomService implements AutoCloseable {
         synchronized (room) {
             UUID id = member(room, token);
             engine(room);
-            persistence.save(room);
-            return room.snapshotFor(id);
+            long savedVersion = persistence.save(room);
+            RoomSnapshot current = room.snapshotFor(id);
+            if (current.game().version() != savedVersion)
+                throw new IllegalStateException("The game advanced during save; retry the current version.");
+            return current;
         }
+    }
+
+    /** A bounded replay response; index 0 is the initial frame. */
+    public record ReplayPage(UUID gameId, long version, int index, int frameCount,
+                             List<GameSnapshot> frames) {
+        public ReplayPage {
+            Objects.requireNonNull(gameId);
+            frames = List.copyOf(frames);
+            if (version < 0 || frameCount < 1 || version != frameCount - 1L
+                    || index < 0 || index >= frameCount || frames.size() != 1
+                    || !gameId.equals(frames.getFirst().gameId()) || frames.getFirst().version() != index)
+                throw new IllegalArgumentException("Invalid replay page.");
+        }
+    }
+
+    public ReplayPage replay(String code, String token, int index, ReplayService replays) {
+        OnlineRoom room = room(code);
+        GameJournal journal;
+        GameSnapshot finalState;
+        synchronized (room) {
+            present(room);
+            // Unlike member(), a read-only replay does not refresh presence.
+            auth.requireRoomMember(room, token);
+            finalState = engine(room).snapshot();
+            if (finalState.phase() != TurnPhase.GAME_FINISHED || finalState.abandoned())
+                throw new IllegalStateException("Only completed games can be replayed.");
+            if (index < 0 || index > finalState.version())
+                throw new IllegalArgumentException("Invalid replay position.");
+            journal = persistence.committedJournal(room.code(), finalState.gameId(), finalState.version());
+            if (!journal.isFinished()) throw new IllegalStateException("Completed save required.");
+        }
+        // Reconstruction outside the room monitor never dispatches to the live engine.
+        GameSnapshot frame = replays.frame(journal, index);
+        return new ReplayPage(finalState.gameId(), finalState.version(), index,
+                Math.addExact(journal.entries().size(), 1), List.of(frame));
     }
 
     public Optional<Question> answeredQuestion(String code, String token, UUID eventId) {
