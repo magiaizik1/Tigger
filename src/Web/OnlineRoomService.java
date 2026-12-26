@@ -73,6 +73,7 @@ public final class OnlineRoomService implements AutoCloseable {
     private record StorageObservation(OnlineRoom room, SessionEventCoordinator.Update update) {}
     private final Map<UUID, StorageObservation> observations = new ConcurrentHashMap<>();
     private final Map<OnlineRoom, SaveStatusDto> saveFailures = new ConcurrentHashMap<>();
+    private final Consumer<SessionEventCoordinator.Update> storageListener = this::observeStorage;
     private volatile RoomEventStream stream;
     private volatile boolean closed;
 
@@ -104,7 +105,8 @@ public final class OnlineRoomService implements AutoCloseable {
         this.tournaments = Objects.requireNonNull(tournaments); this.persistence = Objects.requireNonNull(persistence);
         this.clock = Objects.requireNonNull(clock);
         this.checkpoints = checkpoints;
-        coordinator.setStatusAction(this::observeStorage);
+        if (checkpoints != null) persistence.useCheckpoints(checkpoints);
+        coordinator.addStatusListener(storageListener);
         botExecutor.scheduleWithFixedDelay(this::checkPresence, 10, 10, TimeUnit.SECONDS);
     }
 
@@ -365,8 +367,17 @@ public final class OnlineRoomService implements AutoCloseable {
         try {
             var committed = persistence.findCommittedJournal(room.code(), game.gameId(), game.version());
             if (committed.isPresent()) {
+                GameJournal saved = committed.get();
+                GameJournal live = engine(room).journal().copyThrough(Math.toIntExact(game.version()));
+                if (!RoomPersistence.sameHistory(saved, live))
+                    return new SaveStatusDto(game.gameId(), game.version(), SaveState.ERROR);
+                if (checkpoints != null) {
+                    var durable = checkpoints.load(game.gameId());
+                    if (durable.isPresent() && !RoomPersistence.isHistoryPrefix(durable.get(), saved))
+                        return new SaveStatusDto(game.gameId(), game.version(), SaveState.ERROR);
+                }
                 if (game.phase() != TurnPhase.GAME_FINISHED || game.abandoned()
-                        || completionConfirmed(committed.get())) {
+                        || completionConfirmed(saved)) {
                     return new SaveStatusDto(game.gameId(), game.version(), SaveState.SUCCESS);
                 }
             }
@@ -430,7 +441,9 @@ public final class OnlineRoomService implements AutoCloseable {
             if (index < 0 || index > finalState.version())
                 throw new IllegalArgumentException("Invalid replay position.");
             journal = persistence.committedJournal(room.code(), finalState.gameId(), finalState.version());
-            if (!journal.isFinished() || !completionConfirmed(journal))
+            if (!journal.isFinished() || !RoomPersistence.sameHistory(journal,
+                    engine(room).journal().copyThrough(Math.toIntExact(finalState.version())))
+                    || !completionConfirmed(journal))
                 throw new IllegalStateException("Confirmed completed save required.");
         }
         // Reconstruction outside the room monitor never dispatches to the live engine.
@@ -445,11 +458,7 @@ public final class OnlineRoomService implements AutoCloseable {
         if (checkpoints == null)
             throw new IllegalStateException("Completion checkpoint repository is not configured.");
         return checkpoints.load(journal.gameId()).filter(checkpoint ->
-                checkpoint.isFinished() && checkpoint.rulesVersion() == journal.rulesVersion()
-                        && checkpoint.startedAt().equals(journal.startedAt())
-                        && checkpoint.seed() == journal.seed() && checkpoint.spec().equals(journal.spec())
-                        && checkpoint.statsAtStart().equals(journal.statsAtStart())
-                        && checkpoint.entries().equals(journal.entries())
+                checkpoint.isFinished() && RoomPersistence.sameHistory(checkpoint, journal)
                         && checkpoint.effectsConfirmedThrough() == journal.entries().size()).isPresent();
     }
 
@@ -642,6 +651,7 @@ public final class OnlineRoomService implements AutoCloseable {
                 }
             }
         } finally {
+            coordinator.removeStatusListener(storageListener);
             observations.clear();
             saveFailures.clear();
             matches.clear();
