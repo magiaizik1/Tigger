@@ -117,7 +117,7 @@ public final class SavedGamesPanel extends JPanel {
         });
         replay.addActionListener(event -> {
             SaveInfo info = saves.getSelectedValue();
-            if (info != null && replayAction != null) {
+            if (canReplay(info)) {
                 stopPlayback();
                 replayAction.accept(info.gameId());
             }
@@ -296,10 +296,17 @@ public final class SavedGamesPanel extends JPanel {
         play.setText("Play");
     }
 
+    /** A user-initiated replay is available only for a terminal saved session. */
+    private boolean canReplay(SaveInfo info) {
+        return info != null && info.finished() && replayAction != null;
+    }
+
     private void updateControls() {
         SaveInfo info = saves.getSelectedValue();
         resume.setEnabled(info != null && !info.finished() && resumeAction != null);
-        replay.setEnabled(info != null && replayAction != null);
+        replay.setEnabled(canReplay(info));
+        replay.setToolTipText(info != null && !info.finished()
+                ? "Finish the game before replaying it." : null);
         delete.setEnabled(info != null && deleteAction != null);
         back.setEnabled(returnAction != null);
         position.setEnabled(frames.size() > 1);
