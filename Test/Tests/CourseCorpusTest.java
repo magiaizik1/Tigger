@@ -19,7 +19,14 @@ class CourseCorpusTest {
         return CourseCorpus.load(dir);
     }
 
-    @Test void backlogQuestionIsLinkedToTheReviewedAgileChangeSlide() {
+    @Test void backlogQuestionMatchesManuallyVerifiedAgileChangeSlide() {
+        // Manually reviewed against Lecture09-SoftwareQualityInfrastructureComponents(1).pdf,
+        // PDF page 47, "Change Management and Agile Methods".
+        // The slide states that Scrum change requests become Product Backlog items,
+        // ordered by the Product Owner. The board-theme passage is an illustrative
+        // application of that rule, not a quotation from the lecture.
+        // Pin the reviewed content independently of the TSV files so a consistent
+        // but incorrect edit to all three resources requires a new source review.
         var corpus = CourseCorpus.loadBundled();
         var source = new LearningContracts.SourceRef(
                 "Lecture09-SoftwareQualityInfrastructureComponents(1).pdf", 47,
@@ -27,13 +34,22 @@ class CourseCorpusTest {
         var passage = corpus.byTopic(TopicId.LIFECYCLE_AGILE).stream()
                 .filter(p -> p.id().equals("q19-1")).findFirst().orElseThrow();
         assertEquals(source, passage.source());
+        assertEquals("A Product Owner orders a request for a new board theme in the Product Backlog for future planning.",
+                passage.summary());
         var question = new FileQuestionRepository().loadAll().stream()
                 .filter(q -> q.getId() == 19).findFirst().orElseThrow();
+        assertEquals("A customer requests a feature for a future Sprint. Where should the team record and prioritize it with other proposed product changes?",
+                question.getText());
+        assertEquals(TopicId.LIFECYCLE_AGILE, question.getTopic());
+        assertEquals(List.of(source), question.getSources());
+        assertEquals("Product Backlog", question.getOptions().get(question.getCorrectOptionIndex()));
+
         var explanation = corpus.explanationFor(question).orElseThrow();
         assertEquals(TopicId.LIFECYCLE_AGILE, explanation.topic());
         assertEquals(List.of(source), explanation.sources());
         assertEquals("Product Backlog", explanation.options().get(explanation.correctIndex()));
-        assertTrue(explanation.explanation().contains("Product Owner"));
+        assertEquals("A future change enters the Product Backlog, where the Product Owner orders it alongside other work.",
+                explanation.explanation());
     }
 
     @Test void verifiesIdentityAndRejectsReusedIds() throws Exception {
