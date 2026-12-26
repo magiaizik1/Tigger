@@ -809,6 +809,220 @@ class SavedGameRepositoryTest {
         }
     }
 
+    @Test
+    void acknowledgementRequiresTheExactEntryBeforeAndAfterConfirmation() throws IOException {
+        var repo = repository();
+        var game = journal(GAME, START);
+        record(game, CommandType.ROLL, PlayerColor.RED, null, null, 10);
+        record(game, CommandType.SELECT_OPPONENT, PlayerColor.RED, null, PlayerColor.BLUE, 20);
+        record(game, CommandType.SELECT_OPPONENT_TOKEN, PlayerColor.RED, 31, null, 30);
+        repo.save(game);
+        var entries = game.entries();
+        assertEquals(1, repo.confirmEffects(GAME, entries.getFirst()));
+        Entry expected = entries.get(1);
+        Command c = expected.command();
+        List<Entry> impostors = List.of(
+                new Entry(new Command(id(8888), 1, c.actor(), c.type(), null, c.targetColor()), 20, DIGEST),
+                new Entry(new Command(c.commandId(), 0, c.actor(), c.type(), null, c.targetColor()), 20, DIGEST),
+                new Entry(new Command(c.commandId(), 1, PlayerColor.GREEN, c.type(), null, c.targetColor()), 20, DIGEST),
+                new Entry(new Command(c.commandId(), 1, c.actor(), c.type(), null, PlayerColor.GREEN), 20, DIGEST),
+                new Entry(new Command(c.commandId(), 1, c.actor(), CommandType.ROLL, null, null), 20, DIGEST),
+                new Entry(c, 21, DIGEST),
+                new Entry(c, 20, "b4".repeat(32)),
+                new Entry(new Command(c.commandId(), 3, c.actor(), c.type(), null, c.targetColor()), 20, DIGEST));
+        for (int checkpoint : List.of(1, 2)) {
+            if (checkpoint == 2) assertEquals(2, repo.confirmEffects(GAME, expected));
+            byte[] before = Files.readAllBytes(onlySave());
+            for (Entry wrong : impostors) {
+                assertThrows(StorageException.class, () -> repository().confirmEffects(GAME, wrong),
+                        "Wrong entry must not be accepted: " + wrong);
+                assertArrayEquals(before, Files.readAllBytes(onlySave()));
+                assertStored(game, checkpoint, repository());
+            }
+            if (checkpoint == 2) {
+                assertEquals(2, repository().confirmEffects(GAME, expected));
+                assertArrayEquals(before, Files.readAllBytes(onlySave()));
+            }
+        }
+        Entry last = entries.getLast();
+        Command token = last.command();
+        Entry wrongValue = new Entry(new Command(token.commandId(), token.expectedVersion(), token.actor(),
+                token.type(), 32, null), last.activeMillis(), last.stateDigest());
+        byte[] before = Files.readAllBytes(onlySave());
+        assertThrows(StorageException.class, () -> repo.confirmEffects(GAME, wrongValue));
+        assertThrows(StorageException.class, () -> repo.confirmEffects(id(7777), last));
+        assertArrayEquals(before, Files.readAllBytes(onlySave()));
+        assertEquals(3, repo.confirmEffects(GAME, last));
+        byte[] complete = Files.readAllBytes(onlySave());
+        assertThrows(StorageException.class, () -> repo.confirmEffects(GAME, wrongValue));
+        assertEquals(3, repo.confirmEffects(GAME, entries.getFirst()));
+        assertArrayEquals(complete, Files.readAllBytes(onlySave()));
+        assertStored(game, 3, repository());
+        assertOnlyCanonicalSave(GAME);
+
+        var empty = journal(id(7777), START);
+        repo.save(empty);
+        assertThrows(StorageException.class, () -> repo.confirmEffects(empty.gameId(), last));
+        record(empty, CommandType.ROLL, PlayerColor.BLUE, null, null, 10);
+        repo.save(empty);
+        assertThrows(StorageException.class, () -> repo.confirmEffects(empty.gameId(), entries.getFirst()));
+        assertStored(empty, 0, repository());
+        assertStored(game, 3, repository());
+    }
+
+    @Test
+    void parallelDuplicateAndNextVersionAcknowledgementsNeverSkipOrRegress() throws Exception {
+        for (int round = 0; round < 10; round++) {
+            UUID gameId = id(5000 + round);
+            var game = journal(gameId, START);
+            record(game, CommandType.ROLL, PlayerColor.RED, null, null, 10);
+            record(game, CommandType.SELECT_TOKEN, PlayerColor.RED, 12, null, 20);
+            record(game, CommandType.ABANDON, null, null, null, 30);
+            repository().save(game);
+            var entries = game.entries();
+            var start = new CountDownLatch(1);
+            var duplicateA = repository();
+            var duplicateB = repository();
+            var next = repository();
+            try (var pool = Executors.newFixedThreadPool(3)) {
+                var a = pool.submit(() -> { start.await(); return duplicateA.confirmEffects(gameId, entries.getFirst()); });
+                var b = pool.submit(() -> { start.await(); return duplicateB.confirmEffects(gameId, entries.getFirst()); });
+                var c = pool.submit(() -> {
+                    start.await();
+                    try {
+                        return next.confirmEffects(gameId, entries.get(1));
+                    } catch (StorageException outOfOrder) {
+                        // Only a real contiguous-prefix rejection is acceptable here.
+                        assertInstanceOf(IllegalArgumentException.class, outOfOrder.getCause());
+                        return 0;
+                    }
+                });
+                start.countDown();
+                int first = a.get(10, TimeUnit.SECONDS), duplicate = b.get(10, TimeUnit.SECONDS);
+                int second = c.get(10, TimeUnit.SECONDS);
+                assertTrue(first == 1 || first == 2);
+                assertTrue(duplicate == 1 || duplicate == 2);
+                assertTrue(second == 0 || second == 2);
+                assertStored(game, second == 0 ? 1 : 2, repository());
+                assertEquals(2, repository().confirmEffects(gameId, entries.get(1)));
+                assertEquals(3, repository().confirmEffects(gameId, entries.getLast()));
+                Path file = temporary.resolve("saves").resolve(gameId + ".tgrsave");
+                byte[] confirmed = Files.readAllBytes(file);
+                for (Entry entry : entries) {
+                    assertEquals(3, repository().confirmEffects(gameId, entry));
+                    assertArrayEquals(confirmed, Files.readAllBytes(file));
+                }
+                assertStored(game, 3, repository());
+            }
+        }
+        assertTrue(repository().listPendingEffects().isEmpty());
+        assertEquals(10, repository().list().size());
+        try (var files = Files.list(temporary.resolve("saves"))) {
+            assertEquals(10, files.count());
+        }
+    }
+
+    @Test
+    void activeLegacySaveCanExtendWithoutInventingAnEffectCheckpoint() throws Exception {
+        var active = journal(GAME, START);
+        record(active, CommandType.ROLL, PlayerColor.RED, null, null, 10);
+        record(active, CommandType.PAUSE, null, null, null, 20);
+        repository().save(active);
+        repository().confirmEffects(GAME, active.entries().getFirst());
+        Path file = onlySave();
+        byte[] v2 = Files.readAllBytes(file);
+        byte[] v1 = Arrays.copyOf(v2, v2.length - Integer.BYTES);
+        ByteBuffer.wrap(v1).putInt(4, 1);
+        rewriteChecksum(v1);
+        Files.write(file, v1);
+        assertStored(active, 0, repository());
+        var resumed = repository().load(GAME).orElseThrow();
+        record(resumed, CommandType.RESUME, null, null, null, 20);
+        repository().save(resumed);
+        assertEquals(2, ByteBuffer.wrap(Files.readAllBytes(file)).getInt(4));
+        assertStored(resumed, 0, repository());
+        assertThrows(StorageException.class, () -> repository().confirmEffects(GAME, resumed.entries().getLast()));
+        for (int i = 0; i < resumed.entries().size(); i++) {
+            assertEquals(i + 1, repository().confirmEffects(GAME, resumed.entries().get(i)));
+        }
+        byte[] confirmed = Files.readAllBytes(file);
+        repository().save(active);
+        assertArrayEquals(confirmed, Files.readAllBytes(file));
+        assertStored(resumed, 3, repository());
+        assertOnlyCanonicalSave(GAME);
+    }
+
+    @Test
+    void conflictingActiveHistoriesAndEachFrozenInputAreRejectedWithoutChangingDisk() throws IOException {
+        var game = journal(GAME, START);
+        record(game, CommandType.ROLL, PlayerColor.RED, null, null, 10);
+        record(game, CommandType.SELECT_TOKEN, PlayerColor.RED, 12, null, 20);
+        repository().save(game);
+        repository().confirmEffects(GAME, game.entries().getFirst());
+        byte[] before = Files.readAllBytes(onlySave());
+        Question q = BANK.getFirst();
+        var changedQuestions = List.of(
+                new Question(15, q.getText(), q.getOptions(), q.getCorrectOptionIndex(), q.getDifficulty(), q.getTopic(), q.getSources()),
+                new Question(q.getId(), "Changed question", q.getOptions(), q.getCorrectOptionIndex(), q.getDifficulty(), q.getTopic(), q.getSources()),
+                new Question(q.getId(), q.getText(), List.of("Changed", "Second", "Third", "Fourth"), q.getCorrectOptionIndex(), q.getDifficulty(), q.getTopic(), q.getSources()),
+                new Question(q.getId(), q.getText(), q.getOptions(), 1, q.getDifficulty(), q.getTopic(), q.getSources()),
+                new Question(q.getId(), q.getText(), q.getOptions(), q.getCorrectOptionIndex(), Difficulty.MEDIUM, q.getTopic(), q.getSources()),
+                new Question(q.getId(), q.getText(), q.getOptions(), q.getCorrectOptionIndex(), q.getDifficulty(), TopicId.UI_DESIGN, q.getSources()),
+                new Question(q.getId(), q.getText(), q.getOptions(), q.getCorrectOptionIndex(), q.getDifficulty(), q.getTopic(), List.of(SOURCES.getFirst())));
+        var conflicts = new java.util.ArrayList<GameJournal>(List.of(
+                new GameJournal(8, GAME, START, SEED, SPEC, BANK, STATS),
+                new GameJournal(7, GAME, START.plusNanos(1), SEED, SPEC, BANK, STATS),
+                new GameJournal(7, GAME, START, SEED + 1, SPEC, BANK, STATS),
+                new GameJournal(7, GAME, START, SEED, new SessionSpec(GameMode.LOCAL, Difficulty.HARD, SPEC.players()), BANK, STATS),
+                new GameJournal(7, GAME, START, SEED, new SessionSpec(GameMode.ONLINE, Difficulty.MEDIUM, SPEC.players()), BANK, STATS),
+                new GameJournal(7, GAME, START, SEED, new SessionSpec(GameMode.ONLINE, Difficulty.HARD, SPEC.players().reversed()), BANK, STATS),
+                new GameJournal(7, GAME, START, SEED, SPEC, BANK.reversed(), STATS),
+                new GameJournal(7, GAME, START, SEED, SPEC, BANK.subList(0, 2), STATS),
+                new GameJournal(7, GAME, START, SEED, SPEC, BANK, Map.of())));
+        for (Question different : changedQuestions) {
+            conflicts.add(new GameJournal(7, GAME, START, SEED, SPEC,
+                    List.of(different, BANK.get(1), BANK.get(2)), STATS));
+        }
+        for (var conflict : conflicts) {
+            game.entries().forEach(entry -> conflict.append(entry, false));
+            assertThrows(StorageException.class, () -> repository().save(conflict));
+            assertArrayEquals(before, Files.readAllBytes(onlySave()));
+            assertStored(game, 1, repository());
+        }
+
+        var other = game.copyThrough(1);
+        record(other, CommandType.SELECT_TOKEN, PlayerColor.RED, 13, null, 20);
+        assertThrows(StorageException.class, () -> repository().save(other));
+        record(other, CommandType.ROLL, PlayerColor.RED, null, null, 30);
+        assertThrows(StorageException.class, () -> repository().save(other));
+        assertArrayEquals(before, Files.readAllBytes(onlySave()));
+        assertStored(game, 1, repository());
+
+        record(game, CommandType.PAUSE, null, null, null, 30);
+        repository().save(game);
+        assertStored(game, 1, repository());
+        assertOnlyCanonicalSave(GAME);
+    }
+
+    @Test
+    void newRepositoryNeverTreatsAnImportedCheckpointAsItsOwnAcknowledgement() throws IOException {
+        var game = journal(GAME, START);
+        record(game, CommandType.ROLL, PlayerColor.RED, null, null, 10);
+        record(game, CommandType.ABANDON, null, null, null, 20);
+        var source = new SavedGameRepository(temporary.resolve("source"));
+        source.save(game);
+        for (Entry entry : game.entries()) source.confirmEffects(GAME, entry);
+        var imported = source.load(GAME).orElseThrow();
+        assertEquals(2, imported.effectsConfirmedThrough());
+        repository().save(imported);
+        assertStored(game, 0, repository());
+        assertStored(game, 2, source);
+        assertEquals(1, repository().confirmEffects(GAME, game.entries().getFirst()));
+        assertStored(game, 1, repository());
+        assertStored(game, 2, source);
+        assertOnlyCanonicalSave(GAME);
+    }
+
     private static void assertStored(GameJournal expected, int checkpoint, SavedGameRepository repo) {
         GameJournal actual = repo.load(expected.gameId()).orElseThrow();
         equivalent(expected, actual);
