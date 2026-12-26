@@ -202,12 +202,16 @@ function voicesFor(engine) {
 }
 
 let speechError = '';
+let speechCancellationFailed = false;
 let speechEpoch = 0;
 function refreshAvailability() {
     if (!availability?.isConnected) return;
     const messages = [];
     if (storageWarning) messages.push(storageWarning);
-    if (current.narration) {
+    if (speechCancellationFailed) {
+        messages.push('Previous English narration could not be stopped. New narration is unavailable until cancellation succeeds.');
+    }
+    if (current.narration && !speechCancellationFailed) {
         const engine = synthesis();
         if (!engine || !voicesFor(engine) || (voicesFor(engine)?.length && !englishVoice(engine))) {
             messages.push('English narration is unavailable. On-screen text remains available.');
@@ -246,7 +250,16 @@ function unlockAudio(event) {
 
 function cancelSpeech() {
     speechEpoch++;
-    try { synthesis()?.cancel(); } catch { /* optional engine may fail */ }
+    const engine = synthesis();
+    if (!engine) return !speechCancellationFailed;
+    try {
+        engine.cancel();
+        speechCancellationFailed = false;
+        return true;
+    } catch {
+        speechCancellationFailed = true;
+        return false;
+    }
 }
 
 function stopTones() {
@@ -482,7 +495,11 @@ export function narrate(text) {
     const voice = englishVoice(engine);
     if (!voices || (voices.length && !voice)) return refreshAvailability();
     try {
-        cancelSpeech();
+        if (!cancelSpeech()) {
+            refreshAvailability();
+            return;
+        }
+        refreshAvailability();
         stopTones();
         const utterance = new globalThis.SpeechSynthesisUtterance(text);
         utterance.lang = voice?.lang || 'en-US';
