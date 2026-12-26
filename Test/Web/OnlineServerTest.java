@@ -68,29 +68,47 @@ class OnlineServerTest {
                     player(guest.profile(), PlayerColor.RED));
             assertEquals(403, send(address, path, "GET", null, unrelated.token()).statusCode());
 
-            // A real seeded game, not an injected finish or fabricated snapshot.
-            Random choices = new Random(71);
-            for (int i = 0; i < 5000 && engine.snapshot().phase() != TurnPhase.GAME_FINISHED; i++) {
-                GameSnapshot state = engine.snapshot();
-                PlayerColor actor = state.pending() == null ? state.activePlayer() : state.pending().actor();
-                CommandType type = List.of(CommandType.ACK, CommandType.ANSWER, CommandType.SELECT_OPPONENT,
-                        CommandType.OPPONENT_ROLL, CommandType.SELECT_OPPONENT_TOKEN, CommandType.SELECT_TOKEN,
-                        CommandType.SPECIAL_ROLL, CommandType.ROLL).stream()
-                        .filter(state.allowedCommands()::contains).findFirst().orElseThrow();
-                Integer value = switch (type) {
-                    case ANSWER -> 0;
-                    case SELECT_TOKEN -> state.legalMoves().get(choices.nextInt(state.legalMoves().size())).tokenId();
-                    case SELECT_OPPONENT_TOKEN -> state.pending().eligibleTokenIds().getFirst();
-                    default -> null;
-                };
-                PlayerColor target = type == CommandType.SELECT_OPPONENT ? state.pending().opponents().getFirst() : null;
-                Result result = engine.dispatch(new Command(UUID.randomUUID(), state.version(), actor, type, value, target));
-                assertTrue(result.accepted(), result.message());
-            }
+            // Attach the actual service/coordinator to the seeded live engine.
+            fixture.rooms.reconnect(seat.code(), seat.token());
+            Path historyPath = dir.resolve("Game.csv");
+            java.nio.file.Files.createDirectory(historyPath);
+            finishGame(engine);
+            fixture.io.submit(() -> {}).get(30, TimeUnit.SECONDS);
             GameSnapshot finished = engine.snapshot();
             assertEquals(TurnPhase.GAME_FINISHED, finished.phase());
             assertEquals(409, send(address, path, "GET", null, seat.token()).statusCode(), "Not saved yet");
-            fixture.rooms.save(seat.code(), seat.token());
+            String savePath = "/api/rooms/" + seat.code() + "/save";
+            assertEquals(409, send(address, savePath, "POST", "{}", seat.token()).statusCode());
+            fixture.io.submit(() -> {}).get(10, TimeUnit.SECONDS);
+            assertEquals(409, send(address, path, "GET", null, seat.token()).statusCode());
+            var checkpoints = new SavedGameRepository(dir.resolve("checkpoints"));
+            assertTrue(checkpoints.load(finished.gameId()).orElseThrow().hasPendingEffects());
+            assertEquals(409, send(address, savePath, "POST", "{}", seat.token()).statusCode());
+            fixture.io.submit(() -> {}).get(10, TimeUnit.SECONDS);
+            java.nio.file.Files.delete(historyPath);
+            // Even after history succeeds, an unfinished achievement effect
+            // must keep the same final version unconfirmed.
+            try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + dir.resolve("learning.sqlite"));
+                 var statement = connection.createStatement()) {
+                statement.executeUpdate("CREATE TRIGGER fail_finish BEFORE INSERT ON achievement_game_finishes "
+                        + "BEGIN SELECT RAISE(ABORT, 'injected finish failure'); END");
+            }
+            assertEquals(409, send(address, savePath, "POST", "{}", seat.token()).statusCode());
+            fixture.io.submit(() -> {}).get(10, TimeUnit.SECONDS);
+            assertEquals(1, new CsvGameHistoryRepository(historyPath, ZoneOffset.UTC).loadAll().size());
+            assertEquals(409, send(address, path, "GET", null, seat.token()).statusCode());
+            try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + dir.resolve("learning.sqlite"));
+                 var statement = connection.createStatement()) {
+                statement.executeUpdate("DROP TRIGGER fail_finish");
+            }
+            // Retry may finish concurrently with the HTTP response. Drain the actual
+            // coordinator queue, then assert that the next save succeeds.
+            var retry = send(address, savePath, "POST", "{}", seat.token());
+            assertTrue(retry.statusCode() == 200 || retry.statusCode() == 409, retry.body());
+            fixture.io.submit(() -> {}).get(10, TimeUnit.SECONDS);
+            assertEquals(200, send(address, savePath, "POST", "{}", seat.token()).statusCode());
+            assertEquals(finished.version(), checkpoints.load(finished.gameId()).orElseThrow().effectsConfirmedThrough());
+            assertEquals(1, new CsvGameHistoryRepository(historyPath, ZoneOffset.UTC).loadAll().size());
             long roomVersion = room.roomVersion();
             Instant activity = room.lastActivity();
             var first = send(address, path, "GET", null, seat.token());
@@ -105,7 +123,8 @@ class OnlineServerTest {
             assertEquals(roomVersion, room.roomVersion());
             assertEquals(activity, room.lastActivity());
             assertEquals(finished, engine.snapshot());
-            assertFalse(java.nio.file.Files.exists(dir.resolve("Game.csv")), "Replay must not create history");
+            assertEquals(1, new CsvGameHistoryRepository(dir.resolve("Game.csv"), ZoneOffset.UTC).loadAll().size(),
+                    "Replay must not duplicate history");
             savedCode = seat.code(); savedBearer = seat.token(); savedFinal = finished;
         }
         try (Fixture restarted = new Fixture(dir)) {
@@ -115,8 +134,74 @@ class OnlineServerTest {
                     "GET", null, savedBearer);
             assertEquals(200,response.statusCode(),response.body());
             assertEquals(savedFinal,codec.decode(response.body(), OnlineRoomService.ReplayPage.class).frames().getFirst());
-            assertFalse(java.nio.file.Files.exists(dir.resolve("Game.csv")));
+            assertEquals(1, new CsvGameHistoryRepository(dir.resolve("Game.csv"), ZoneOffset.UTC).loadAll().size());
         }
+    }
+
+    @Test void pendingCompletionSurvivesRestartAndRequiresExplicitRetry() throws Exception {
+        String code, bearer;
+        long version;
+        Path history = dir.resolve("Game.csv");
+        try (Fixture fixture = new Fixture(dir)) {
+            URI address = fixture.server.start(new InetSocketAddress("127.0.0.1", 0));
+            var owner = fixture.register(address, "Owner");
+            var guest = fixture.register(address, "Guest");
+            var seat = fixture.rooms.createRoom(new OnlineRoomService.LobbySpec(Difficulty.EASY, 2, List.of()),
+                    player(owner.profile(), PlayerColor.RED));
+            var other = fixture.rooms.join(seat.code(), player(guest.profile(), PlayerColor.BLUE));
+            fixture.rooms.setReady(seat.code(), seat.token(), true);
+            fixture.rooms.setReady(seat.code(), other.token(), true);
+            OnlineRoom room = fixture.registry.find(seat.code()).orElseThrow();
+            GameEngine engine = fixture.factory.create(room.sessionSpecForStart(owner.profile().profileId()), 71L);
+            room.start(owner.profile().profileId(), engine, Instant.now());
+            finishGame(engine);
+            code = seat.code(); bearer = seat.token(); version = engine.snapshot().version();
+            java.nio.file.Files.createDirectory(history);
+            assertEquals(409, send(address, "/api/rooms/" + code + "/save", "POST", "{}", bearer).statusCode());
+            fixture.io.submit(() -> {}).get(10, TimeUnit.SECONDS);
+            assertEquals(409, send(address, "/api/rooms/" + code + "/replay", "GET", null, bearer).statusCode());
+        }
+        try (Fixture restored = new Fixture(dir)) {
+            restored.rooms.restoreSavedRooms();
+            URI address = restored.server.start(new InetSocketAddress("127.0.0.1", 0));
+            String path = "/api/rooms/" + code;
+            assertEquals(409, send(address, path + "/replay", "GET", null, bearer).statusCode());
+            restored.io.submit(() -> {}).get(10, TimeUnit.SECONDS);
+            assertTrue(java.nio.file.Files.isDirectory(history), "Startup could not complete persistence");
+            java.nio.file.Files.delete(history);
+            assertEquals(409, send(address, path + "/replay", "GET", null, bearer).statusCode());
+            assertFalse(java.nio.file.Files.exists(history), "Replay must not recover effects");
+            var retry = send(address, path + "/save", "POST", "{}", bearer);
+            assertTrue(retry.statusCode() == 200 || retry.statusCode() == 409, retry.body());
+            restored.io.submit(() -> {}).get(10, TimeUnit.SECONDS);
+            assertEquals(200, send(address, path + "/save", "POST", "{}", bearer).statusCode());
+            assertEquals(200, send(address, path + "/replay?index=" + version, "GET", null, bearer).statusCode());
+            assertEquals(1, new CsvGameHistoryRepository(history, ZoneOffset.UTC).loadAll().size());
+        }
+    }
+
+    private static void finishGame(GameEngine engine) {
+        // A real seeded game, not an injected finish or fabricated snapshot.
+        Random choices = new Random(71);
+        for (int i = 0; i < 5000 && engine.snapshot().phase() != TurnPhase.GAME_FINISHED; i++) {
+            GameSnapshot state = engine.snapshot();
+            PlayerColor actor = state.pending() == null ? state.activePlayer() : state.pending().actor();
+            CommandType type = List.of(CommandType.ACK, CommandType.ANSWER, CommandType.SELECT_OPPONENT,
+                    CommandType.OPPONENT_ROLL, CommandType.SELECT_OPPONENT_TOKEN, CommandType.SELECT_TOKEN,
+                    CommandType.SPECIAL_ROLL, CommandType.ROLL).stream()
+                    .filter(state.allowedCommands()::contains).findFirst().orElseThrow();
+            Integer value = switch (type) {
+                case ANSWER -> 0;
+                case SELECT_TOKEN -> state.legalMoves().get(choices.nextInt(state.legalMoves().size())).tokenId();
+                case SELECT_OPPONENT_TOKEN -> state.pending().eligibleTokenIds().getFirst();
+                default -> null;
+            };
+            PlayerColor target = type == CommandType.SELECT_OPPONENT ? state.pending().opponents().getFirst() : null;
+            Result result = engine.dispatch(new Command(UUID.randomUUID(), state.version(), actor, type, value, target));
+            assertTrue(result.accepted(), result.message());
+        }
+
+        assertEquals(TurnPhase.GAME_FINISHED, engine.snapshot().phase());
     }
 
     @Test void staticAndMalformedRoutesHaveSafeResponses()throws Exception{
@@ -309,7 +394,7 @@ class OnlineServerTest {
             registry=new RoomRegistry(random,persistence);
             SessionEventCoordinator coordinator=new SessionEventCoordinator(learning,achievements,
                     new CsvGameHistoryRepository(dir.resolve("Game.csv"),ZoneOffset.UTC),checkpoints,WebLauncher.tournamentResults(tournaments),io);
-            rooms=new OnlineRoomService(registry,factory,auth,coordinator,tournaments,persistence);
+            rooms=new OnlineRoomService(registry,factory,auth,coordinator,tournaments,persistence,checkpoints);
             RoomEventStream stream=new RoomEventStream(rooms);rooms.setEventStream(stream);
             WebProfileSessionService profiles=new WebProfileSessionService(new PlayerProfileRepository(dir.resolve("profiles"),clock),auth,dir.resolve("sessions.tsv"));
             CourseCorpus corpus=CourseCorpus.loadBundled();

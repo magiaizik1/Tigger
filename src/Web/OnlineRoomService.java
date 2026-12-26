@@ -60,6 +60,7 @@ public final class OnlineRoomService implements AutoCloseable {
     private final SessionEventCoordinator coordinator;
     private final TournamentService tournaments;
     private final RoomPersistence persistence;
+    private final SavedGameRepository checkpoints;
     private final Clock clock;
     private final ScheduledExecutorService botExecutor = Executors.newScheduledThreadPool(2, task -> {
         Thread thread = new Thread(task, "tigger-online-bot"); thread.setDaemon(true); return thread;
@@ -73,16 +74,31 @@ public final class OnlineRoomService implements AutoCloseable {
     public OnlineRoomService(RoomRegistry registry, EngineFactory factory, RoomAuthenticator auth,
                              SessionEventCoordinator coordinator, TournamentService tournaments,
                              RoomPersistence persistence) {
-        this(registry, factory, auth, coordinator, tournaments, persistence, Clock.systemUTC());
+        this(registry, factory, auth, coordinator, tournaments, persistence, null, Clock.systemUTC());
+    }
+
+    /** The checkpoint repository must be the one owned by the shared coordinator. */
+    public OnlineRoomService(RoomRegistry registry, EngineFactory factory, RoomAuthenticator auth,
+                             SessionEventCoordinator coordinator, TournamentService tournaments,
+                             RoomPersistence persistence, SavedGameRepository checkpoints) {
+        this(registry, factory, auth, coordinator, tournaments, persistence,
+                Objects.requireNonNull(checkpoints), Clock.systemUTC());
     }
 
     OnlineRoomService(RoomRegistry registry, EngineFactory factory, RoomAuthenticator auth,
                       SessionEventCoordinator coordinator, TournamentService tournaments,
                       RoomPersistence persistence, Clock clock) {
+        this(registry, factory, auth, coordinator, tournaments, persistence, null, clock);
+    }
+
+    private OnlineRoomService(RoomRegistry registry, EngineFactory factory, RoomAuthenticator auth,
+                              SessionEventCoordinator coordinator, TournamentService tournaments,
+                              RoomPersistence persistence, SavedGameRepository checkpoints, Clock clock) {
         this.registry = Objects.requireNonNull(registry); this.factory = Objects.requireNonNull(factory);
         this.auth = Objects.requireNonNull(auth); this.coordinator = Objects.requireNonNull(coordinator);
         this.tournaments = Objects.requireNonNull(tournaments); this.persistence = Objects.requireNonNull(persistence);
         this.clock = Objects.requireNonNull(clock);
+        this.checkpoints = checkpoints;
         botExecutor.scheduleWithFixedDelay(this::checkPresence, 10, 10, TimeUnit.SECONDS);
     }
 
@@ -282,6 +298,21 @@ public final class OnlineRoomService implements AutoCloseable {
             RoomSnapshot current = room.snapshotFor(id);
             if (current.game().version() != savedVersion)
                 throw new IllegalStateException("The game advanced during save; retry the current version.");
+            GameSnapshot state = current.game();
+            if (state.phase() == TurnPhase.GAME_FINISHED && !state.abandoned()) {
+                GameJournal journal = persistence.committedJournal(room.code(), state.gameId(), savedVersion);
+                if (!completionConfirmed(journal)) {
+                    // Publish the verified journal into the coordinator's own
+                    // repository. An ordinary save never advances its effect
+                    // watermark. Existing queued work and startup recovery
+                    // both use the coordinator's single ordered queue.
+                    checkpoints.save(journal);
+                    coordinator.retryPending(state.gameId());
+                    coordinator.recoverPending();
+                    if (!completionConfirmed(journal))
+                        throw new IllegalStateException("Game completion is not yet confirmed; retry save.");
+                }
+            }
             return current;
         }
     }
@@ -313,12 +344,27 @@ public final class OnlineRoomService implements AutoCloseable {
             if (index < 0 || index > finalState.version())
                 throw new IllegalArgumentException("Invalid replay position.");
             journal = persistence.committedJournal(room.code(), finalState.gameId(), finalState.version());
-            if (!journal.isFinished()) throw new IllegalStateException("Completed save required.");
+            if (!journal.isFinished() || !completionConfirmed(journal))
+                throw new IllegalStateException("Confirmed completed save required.");
         }
         // Reconstruction outside the room monitor never dispatches to the live engine.
         GameSnapshot frame = replays.frame(journal, index);
         return new ReplayPage(finalState.gameId(), finalState.version(), index,
                 Math.addExact(journal.entries().size(), 1), List.of(frame));
+    }
+
+    private boolean completionConfirmed(GameJournal journal) {
+        // Older callers can still save active rooms, but must never assume
+        // final effects succeeded without the coordinator's durable evidence.
+        if (checkpoints == null)
+            throw new IllegalStateException("Completion checkpoint repository is not configured.");
+        return checkpoints.load(journal.gameId()).filter(checkpoint ->
+                checkpoint.isFinished() && checkpoint.rulesVersion() == journal.rulesVersion()
+                        && checkpoint.startedAt().equals(journal.startedAt())
+                        && checkpoint.seed() == journal.seed() && checkpoint.spec().equals(journal.spec())
+                        && checkpoint.statsAtStart().equals(journal.statsAtStart())
+                        && checkpoint.entries().equals(journal.entries())
+                        && checkpoint.effectsConfirmedThrough() == journal.entries().size()).isPresent();
     }
 
     public Optional<Question> answeredQuestion(String code, String token, UUID eventId) {
@@ -360,6 +406,9 @@ public final class OnlineRoomService implements AutoCloseable {
     public synchronized void restoreSavedRooms() {
         if (closed) throw new IllegalStateException("Room service closed.");
         registry.restoreSavedRooms();
+        // Before accepting HTTP actions, discover durable pending effects
+        // (including games with no currently active room).
+        coordinator.recoverPending();
     }
     public void checkJoinAttempt(String clientKey) { auth.checkJoinAttempt(clientKey); }
     private void checkPresence() {

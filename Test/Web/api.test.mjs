@@ -369,9 +369,24 @@ test('consumer rejection does not advance long-poll cursor', async () => {
     assert.equal(requests[0].url, requests[1].url);
 });
 
+const replayGameId = '00000000-0000-4000-8000-000000000099';
+function replaySnapshot(version=2) {
+    const players = ['RED','BLUE'].map((color,i)=>({profileId:
+        '00000000-0000-4000-8000-00000000000'+(i+1),name:color,color,kind:'HUMAN',
+        avatarId:'default',tokenStyle:'default',finishedTokens:0}));
+    return {gameId:replayGameId,version,difficulty:'EASY',players,
+        cells:[{pathId:'RED_COMMON',index:0,type:'START',owner:'RED',questionDifficulty:null,
+            x:0,y:0,w:0.1,h:0.1}],
+        tokens:players.flatMap((p,i)=>Array.from({length:4},(_,j)=>({tokenId:i*4+j+1,
+            owner:p.color,state:'CASTLE',pathId:null,index:null,x:0.2,y:0.2}))),
+        activePlayer:'RED',phase:'WAITING_FOR_ROLL',roll:null,legalMoves:[],
+        allowedCommands:['ROLL','PAUSE'],pending:null,lastAnswer:null,lastAnswerEventId:null,
+        ranking:[],paused:false,abandoned:false,elapsedMillis:100,notice:'',
+        startedAt:'2026-01-01T00:00:00Z'};
+}
 test('replay requests one read-only frame with the seat bearer and validates its identity', async () => {
-    handler = (_req,res) => json(res,200,{gameId:'game-id',version:5,index:2,frameCount:6,
-        frames:[{gameId:'game-id',version:2}]});
+    handler = (_req,res) => json(res,200,{gameId:replayGameId,version:5,index:2,frameCount:6,
+        frames:[replaySnapshot()]});
     const page = await replayFrame(CODE,TOKEN,2);
     assert.equal(page.frames[0].version,2);
     assert.equal(requests[0].url,'/api/rooms/'+CODE+'/replay?index=2');
@@ -385,4 +400,35 @@ test('replay requests one read-only frame with the seat bearer and validates its
     handler = (_req,res) => json(res,403,{errorCode:'UNAUTHORIZED'});
     await assert.rejects(replayFrame(CODE,TOKEN,2),error=>error.status===403);
     assert.equal(requests.length,3);
+});
+
+test('replay rejects malformed envelopes and incomplete or invalid nested snapshots', async () => {
+    const envelope = () => ({gameId:replayGameId,version:5,index:2,frameCount:6,frames:[replaySnapshot()]});
+    const malformed = [
+        p=>{p.gameId='';p.frames[0].gameId='';},
+        p=>{p.gameId='not-a-uuid';p.frames[0].gameId=p.gameId;},
+        p=>{p.frames[0]={gameId:replayGameId,version:2};},
+        p=>{delete p.frames[0].players;},
+        p=>{p.frames[0].players[0].profileId='';},
+        p=>{p.frames[0].cells[0].w=0;},
+        p=>{p.frames[0].tokens[0].owner='GREEN';},
+        p=>{p.frames[0].tokens.pop();},
+        p=>{p.frames[0].tokens[0].pathId='incorrect';},
+        p=>{p.frames[0].legalMoves=[{tokenId:1,destinationState:'HOME_PATH',path:[null],destination:null}];},
+        p=>{p.frames[0].roll={regular:7,kind:'NORMAL',multiplier:null,commonSteps:7,homeSteps:7};},
+        p=>{p.frames[0].lastAnswer={questionId:1,correct:true,correctIndex:0,selectedIndex:1,movementDelta:1};},
+        p=>{p.frames[0].pending={eventId:replayGameId,actor:'RED',type:'QUESTION',requiresAck:false,
+            question:null,opponents:[],eligibleTokenIds:[]};},
+        p=>{p.frames[0].startedAt='not-a-date';},
+        p=>{p.frames[0].allowedCommands=['UNKNOWN'];},
+        p=>{p.frameCount=7;},
+        p=>{p.frames.push(replaySnapshot());}
+    ];
+    for (const corrupt of malformed) {
+        const page=envelope();corrupt(page);
+        handler=(_req,res)=>json(res,200,page);
+        await assert.rejects(replayFrame(CODE,TOKEN,2),e=>e instanceof ApiError&&e.errorCode==='INVALID_RESPONSE');
+    }
+    handler=(_req,res)=>json(res,200,envelope());
+    assert.deepEqual(await replayFrame(CODE,TOKEN,2),envelope());
 });
