@@ -40,6 +40,85 @@ class OnlineServerTest {
             assertNotEquals(receipt.token(),joined.token());
         }
     }
+    @Test void replayRequiresSeatCredentialAndCommittedFinishedGame() throws Exception {
+        String savedCode, savedBearer;
+        GameSnapshot savedFinal;
+        try (Fixture fixture = new Fixture(dir)) {
+            URI address = fixture.server.start(new InetSocketAddress("127.0.0.1", 0));
+            var owner = fixture.register(address, "Owner");
+            var guest = fixture.register(address, "Guest");
+            var seat = fixture.rooms.createRoom(
+                    new OnlineRoomService.LobbySpec(Difficulty.EASY, 2, List.of()),
+                    player(owner.profile(), PlayerColor.RED));
+            var other = fixture.rooms.join(seat.code(), player(guest.profile(), PlayerColor.BLUE));
+            String path = "/api/rooms/" + seat.code() + "/replay";
+            assertEquals(401, send(address, path, "GET", null, null).statusCode());
+            assertEquals(403, send(address, path, "GET", null, owner.token()).statusCode());
+            assertEquals(409, send(address, path, "GET", null, seat.token()).statusCode());
+            fixture.rooms.setReady(seat.code(), seat.token(), true);
+            fixture.rooms.setReady(seat.code(), other.token(), true);
+            OnlineRoom room = fixture.registry.find(seat.code()).orElseThrow();
+            GameEngine engine = fixture.factory.create(room.sessionSpecForStart(owner.profile().profileId()), 71L);
+            room.start(owner.profile().profileId(), engine, Instant.now());
+            assertEquals(409, send(address, path, "GET", null, seat.token()).statusCode());
+            assertEquals(405, send(address, path, "POST", "{}", seat.token()).statusCode());
+            assertEquals(400, send(address, path + "?index=-1", "GET", null, seat.token()).statusCode());
+            var unrelated = fixture.rooms.createRoom(
+                    new OnlineRoomService.LobbySpec(Difficulty.EASY, 2, List.of()),
+                    player(guest.profile(), PlayerColor.RED));
+            assertEquals(403, send(address, path, "GET", null, unrelated.token()).statusCode());
+
+            // A real seeded game, not an injected finish or fabricated snapshot.
+            Random choices = new Random(71);
+            for (int i = 0; i < 5000 && engine.snapshot().phase() != TurnPhase.GAME_FINISHED; i++) {
+                GameSnapshot state = engine.snapshot();
+                PlayerColor actor = state.pending() == null ? state.activePlayer() : state.pending().actor();
+                CommandType type = List.of(CommandType.ACK, CommandType.ANSWER, CommandType.SELECT_OPPONENT,
+                        CommandType.OPPONENT_ROLL, CommandType.SELECT_OPPONENT_TOKEN, CommandType.SELECT_TOKEN,
+                        CommandType.SPECIAL_ROLL, CommandType.ROLL).stream()
+                        .filter(state.allowedCommands()::contains).findFirst().orElseThrow();
+                Integer value = switch (type) {
+                    case ANSWER -> 0;
+                    case SELECT_TOKEN -> state.legalMoves().get(choices.nextInt(state.legalMoves().size())).tokenId();
+                    case SELECT_OPPONENT_TOKEN -> state.pending().eligibleTokenIds().getFirst();
+                    default -> null;
+                };
+                PlayerColor target = type == CommandType.SELECT_OPPONENT ? state.pending().opponents().getFirst() : null;
+                Result result = engine.dispatch(new Command(UUID.randomUUID(), state.version(), actor, type, value, target));
+                assertTrue(result.accepted(), result.message());
+            }
+            GameSnapshot finished = engine.snapshot();
+            assertEquals(TurnPhase.GAME_FINISHED, finished.phase());
+            assertEquals(409, send(address, path, "GET", null, seat.token()).statusCode(), "Not saved yet");
+            fixture.rooms.save(seat.code(), seat.token());
+            long roomVersion = room.roomVersion();
+            Instant activity = room.lastActivity();
+            var first = send(address, path, "GET", null, seat.token());
+            assertEquals(200, first.statusCode(), first.body());
+            var beginning = codec.decode(first.body(), OnlineRoomService.ReplayPage.class);
+            assertEquals(0, beginning.frames().getFirst().version());
+            assertEquals(finished.version() + 1, beginning.frameCount());
+            var last = send(address, path + "?index=" + finished.version(), "GET", null, other.token());
+            assertEquals(200, last.statusCode(), last.body());
+            assertEquals(finished, codec.decode(last.body(), OnlineRoomService.ReplayPage.class).frames().getFirst());
+            assertEquals(400, send(address, path + "?index=" + (finished.version()+1), "GET", null, seat.token()).statusCode());
+            assertEquals(roomVersion, room.roomVersion());
+            assertEquals(activity, room.lastActivity());
+            assertEquals(finished, engine.snapshot());
+            assertFalse(java.nio.file.Files.exists(dir.resolve("Game.csv")), "Replay must not create history");
+            savedCode = seat.code(); savedBearer = seat.token(); savedFinal = finished;
+        }
+        try (Fixture restarted = new Fixture(dir)) {
+            restarted.rooms.restoreSavedRooms();
+            URI address = restarted.server.start(new InetSocketAddress("127.0.0.1", 0));
+            var response = send(address, "/api/rooms/" + savedCode + "/replay?index=" + savedFinal.version(),
+                    "GET", null, savedBearer);
+            assertEquals(200,response.statusCode(),response.body());
+            assertEquals(savedFinal,codec.decode(response.body(), OnlineRoomService.ReplayPage.class).frames().getFirst());
+            assertFalse(java.nio.file.Files.exists(dir.resolve("Game.csv")));
+        }
+    }
+
     @Test void staticAndMalformedRoutesHaveSafeResponses()throws Exception{
         try(Fixture fixture=new Fixture(dir)){
             URI address=fixture.server.start(new InetSocketAddress("127.0.0.1",0));
@@ -205,11 +284,15 @@ class OnlineServerTest {
         final OnlineServer server;
         final OnlineRoomService rooms;
         final RoomRegistry registry;
+        final EngineFactory factory;
         final TournamentService tournaments;
         final OnlineJsonCodec codec=new OnlineJsonCodec();
         Fixture(Path dir) { this(dir, List.of()); }
         Fixture(Path dir, List<Question> bank) { this(dir, bank, new SecureRandom()); }
         Fixture(Path dir, List<Question> bank, SecureRandom random){
+            this(dir, bank, random, () -> {});
+        }
+        Fixture(Path dir, List<Question> bank, SecureRandom random, Runnable beforePublish){
             Clock clock=Clock.systemUTC();
             QuestionRepository questions=new QuestionRepository(){
                 public List<Question> loadAll(){return bank;}
@@ -217,11 +300,11 @@ class OnlineServerTest {
             };
             LearningAnalyticsService learning=new LearningAnalyticsService(dir.resolve("learning.sqlite"));
             AchievementService achievements=new AchievementService(dir.resolve("learning.sqlite"),clock);
-            EngineFactory factory=new EngineFactory(questions,clock,System::nanoTime,learning);
+            factory=new EngineFactory(questions,clock,System::nanoTime,learning);
             tournaments=new TournamentService(dir.resolve("tournaments"),factory,achievements);
             SavedGameRepository saves=new SavedGameRepository(dir.resolve("room-journals"));
             SavedGameRepository checkpoints=new SavedGameRepository(dir.resolve("checkpoints"));
-            RoomPersistence persistence=new RoomPersistence(dir.resolve("rooms"),saves,factory);
+            RoomPersistence persistence=new RoomPersistence(dir.resolve("rooms"),saves,factory,beforePublish);
             RoomAuthenticator auth=new RoomAuthenticator(random,clock);
             registry=new RoomRegistry(random,persistence);
             SessionEventCoordinator coordinator=new SessionEventCoordinator(learning,achievements,
