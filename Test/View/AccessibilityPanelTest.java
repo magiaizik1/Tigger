@@ -256,6 +256,42 @@ class AccessibilityPanelTest {
     }
 
     @Test
+    void profileSwitchInvalidatesOlderSaveEvenWhileAnotherSaveIsPending() throws Exception {
+        var first = new java.util.concurrent.CompletableFuture<Void>();
+        var second = new java.util.concurrent.CompletableFuture<Void>();
+        var ref = new java.util.concurrent.atomic.AtomicReference<AccessibilityPanel>();
+        AccessProfile next = new AccessProfile(125, 125, ColorMode.PROTAN,
+                false, false, false, true, false, TimingMode.STANDARD);
+        SwingUtilities.invokeAndWait(() -> {
+            AccessibilityPanel panel = new AccessibilityPanel(AccessProfile.defaults());
+            ref.set(panel);
+            panel.setCancelAction(() -> {});
+            panel.setAsyncApplyAction(profile -> first);
+            chooseCustom(panel);
+            find(panel, "apply", JButton.class).doClick(0);
+            panel.setProfile(next);
+            assertEquals(next, panel.getProfile());
+            assertTrue(find(panel, "apply", JButton.class).isEnabled());
+            panel.setAsyncApplyAction(profile -> second);
+            chooseCustom(panel);
+            find(panel, "apply", JButton.class).doClick(0);
+            assertFalse(find(panel, "apply", JButton.class).isEnabled());
+        });
+        first.complete(null);
+        SwingUtilities.invokeAndWait(() -> {
+            AccessibilityPanel panel = ref.get();
+            assertFalse(find(panel, "apply", JButton.class).isEnabled(), "Earlier success must not unlock the newer save");
+        });
+        second.completeExceptionally(new Model.StorageException("Current save failed"));
+        SwingUtilities.invokeAndWait(() -> {
+            AccessibilityPanel panel = ref.get();
+            assertTrue(find(panel, "applyFeedback", JTextArea.class).getText().contains("Current save failed"));
+            find(panel, "cancel", JButton.class).doClick(0);
+            assertEquals(next, panel.getProfile(), "Old save must not overwrite the replacement baseline");
+        });
+    }
+
+    @Test
     void largeFontsKeepLabelsAndIconsUnclipped() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             AccessibilityPanel panel = new AccessibilityPanel(AccessProfile.defaults());
