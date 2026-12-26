@@ -173,6 +173,17 @@ export async function request(path, method = 'GET', body = null, token = null, o
             }
         }
         if (scope.signal.aborted) throw abortError();
+        // Public room/command replies may carry the same presentation contract
+        // as replay, including an authorized conflict snapshot.
+        if ((response.ok || response.status === 409) && /^\/api\/rooms(?:\/|$)/.test(url.pathname)) {
+            for (const game of [payload?.game, payload?.room?.game, payload?.snapshot]) {
+                if (game != null && !validSnapshotPresentation(game)) {
+                    throw new ApiError('The server returned invalid game presentation data.', {
+                        status: response.status, errorCode: 'INVALID_RESPONSE'
+                    });
+                }
+            }
+        }
         if (!response.ok) throw httpError(response, payload);
         if (payload === undefined) throw new ApiError('The server did not return JSON.', {
             status: response.status, errorCode: 'INVALID_RESPONSE'
@@ -196,8 +207,10 @@ export async function replayFrame(code, token, index = 0, options = {}, transpor
             || !validVersion(index) || index > 2147483647 || !token)
         throw new TypeError('Invalid replay request.');
     validateToken(token);
+    if (options.signal?.aborted) throw abortError();
     const page = await transport('/api/rooms/' + code + '/replay?index=' + index,
         'GET', null, token, options);
+    if (options.signal?.aborted) throw abortError();
     if (!page || !replayId(page.gameId) || !validVersion(page.version) || page.version >= 2147483647
             || !Number.isSafeInteger(page.frameCount) || page.frameCount !== page.version + 1
             || page.index !== index || index >= page.frameCount
@@ -214,6 +227,8 @@ export async function replayFrame(code, token, index = 0, options = {}, transpor
 const replayId = value => typeof value === 'string'
     && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 const replayObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const replayFields = (value, fields) => replayObject(value)
+    && Object.keys(value).length === fields.length && fields.every(field => Object.hasOwn(value, field));
 const replayText = value => typeof value === 'string' && value.trim().length > 0;
 const replayList = (value, valid) => Array.isArray(value) && value.every(valid);
 const replayColor = value => ['RED','BLUE','GREEN','YELLOW'].includes(value);
@@ -225,8 +240,45 @@ const replayPosition = value => replayObject(value) && replayText(value.pathId) 
 const replayDie = value => Number.isInteger(value) && value >= 1 && value <= 6;
 const replayAnswerIndex = value => validVersion(value) && value < 4;
 
+// Mirror the public LastRollDto and SaveStatusDto contracts. Legacy snapshots
+// omit both fields; neither a legal roll nor a final phase implies a receipt.
+export function validSnapshotPresentation(game) {
+    if (!replayObject(game)) return false;
+    const hasRoll = Object.hasOwn(game, 'lastRoll');
+    const hasStatus = Object.hasOwn(game, 'saveStatus');
+    if (!hasRoll && !hasStatus) return true;
+    if (!hasRoll || !hasStatus || !replayId(game.gameId) || !validVersion(game.version)) return false;
+    const last = game.lastRoll;
+    if (last !== null) {
+        if (!replayFields(last, ['eventId','version','actor','commandType','diceDifficulty','roll'])
+                || !replayId(last.eventId) || !validVersion(last.version)
+                || last.version === 0 || last.version > game.version
+                || !replayColor(last.actor) || !Array.isArray(game.players)
+                || !game.players.some(p => p?.color === last.actor)
+                || !replayDifficulty(last.diceDifficulty)
+                || !['ROLL','SPECIAL_ROLL','OPPONENT_ROLL'].includes(last.commandType)) return false;
+        const other = last.commandType === 'OPPONENT_ROLL';
+        if (last.diceDifficulty !== (other ? 'EASY' : game.difficulty)) return false;
+        const roll = last.roll, special = last.commandType === 'SPECIAL_ROLL';
+        if (!replayFields(roll, ['regular','multiplier','kind','commonSteps','homeSteps'])
+                || !replayDie(roll.regular)
+                || roll.kind !== (special ? 'SPECIAL' : 'NORMAL')) return false;
+        const usesMultiplier = special || last.diceDifficulty !== 'EASY';
+        if (usesMultiplier ? !replayDie(roll.multiplier)
+                || (!special && last.diceDifficulty === 'MEDIUM' && roll.multiplier > 3)
+                : roll.multiplier !== null) return false;
+        if (roll.homeSteps !== roll.regular
+                || roll.commonSteps !== (usesMultiplier ? roll.regular * (roll.multiplier - 1) : roll.regular))
+            return false;
+    }
+    const status = game.saveStatus;
+    return status === null || (replayFields(status, ['gameId','version','state']) && replayId(status.gameId)
+            && status.gameId === game.gameId && status.version === game.version
+            && ['PENDING','ERROR','SUCCESS'].includes(status.state));
+}
+
 function validReplaySnapshot(value) {
-    if (!replayObject(value) || !replayId(value.gameId) || !validVersion(value.version)
+    if (!validSnapshotPresentation(value) || !replayId(value.gameId) || !validVersion(value.version)
             || !replayDifficulty(value.difficulty)
             || !['WAITING_FOR_ROLL','WAITING_FOR_SELECTION','RESOLVING','WAITING_FOR_EVENT','GAME_FINISHED'].includes(value.phase)
             || typeof value.paused !== 'boolean' || typeof value.abandoned !== 'boolean'
@@ -281,7 +333,8 @@ function validReplaySnapshot(value) {
     const q=pending.question;
     return q===null ? pending.type!=='QUESTION'||pending.requiresAck
         : pending.type==='QUESTION' && replayObject(q) && validVersion(q.id) && q.id>0 && replayText(q.topic)
-            && replayDifficulty(q.difficulty) && replayText(q.text) && replayList(q.options,replayText) && q.options.length===4;
+            && replayDifficulty(q.difficulty) && replayText(q.text) && replayList(q.options,replayText) && q.options.length===4
+            && !Object.hasOwn(q, 'correctIndex');
 }
 
 function validVersion(value) {
@@ -292,7 +345,8 @@ function validVersion(value) {
 export function isNewerRoomSnapshot(snapshot, roomVersion, gameVersion) {
     if (!snapshot || !validVersion(snapshot.roomVersion)
             || !validVersion(roomVersion) || !validVersion(gameVersion)
-            || (snapshot.game != null && !validVersion(snapshot.game.version))) return false;
+            || (snapshot.game != null && (!validVersion(snapshot.game.version)
+                || !validSnapshotPresentation(snapshot.game)))) return false;
     const nextGameVersion = snapshot.game?.version ?? 0;
     return snapshot.roomVersion >= roomVersion && nextGameVersion >= gameVersion
         && (snapshot.roomVersion > roomVersion || nextGameVersion > gameVersion);
@@ -300,7 +354,7 @@ export function isNewerRoomSnapshot(snapshot, roomVersion, gameVersion) {
 
 /** Commands return a GameSnapshot, not a RoomSnapshot; a different game is never a newer turn. */
 export function isNewerGameSnapshot(snapshot, current) {
-    return !!snapshot?.gameId && snapshot.gameId === current?.gameId
+    return !!snapshot?.gameId && validSnapshotPresentation(snapshot) && snapshot.gameId === current?.gameId
         && validVersion(snapshot.version) && validVersion(current.version)
         && snapshot.version > current.version;
 }
@@ -311,7 +365,8 @@ function validateRoomSnapshot(snapshot, code) {
             || !Object.hasOwn(snapshot, 'game')
             || snapshot.started !== (snapshot.game !== null)
             || (snapshot.game !== null && (typeof snapshot.game.gameId !== 'string'
-                || !snapshot.game.gameId || !validVersion(snapshot.game.version)))) {
+                || !snapshot.game.gameId || !validVersion(snapshot.game.version)
+                || !validSnapshotPresentation(snapshot.game)))) {
         throw new ApiError('The server returned an invalid room snapshot.', {
             errorCode: 'INVALID_RESPONSE', status: 200
         });
