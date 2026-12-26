@@ -148,7 +148,7 @@ public final class OnlineServer implements AutoCloseable {
                 if(path==null || path.contains("%") || path.contains("\\") || path.contains("//")
                         || Arrays.asList(path.split("/")).contains("..")) throw new HttpFailure(400,"INVALID_INPUT");
                 if(!path.startsWith("/api/")) { staticFile(exchange,path);return; }
-                if(exchange.getRequestURI().getRawQuery()!=null && !path.endsWith("/events"))
+                if(exchange.getRequestURI().getRawQuery()!=null && !path.endsWith("/events") && !path.endsWith("/replay"))
                     throw new HttpFailure(400,"INVALID_INPUT");
                 Object output=route(exchange,path.split("/"));
                 if(output==null) exchange.sendResponseHeaders(204,-1);
@@ -206,6 +206,14 @@ public final class OnlineServer implements AutoCloseable {
             if(!pollSlots.tryAcquire())throw new HttpFailure(429,"RATE_LIMITED");
             try{return stream.awaitChange(code,token,versions[0],versions[1],Duration.ofSeconds(20));}
             finally{pollSlots.release();}
+        }
+        if(action.equals("replay")){
+            requireMethod(method,"GET");
+            String query=x.getRequestURI().getRawQuery();
+            if(query!=null && !query.matches("index=(0|[1-9][0-9]{0,9})"))
+                throw new HttpFailure(400,"INVALID_INPUT");
+            int index=query==null?0:Integer.parseInt(query.substring(6));
+            return rooms.replay(code,token,index,replays);
         }
         if(action.equals("learning-report")){requireMethod(method,"GET");return learning.report(rooms.profileId(code,token));}
         requireMethod(method,"POST");

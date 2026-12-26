@@ -17,7 +17,7 @@ public final class OnlineJsonCodec {
             CellDto.class, TokenDto.class, PlayerDto.class, RollDto.class, MoveDto.class,
             QuestionDto.class, AnswerDto.class, PendingDto.class, GameEvent.class, GameSnapshot.class,
             BoardPosition.class, OnlineRoomService.LobbySpec.class, OnlineRoomService.JoinReceipt.class,
-            OnlineRoomService.RoomSnapshot.class, WebProfileSessionService.ProfileReceipt.class,
+            OnlineRoomService.RoomSnapshot.class, OnlineRoomService.ReplayPage.class, WebProfileSessionService.ProfileReceipt.class,
             Profile.class, Achievement.class, PracticeSnapshot.class, PracticeResult.class,
             TutorialState.class, TournamentMatch.class, TournamentSnapshot.class,
             SourceRef.class, TopicStats.class, LearningReport.class, TutorRequest.class, TutorReply.class,

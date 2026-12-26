@@ -62,7 +62,7 @@ public final class WebLauncher implements AutoCloseable {
         // history file (README, data storage). Separate working dirs remain isolated.
         SessionEventCoordinator coordinator=new SessionEventCoordinator(learning,achievements,
                 new CsvGameHistoryRepository(Path.of("Game.csv"),ZoneOffset.UTC),checkpoints,tournamentResults(tournaments),io);
-        OnlineRoomService rooms=new OnlineRoomService(registry,factory,auth,coordinator,tournaments,persistence);
+        OnlineRoomService rooms=new OnlineRoomService(registry,factory,auth,coordinator,tournaments,persistence,checkpoints);
         try{
             // Terminal rooms do not reattach a live engine. Recover their
             // unfinished effects from the durable coordinator checkpoints.

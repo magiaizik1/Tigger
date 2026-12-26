@@ -190,6 +190,100 @@ export async function request(path, method = 'GET', body = null, token = null, o
     }
 }
 
+/** Fetch one bounded replay frame using the room seat bearer (never a profile token). */
+export async function replayFrame(code, token, index = 0, options = {}, transport = request) {
+    if (typeof code !== 'string' || !/^[A-Z0-9]{6,8}$/.test(code)
+            || !validVersion(index) || index > 2147483647 || !token)
+        throw new TypeError('Invalid replay request.');
+    validateToken(token);
+    const page = await transport('/api/rooms/' + code + '/replay?index=' + index,
+        'GET', null, token, options);
+    if (!page || !replayId(page.gameId) || !validVersion(page.version) || page.version >= 2147483647
+            || !Number.isSafeInteger(page.frameCount) || page.frameCount !== page.version + 1
+            || page.index !== index || index >= page.frameCount
+            || !Array.isArray(page.frames) || page.frames.length !== 1
+            || !validReplaySnapshot(page.frames[0])
+            || page.frames[0].gameId !== page.gameId || page.frames[0].version !== index) {
+        throw new ApiError('Invalid replay response.', {errorCode:'INVALID_RESPONSE'});
+    }
+    return page;
+}
+
+// An API consumer may render a frame without mounting game.js. Validate the
+// complete public snapshot contract here, including all nested render data.
+const replayId = value => typeof value === 'string'
+    && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+const replayObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const replayText = value => typeof value === 'string' && value.trim().length > 0;
+const replayList = (value, valid) => Array.isArray(value) && value.every(valid);
+const replayColor = value => ['RED','BLUE','GREEN','YELLOW'].includes(value);
+const replayDifficulty = value => ['EASY','MEDIUM','HARD'].includes(value);
+const replayState = value => ['CASTLE','COMMON_PATH','HOME_PATH','FINISHED'].includes(value);
+const replayOnPath = value => ['COMMON_PATH','HOME_PATH'].includes(value);
+const replayUnit = value => Number.isFinite(value) && value >= 0 && value <= 1;
+const replayPosition = value => replayObject(value) && replayText(value.pathId) && validVersion(value.squareIndex);
+const replayDie = value => Number.isInteger(value) && value >= 1 && value <= 6;
+const replayAnswerIndex = value => validVersion(value) && value < 4;
+
+function validReplaySnapshot(value) {
+    if (!replayObject(value) || !replayId(value.gameId) || !validVersion(value.version)
+            || !replayDifficulty(value.difficulty)
+            || !['WAITING_FOR_ROLL','WAITING_FOR_SELECTION','RESOLVING','WAITING_FOR_EVENT','GAME_FINISHED'].includes(value.phase)
+            || typeof value.paused !== 'boolean' || typeof value.abandoned !== 'boolean'
+            || !validVersion(value.elapsedMillis) || typeof value.notice !== 'string'
+            || typeof value.startedAt !== 'string' || !Number.isFinite(Date.parse(value.startedAt))
+            || !['activePlayer','roll','pending','lastAnswer','lastAnswerEventId'].every(key => Object.hasOwn(value,key))
+            || !(value.activePlayer === null || replayColor(value.activePlayer))) return false;
+
+    if (!replayList(value.players,p=>replayObject(p) && replayId(p.profileId) && replayText(p.name)
+            && replayColor(p.color) && ['HUMAN','BOT'].includes(p.kind)
+            && replayText(p.avatarId) && replayText(p.tokenStyle) && validVersion(p.finishedTokens)
+            && p.finishedTokens <= 4) || value.players.length < 2 || value.players.length > 4) return false;
+    const colors = new Set(value.players.map(p=>p.color));
+    if (colors.size !== value.players.length || new Set(value.players.map(p=>p.profileId)).size !== colors.size
+            || (value.activePlayer !== null && !colors.has(value.activePlayer))) return false;
+
+    if (!replayList(value.cells,c=>replayObject(c) && replayText(c.pathId) && validVersion(c.index)
+            && ['NORMAL','START','SAFE','ARROW','QUESTION','SURPRISE','HOME'].includes(c.type)
+            && (c.owner === null || replayColor(c.owner))
+            && (c.type === 'QUESTION' ? replayDifficulty(c.questionDifficulty) : c.questionDifficulty === null)
+            && [c.x,c.y,c.w,c.h].every(replayUnit) && c.w > 0 && c.h > 0
+            && c.x+c.w <= 1.000000001 && c.y+c.h <= 1.000000001) || !value.cells.length) return false;
+    if (!replayList(value.tokens,t=>replayObject(t) && validVersion(t.tokenId) && colors.has(t.owner)
+            && replayState(t.state) && replayUnit(t.x) && replayUnit(t.y)
+            && (replayOnPath(t.state) ? replayText(t.pathId) && validVersion(t.index)
+                : t.pathId === null && t.index === null)) || value.tokens.length !== 4 * colors.size
+            || new Set(value.tokens.map(t=>t.tokenId)).size !== value.tokens.length
+            || [...colors].some(color=>value.tokens.filter(t=>t.owner===color).length!==4)) return false;
+    if (!replayList(value.legalMoves,m=>replayObject(m) && validVersion(m.tokenId)
+            && value.tokens.some(t=>t.tokenId===m.tokenId) && replayState(m.destinationState)
+            && replayList(m.path,replayPosition)
+            && (replayOnPath(m.destinationState) ? replayPosition(m.destination) : m.destination === null))
+            || !replayList(value.allowedCommands,c=>['ROLL','SPECIAL_ROLL','SELECT_TOKEN','ANSWER','SELECT_OPPONENT',
+                'OPPONENT_ROLL','SELECT_OPPONENT_TOKEN','ACK','PAUSE','RESUME','ABANDON'].includes(c))
+            || !replayList(value.ranking,c=>colors.has(c)) || new Set(value.ranking).size!==value.ranking.length) return false;
+    const roll = value.roll;
+    if (roll !== null && !(replayObject(roll) && replayDie(roll.regular) && ['NORMAL','SPECIAL'].includes(roll.kind)
+            && validVersion(roll.commonSteps) && validVersion(roll.homeSteps)
+            && (roll.multiplier===null ? roll.kind==='NORMAL' : replayDie(roll.multiplier)))) return false;
+    const answer=value.lastAnswer;
+    if (answer === null ? value.lastAnswerEventId !== null : !(replayId(value.lastAnswerEventId)
+            && replayObject(answer) && validVersion(answer.questionId) && answer.questionId>0
+            && replayAnswerIndex(answer.selectedIndex) && replayAnswerIndex(answer.correctIndex)
+            && answer.correct === (answer.selectedIndex===answer.correctIndex) && Number.isSafeInteger(answer.movementDelta))) return false;
+    const pending=value.pending;
+    if (pending === null) return true;
+    if (!replayObject(pending) || !replayId(pending.eventId) || !colors.has(pending.actor)
+            || typeof pending.requiresAck !== 'boolean'
+            || !(pending.type===null ? pending.requiresAck : ['QUESTION','OPPONENT_SELECTION','OPPONENT_ROLL',
+                'OPPONENT_TOKEN_SELECTION','SPECIAL_TURN'].includes(pending.type))
+            || !replayList(pending.opponents,c=>colors.has(c)) || !replayList(pending.eligibleTokenIds,validVersion)) return false;
+    const q=pending.question;
+    return q===null ? pending.type!=='QUESTION'||pending.requiresAck
+        : pending.type==='QUESTION' && replayObject(q) && validVersion(q.id) && q.id>0 && replayText(q.topic)
+            && replayDifficulty(q.difficulty) && replayText(q.text) && replayList(q.options,replayText) && q.options.length===4;
+}
+
 function validVersion(value) {
     return Number.isSafeInteger(value) && value >= 0;
 }
