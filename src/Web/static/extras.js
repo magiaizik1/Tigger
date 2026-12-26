@@ -333,6 +333,19 @@ function readButton(parent, text) {
     button(parent, 'Read aloud', () => narrate(typeof text === 'function' ? text() : text));
 }
 
+// Reuse the shell's settings lifecycle and profile-scoped preferences rather
+// than mounting another editor or implicitly submitting a profile draft.
+function accessibilityShortcut(parent, ctx) {
+    const doc = parent.ownerDocument;
+    const trigger = doc.getElementById('access-button');
+    if (!trigger) return;
+    button(parent, 'Accessibility settings', () => {
+        if (!ctx.alive() || ctx.busy || !trigger.isConnected || trigger.disabled) return;
+        if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
+        else doc.getElementById('access-settings')?.querySelector('input,select,button')?.focus();
+    });
+}
+
 export function renderAchievements(root, achievements) {
     if (!list(achievements)) throw new TypeError('Achievements must be an array.');
     root.replaceChildren();
@@ -376,6 +389,7 @@ export function mountProfile(root, api, onSelected) {
             avatar.addEventListener('change', previewSelection);
             style.addEventListener('change', previewSelection);
             previewSelection();
+            accessibilityShortcut(section, ctx);
             ranked = (profile?.preferredTopics ?? []).filter(t => topics.some(row => row.id === t && row.available));
             if (profile) {
                 const picker = element(form, 'div');
@@ -806,8 +820,10 @@ export function mountTutorial(root, api, onFinish) {
                 }
                 if (allowed.has('ACK')) button(row,'Next',() => void step(null,'ACK'),{key:'answer-continue'});
                 if (!state.completed && ['SETUP','ACCESSIBILITY'].includes(state.step)) {
-                    if (state.step === 'ACCESSIBILITY')
-                        element(section,'p','Use the accessibility settings in the menu to change text size, colors, motion and reading preferences.');
+                    if (state.step === 'ACCESSIBILITY') {
+                        element(section,'p','Use accessibility settings to change text size, colors, motion and reading preferences.');
+                        accessibilityShortcut(section, ctx);
+                    }
                     button(row,'Next',() => void step('NEXT'));
                 }
             }
@@ -901,6 +917,16 @@ export function mountTournament(root, api, onMatch) {
     function accessLost(error) {
         return authFailure(error) || error?.status === 404 || error?.status === 410;
     }
+    function discardTournamentAccess() {
+        // A denied snapshot invalidates previously rendered controls and room
+        // details. Keep the authenticated profile, but discard this bracket.
+        if (current) {
+            putStorage(inviteKey(current.tournamentId), null);
+            putStorage(storageKey(), null);
+        }
+        setup();
+        announce(ctx,'Tournament access was lost. Reopen it to continue.');
+    }
     async function pollOnce() {
         poll = null;
         if (!pollingAllowed || !current || !ctx.alive()) return;
@@ -919,8 +945,7 @@ export function mountTournament(root, api, onMatch) {
         } catch (error) {
             if (stillCurrent()) {
                 if (accessLost(error)) {
-                    stopPoll();
-                    announce(ctx,'Tournament access was lost. Reopen it to continue.');
+                    discardTournamentAccess();
                 } else {
                     // Transient or malformed responses do not end polling.
                     // Retry-After can influence the delay within a bounded range.
@@ -958,7 +983,7 @@ export function mountTournament(root, api, onMatch) {
         const id = current.tournamentId;
         void ctx.run(async () => accept(await ctx.request('/api/tournaments/' + id),id),
             {message:'Refreshing tournament…',onError:error => {
-                if (accessLost(error)) stopPoll();
+                if (accessLost(error)) discardTournamentAccess();
             }});
     }
     function join(id, code) {
@@ -1055,7 +1080,8 @@ export function mountTournament(root, api, onMatch) {
             await receiveRoom(receipt,match);
         },{message:create ? 'Creating match room…' : 'Joining match room…',
             onError:error => {
-                if (uncertain(error)) announce(ctx,'The room request may have reached the server. Refresh the bracket or reconnect from the lobby before retrying.');
+                if (accessLost(error)) discardTournamentAccess();
+                else if (uncertain(error)) announce(ctx,'The room request may have reached the server. Refresh the bracket or reconnect from the lobby before retrying.');
             }});
     }
     function draw() {
