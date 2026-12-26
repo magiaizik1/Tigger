@@ -150,6 +150,68 @@ public final class BonusContracts {
         }
     }
 
+    /**
+     * Latest committed physical throw, independent of the roll used for legal movement.
+     * Its version is the version at which the DICE event happened, not the version
+     * of a subsequent snapshot. In particular, an opponent throw uses its own EASY
+     * dice difficulty even in a MEDIUM or HARD session.
+     */
+    public record LastRollDto(UUID eventId, long version, PlayerColor actor,
+                              CommandType commandType, Difficulty diceDifficulty, RollDto roll) {
+        public LastRollDto {
+            required(eventId, "Dice event ID");
+            if (version <= 0) throw new IllegalArgumentException("Dice event version must be positive.");
+            required(actor, "Dice actor");
+            required(commandType, "Dice command");
+            required(diceDifficulty, "Dice difficulty");
+            required(roll, "Dice result");
+            switch (commandType) {
+                case ROLL -> {
+                    if (roll.kind() != RollKind.NORMAL)
+                        throw new IllegalArgumentException("A regular roll requires normal dice.");
+                }
+                case SPECIAL_ROLL -> {
+                    if (roll.kind() != RollKind.SPECIAL)
+                        throw new IllegalArgumentException("A special roll requires UltraBoost.");
+                }
+                case OPPONENT_ROLL -> {
+                    if (roll.kind() != RollKind.NORMAL || diceDifficulty != Difficulty.EASY)
+                        throw new IllegalArgumentException("An opponent roll uses only the regular die.");
+                }
+                default -> throw new IllegalArgumentException("Only a dice command can produce a dice event.");
+            }
+            // Validate against the existing model instead of duplicating its dice rules.
+            // No RNG or game state is involved, and the original RollDto is retained.
+            DiceRollResult model = new DiceRollResult(diceDifficulty, roll.regular(), roll.multiplier(), roll.kind());
+            if (roll.commonSteps() != model.getCommonPathSteps() || roll.homeSteps() != model.getHomePathSteps()) {
+                throw new IllegalArgumentException("Dice movement values do not match the model result.");
+            }
+        }
+    }
+
+    public enum SaveState { PENDING, ERROR, SUCCESS }
+
+    /**
+     * Evidence reported by the persistence layer for exactly one game/version.
+     * No file paths, credentials, or internal exception details are transported.
+     * A missing receipt is unconfirmed; game completion alone proves nothing.
+     */
+    public record SaveStatusDto(UUID gameId, long version, SaveState state) {
+        public SaveStatusDto {
+            required(gameId, "Save game ID");
+            nonnegative(version, "Save version");
+            required(state, "Save state");
+        }
+
+        public boolean matches(UUID id, long expectedVersion) {
+            return gameId.equals(id) && version == expectedVersion;
+        }
+
+        public boolean confirmedFor(UUID id, long expectedVersion) {
+            return state == SaveState.SUCCESS && matches(id, expectedVersion);
+        }
+    }
+
     public record MoveDto(int tokenId, List<BoardPosition> path, BoardPosition destination,
                           TokenState destinationState) {
         public MoveDto {
@@ -220,7 +282,23 @@ public final class BonusContracts {
                                TurnPhase phase, RollDto roll, List<MoveDto> legalMoves,
                                Set<CommandType> allowedCommands, PendingDto pending, AnswerDto lastAnswer,
                                UUID lastAnswerEventId, List<PlayerColor> ranking, boolean paused,
-                               boolean abandoned, long elapsedMillis, String notice, Instant startedAt) {
+                               boolean abandoned, long elapsedMillis, String notice, Instant startedAt,
+                               LastRollDto lastRoll, SaveStatusDto saveStatus) {
+        /**
+         * Source-compatible constructor for existing producers and fixtures.
+         * Missing presentation data is never inferred from a legal roll or a final phase.
+         */
+        public GameSnapshot(UUID gameId, long version, Difficulty difficulty, List<PlayerDto> players,
+                            List<CellDto> cells, List<TokenDto> tokens, PlayerColor activePlayer,
+                            TurnPhase phase, RollDto roll, List<MoveDto> legalMoves,
+                            Set<CommandType> allowedCommands, PendingDto pending, AnswerDto lastAnswer,
+                            UUID lastAnswerEventId, List<PlayerColor> ranking, boolean paused,
+                            boolean abandoned, long elapsedMillis, String notice, Instant startedAt) {
+            this(gameId, version, difficulty, players, cells, tokens, activePlayer, phase, roll,
+                    legalMoves, allowedCommands, pending, lastAnswer, lastAnswerEventId, ranking,
+                    paused, abandoned, elapsedMillis, notice, startedAt, null, null);
+        }
+
         public GameSnapshot {
             required(gameId, "Game ID"); nonnegative(version, "Version"); required(difficulty, "Difficulty");
             required(phase, "Turn phase"); required(startedAt, "Start time");
@@ -234,6 +312,24 @@ public final class BonusContracts {
             if ((lastAnswer == null) != (lastAnswerEventId == null)) {
                 throw new IllegalArgumentException("Answer feedback requires its stable event ID.");
             }
+            if (lastRoll != null) {
+                if (lastRoll.version() > version)
+                    throw new IllegalArgumentException("Dice event cannot be newer than its snapshot.");
+                if (lastRoll.commandType() != CommandType.OPPONENT_ROLL && lastRoll.diceDifficulty() != difficulty)
+                    throw new IllegalArgumentException("Dice difficulty must match the session for a turn roll.");
+                PlayerColor diceActor = lastRoll.actor();
+                if (players.stream().noneMatch(player -> player.color() == diceActor))
+                    throw new IllegalArgumentException("Dice actor must be a session participant.");
+            }
+            if (saveStatus != null && !saveStatus.matches(gameId, version))
+                throw new IllegalArgumentException("Save status must identify this exact game version.");
+        }
+
+        /** Attach only current, authoritative storage evidence without changing game state. */
+        public GameSnapshot withSaveStatus(SaveStatusDto status) {
+            return new GameSnapshot(gameId, version, difficulty, players, cells, tokens, activePlayer,
+                    phase, roll, legalMoves, allowedCommands, pending, lastAnswer, lastAnswerEventId,
+                    ranking, paused, abandoned, elapsedMillis, notice, startedAt, lastRoll, status);
         }
     }
 
