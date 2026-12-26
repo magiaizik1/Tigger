@@ -103,3 +103,38 @@ test('standalone tutor requires an event and ignores replies after switching eve
     assert.equal(root.querySelectorAll('article').length, 0);
     assert.equal(input.disabled, false);
 });
+
+test('a mismatched tutor reply stays private and retry restores cited follow-ups', async () => {
+    const root = new Element('section');
+    const requests = [];
+    const tutor = mountTutor(root, async request => {
+        requests.push(request);
+        if (requests.length === 1) {
+            return {conversationId:'other', answer:'Private', sources:[], followUps:['Wrong prompt']};
+        }
+        return {conversationId:request.conversationId, answer:'Use the Product Backlog.',
+            sources:[{fileName:'Lecture09.pdf', page:47, heading:'Change Management and Agile Methods'}],
+            followUps:['Example?']};
+    });
+    tutor.open('confirmed');
+    const [input] = root.querySelectorAll('input');
+    const submit = () => root.querySelectorAll('form')[0].listeners.submit({preventDefault() {}});
+    input.value = 'Where do changes go?';
+    submit();
+    submit();
+    await Promise.resolve();
+    assert.equal(requests.length, 1);
+    assert.equal(root.querySelectorAll('article').length, 0);
+    assert.match(root.querySelectorAll('p').find(p => p.role === 'status').textContent, /retry/);
+    assert.equal(input.value, 'Where do changes go?');
+    assert.equal(input.disabled, false);
+    submit();
+    await Promise.resolve();
+    assert.deepEqual(requests[1], requests[0]);
+    const [reply] = root.querySelectorAll('article');
+    assert.deepEqual(reply.querySelectorAll('p').map(p => p.textContent),
+        ['Use the Product Backlog.', 'Lecture09.pdf, p. 47 — Change Management and Agile Methods']);
+    reply.querySelectorAll('button')[0].click();
+    await Promise.resolve();
+    assert.deepEqual(requests[2], {...requests[0], eventId:'confirmed', message:'Example?'});
+});

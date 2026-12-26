@@ -62,6 +62,57 @@ class TournamentServiceTest {
         return service.recordResult(id, m.matchId(), game, m.profileIds());
     }
 
+    @Test void fivePlayerBracketSurvivesRestartAndDuplicateDeliveryAfterEveryRound() {
+        Fixture f = fixture();
+        var players = entrants(5);
+        var state = f.service.create(players, Difficulty.MEDIUM);
+        UUID id = state.tournamentId();
+        var service = f.service;
+        var seeds = ids(players);
+        // Five entrants: seeds 1, 2 and 3 receive byes. Reverse every
+        // two-player result: 5 defeats 4 and 1; 3 defeats 2 and then 5.
+        var expectedMatches = List.of(
+                List.of(seeds.get(3), seeds.get(4)),
+                List.of(seeds.get(0), seeds.get(4)),
+                List.of(seeds.get(1), seeds.get(2)),
+                List.of(seeds.get(4), seeds.get(2)));
+        for (int played = 0; played < 4; played++) {
+            var match = service.nextMatch(id).orElseThrow();
+            assertEquals(expectedMatches.get(played), match.profileIds());
+            UUID game = UUID.randomUUID();
+            service.bindGame(id, match.matchId(), game);
+            var ranking = match.profileIds().reversed();
+            state = service.recordResult(id, match.matchId(), game, ranking);
+            service = new TournamentService(f.storage, f.factory, f.achievements);
+            assertEquals(state, service.get(id));
+            assertEquals(state, service.recordResult(id, match.matchId(), game, ranking));
+            assertEquals(played + 1, service.get(id).matches().stream()
+                    .filter(m -> m.finished() && m.gameId() != null).count());
+            if (played < 3) {
+                assertEquals(TournamentStatus.IN_PROGRESS, state.status());
+                for (UUID profileId : seeds) {
+                    assertTrue(f.achievements.list(profileId).stream()
+                            .noneMatch(a -> a.id().equals("tournament_champion")),
+                            "No champion award before the final");
+                }
+            }
+        }
+        assertTrue(service.nextMatch(id).isEmpty());
+        assertEquals(TournamentStatus.FINISHED, state.status());
+        // Champion (3), finalist (5), semifinal losers in seed order (1, 2),
+        // and the first-round loser (4).
+        UUID champion = seeds.get(2);
+        assertEquals(List.of(champion, seeds.get(4), seeds.get(0), seeds.get(1), seeds.get(3)),
+                state.finalRanking());
+        assertEquals(3, state.matches().stream().filter(m -> m.gameId() == null).count());
+        for (UUID profileId : seeds) {
+            assertEquals(profileId.equals(champion) ? 1L : 0L,
+                    f.achievements.list(profileId).stream()
+                            .filter(a -> a.id().equals("tournament_champion")).count(),
+                    "Champion award must belong only to the expected winner: " + profileId);
+        }
+    }
+
     @Test void allEntrantCountsProduceExactlyNMinusOneGamesAndFullRanking() {
         Fixture f = fixture();
         for (int count = 4; count <= 8; count++) {

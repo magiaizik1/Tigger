@@ -82,6 +82,28 @@ class AchievementServiceTest {
         return achievements.list(profile).stream().map(Achievement::id).collect(Collectors.toSet());
     }
 
+    @Test void pendingAwardsSurviveRestartAndSettleSeparatelyForEachPlayer() {
+        UUID game = UUID.randomUUID();
+        UUID opponent = UUID.randomUUID();
+        gameAnswer(attempt(profileId, game, TopicId.REVIEWS, true, false));
+        gameAnswer(attempt(opponent, game, TopicId.REVIEWS, false, false));
+
+        achievements = new AchievementService(db, CLOCK);
+        assertTrue(ids(profileId).isEmpty());
+        achievements.onGameFinished(opponent, game, 1);
+        assertEquals(Set.of(FIRST_WIN), ids(opponent));
+        assertTrue(ids(profileId).isEmpty());
+
+        achievements = new AchievementService(db, CLOCK);
+        achievements.onGameFinished(profileId, game, 2);
+        achievements.onGameFinished(opponent, game, 1);
+        achievements.onGameFinished(profileId, game, 2);
+        assertEquals(Set.of(FIRST_CORRECT), ids(profileId));
+        assertEquals(Set.of(FIRST_WIN), ids(opponent));
+        assertEquals(1, achievements.list(profileId).size());
+        assertEquals(1, achievements.list(opponent).size());
+    }
+
     @Test void gameAwardsArePendingUntilConfirmedFinish() {
         UUID game = UUID.randomUUID();
         AnswerAttempt correct = attempt(profileId, game, TopicId.REVIEWS, true, false);

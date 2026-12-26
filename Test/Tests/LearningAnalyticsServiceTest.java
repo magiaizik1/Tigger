@@ -1,5 +1,7 @@
 package Tests;
 
+import Model.StorageException;
+
 import static Model.TopicId.*;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -37,6 +39,26 @@ class LearningAnalyticsServiceTest {
     private AnswerAttempt answer(UUID learner, TopicId topic, boolean correct, boolean practice) {
         return new AnswerAttempt(UUID.randomUUID(), game, learner, 1, topic,
                 Difficulty.HARD, correct, practice, Instant.EPOCH);
+    }
+
+    @Test
+    void failedInsertCanBeRetriedExactlyOnceAcrossRestarts() throws Exception {
+        var attempt = answer(profile, REVIEWS, false, false);
+        // Force a real SQLite failure after the service has opened its connection.
+        try (var connection = DriverManager.getConnection("jdbc:sqlite:" + db);
+             var statement = connection.createStatement()) {
+            statement.execute("CREATE TRIGGER reject_attempt BEFORE INSERT ON attempts "
+                    + "BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END");
+            assertThrows(StorageException.class, () -> learning.record(attempt));
+            assertTrue(learning.aggregate().isEmpty());
+            statement.execute("DROP TRIGGER reject_attempt");
+        }
+        new LearningAnalyticsService(db).record(attempt);
+        var reopened = new LearningAnalyticsService(db);
+        reopened.record(attempt);
+        assertEquals(List.of(new TopicStats(REVIEWS, 1, 0)), reopened.stats(profile));
+        assertEquals(new TopicStats(REVIEWS, 1, 0), reopened.aggregate().get(REVIEWS));
+        assertEquals(List.of(REVIEWS), reopened.report(profile).recommendedTopics());
     }
 
     @Test

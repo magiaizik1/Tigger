@@ -44,6 +44,26 @@ class TutorialPanelTest {
             null, null, .75, .75);
 
     @Test
+    void skippingAnUnansweredQuestionLocksChoicesWithoutSubmitting() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            var panel = new TutorialPanel();
+            var skips = new AtomicInteger();
+            panel.setAction(command -> fail("Skipping must not answer the question"));
+            panel.setSkipAction(skips::incrementAndGet);
+            var pending = new PendingDto(EVENT, PendingEventType.QUESTION, BLUE, QUESTION,
+                    List.of(), List.of(), false);
+            panel.render(state(TutorialStep.QUESTION),
+                    frame(8, Set.of(CommandType.ANSWER), pending, null, false, false));
+            assertTrue(button(panel, "tutorialANSWER2").isEnabled());
+            click(panel, "tutorialSkip");
+            click(panel, "tutorialSkip");
+            assertEquals(1, skips.get());
+            assertFalse(button(panel, "tutorialANSWER2").isEnabled());
+            assertFalse(raw(panel, "tutorialFeedback").contains("Correct answer:"));
+        });
+    }
+
+    @Test
     void allNineStagesDisplayAuthoritativeInstructionsWithoutIssuingCommands() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             TutorialPanel panel = new TutorialPanel();

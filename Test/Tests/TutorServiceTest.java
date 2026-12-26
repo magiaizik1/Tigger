@@ -1,5 +1,10 @@
 package Tests;
 
+import Model.CourseCorpus;
+import Model.FileQuestionRepository;
+import Model.Question;
+import Model.LearningContracts.SourceRef;
+
 import static Tests.CourseCorpusTest.*;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -30,6 +35,22 @@ class TutorServiceTest {
             public Clock withZone(ZoneId zone) { return Clock.fixed(now, zone); }
             public Instant instant() { return now; }
         });
+    }
+
+    @Test void sameEventCannotBeReboundToARevisedQuestionOrItsSources() {
+        var bank = new FileQuestionRepository().loadAll();
+        var question = bank.stream().filter(q -> q.getId() == 19).findFirst().orElseThrow();
+        var service = new TutorService(new OfflineTutorProvider(CourseCorpus.loadBundled()));
+        var first = service.ask(user, question, request);
+        var changedSource = new Question(19, question.getText(), question.getOptions(),
+                question.getCorrectOptionIndex(), question.getDifficulty(), question.getTopic(),
+                List.of(new SourceRef("other.pdf", 47, "Different evidence")));
+        var followUp = new TutorRequest(conversation, request.eventId(), "Example?");
+        assertThrows(IllegalArgumentException.class, () -> service.ask(user, changedSource, followUp));
+        var reply = service.ask(user, question, followUp);
+        assertTrue(reply.grounded());
+        assertEquals(first.sources(), reply.sources());
+        assertEquals(conversation, reply.conversationId());
     }
 
     @Test void missingSubmissionAndOversizedMessageLeaveNoHistory() {

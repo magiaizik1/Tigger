@@ -40,6 +40,7 @@ public final class ProfilePanel extends JPanel {
     private final JButton save = new JButton("Save");
     private final JButton create = new JButton("Create profile");
     private final JButton report = new JButton("Learning report");
+    private final JButton accessibility = new JButton("Accessibility");
     private final JButton delete = new JButton("Delete profile");
     private final Predicate<Profile> confirmDelete;
 
@@ -53,6 +54,7 @@ public final class ProfilePanel extends JPanel {
     private Consumer<UUID> selectAction;
     private Runnable createAction;
     private Runnable reportAction;
+    private Runnable accessibilityAction;
     private Runnable deleteAction;
     private JComponent topicEditor;
     private Consumer<List<TopicId>> writeTopics;
@@ -139,6 +141,7 @@ public final class ProfilePanel extends JPanel {
         actions.add(save);
         actions.add(report);
         actions.add(delete);
+        actions.add(accessibility);
         status.setName("profileStatus");
         status.putClientProperty("html.disable", Boolean.TRUE);
         status.getAccessibleContext().setAccessibleName("Profile status");
@@ -166,6 +169,9 @@ public final class ProfilePanel extends JPanel {
         save.addActionListener(e -> saveProfile());
         create.addActionListener(e -> { if (createAction != null) createAction.run(); });
         report.addActionListener(e -> { if (current != null && reportAction != null) reportAction.run(); });
+        accessibility.addActionListener(e -> {
+            if (accessibilityAction != null) accessibilityAction.run();
+        });
         delete.addActionListener(e -> {
             if (current != null && deleteAction != null && confirmDelete.test(current)) {
                 deleteAction.run();
@@ -179,6 +185,7 @@ public final class ProfilePanel extends JPanel {
         save.setName("profileSave");
         create.setName("profileCreate");
         report.setName("profileReport");
+        accessibility.setName("profileAccessibility");
         delete.setName("profileDelete");
     }
 
@@ -352,6 +359,12 @@ public final class ProfilePanel extends JPanel {
         refreshEnabledState();
     }
 
+    /** Opens the shared settings for guests and players without committing profile edits. */
+    public void setAccessibilityAction(Runnable action) {
+        accessibilityAction = Objects.requireNonNull(action);
+        refreshEnabledState();
+    }
+
     public void setDeleteAction(Runnable action) {
         deleteAction = Objects.requireNonNull(action);
         refreshEnabledState();
@@ -401,6 +414,7 @@ public final class ProfilePanel extends JPanel {
         }
         save.setEnabled(editable && saveAction != null);
         delete.setEnabled(editable && deleteAction != null);
+        accessibility.setEnabled(accessibilityAction != null);
         report.setEnabled(editable && reportAction != null);
         create.setEnabled(!selectionPending && createAction != null);
     }

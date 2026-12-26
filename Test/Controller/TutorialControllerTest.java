@@ -63,6 +63,26 @@ class TutorialControllerTest {
     }
 
     @Test
+    void backThenSkipDiscardsPendingFeedbackAndRejectsItsLateAcknowledgement() {
+        toQuestion();
+        assertStep(QUESTION, act(ANSWER, 2));
+        Command stale = command(ACK, null);
+        assertStep(MOVE, tutorial.back());
+        assertNull(tutorial.demoSnapshot().lastAnswer());
+        assertTrue(tutorial.skip().completed());
+        assertNull(tutorial.demoSnapshot());
+
+        toQuestion();
+        assertStep(QUESTION, act(ANSWER, 0));
+        var feedback = tutorial.demoSnapshot();
+        assertStep(QUESTION, tutorial.advance(stale));
+        assertEquals(feedback, tutorial.demoSnapshot());
+        assertStep(SURPRISE, act(ACK, null));
+        tutorial.skip();
+        assertTrue(new LearningAnalyticsService(directory.resolve("learning.sqlite")).aggregate().isEmpty());
+    }
+
+    @Test
     void startCreatesARealIndependentDemoAndRestartReplacesIt() {
         assertNull(tutorial.demoSnapshot());
         assertThrows(IllegalStateException.class, () -> tutorial.advance(null));
