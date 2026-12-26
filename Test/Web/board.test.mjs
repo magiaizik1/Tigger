@@ -170,3 +170,66 @@ test('null roll removes any previous dice without inventing a face',()=>{
     renderDice(host,null);assert.match(host.textContent,/Roll the dice/);
     assert.ok(!descendants(host).some(n=>n.className==='bonus-die'));
 });
+
+test('question difficulty, SAFE and surprise use the desktop colors and arrows follow orientation',()=>{
+    const host=root();
+    const types=[
+        ['QUESTION','EASY',null,'#75d98e','?E'],['QUESTION','MEDIUM',null,'#ffe271','?M'],
+        ['QUESTION','HARD',null,'#df5656','?H'],['SAFE',null,null,'#b7e0bc','★'],
+        ['SURPRISE',null,null,'#d1b2f2','!'],['ARROW',null,'RED','#edbcbf','→']
+    ];
+    const squares=types.map(([type,questionDifficulty,owner],index)=>({
+        pathId:'COMMON',index,type,questionDifficulty,owner,x:.1+index*.08,y:.1,w:.06,h:.06}));
+    renderBoard(host,frame({cells:squares}),{},()=>{});
+    types.forEach(([, , , color,mark],i)=>{
+        assert.equal(cell(host,i).style.backgroundColor,color);
+        assert.equal(cell(host,i).textContent,mark);
+    });
+    renderBoard(host,frame({difficulty:'EASY',cells:squares}),{},()=>{});
+    assert.equal(cell(host,5).textContent,'↑');
+});
+test('all levels show four castles at desktop geometry, with names and default avatar fallback',()=>{
+    for(const [difficulty,grid] of [['EASY',15],['MEDIUM',17],['HARD',19]]){
+        const host=root();
+        const players=[{name:'Alice',color:'RED',finishedTokens:0,avatarId:'fox',tokenStyle:'star'},
+            {name:'Bob',color:'BLUE',finishedTokens:0,avatarId:'unsupported',tokenStyle:'old-style'}];
+        renderBoard(host,frame({difficulty,players}),{},()=>{});
+        const castles=descendants(host).filter(n=>n.className==='bonus-castle');
+        assert.equal(castles.length,4);
+        const red=castles.find(n=>n.dataset.castleColor==='RED');
+        assert.ok(Math.abs(parseFloat(red.style.left)/100-(.5-7.35/grid))<1e-10);
+        assert.ok(Math.abs(parseFloat(red.style.top)/100-(.5+((difficulty==='EASY'?5:-5)-2.35)/grid))<1e-10);
+        assert.match(red.getAttribute('aria-label'),/Alice, avatar fox/);
+        assert.match(castles.find(n=>n.dataset.castleColor==='GREEN').textContent,/Not playing/);
+        assert.equal(token(host,1).children[0].dataset.tokenStyle,'star');
+        assert.match(token(host,1).getAttribute('aria-label'),/avatar fox, token style star/);
+        assert.equal(token(host,5).children[0].dataset.tokenStyle,'default');
+        assert.match(token(host,5).getAttribute('aria-label'),/avatar default/);
+    }
+});
+test('hard logical finish cell highlights the correct triangle instead of a square',()=>{
+    const host=root(), dest={pathId:'HOME_RED',squareIndex:5};
+    const finalCell={pathId:'HOME_RED',index:5,type:'HOME',owner:'RED',x:.43,y:.47,w:.05,h:.05};
+    const finishing={...move,path:[dest],destination:dest};
+    renderBoard(host,frame({cells:[...cells,finalCell],legalMoves:[finishing]}),{},()=>{});
+    const triangles=descendants(host).filter(n=>n.className==='bonus-finish');
+    assert.equal(triangles.length,4);
+    assert.ok(!descendants(host).some(n=>n.dataset.pathId==='HOME_RED'&&n.dataset.squareIndex==='5'));
+    showMovePreview(host,finishing);
+    assert.equal(triangles.find(n=>n.dataset.finishColor==='RED').dataset.preview,'true');
+    assert.equal(triangles.find(n=>n.dataset.finishColor==='BLUE').dataset.preview,'false');
+});
+test('read-only token controls have no focus keys, callbacks or move previews',()=>{
+    const host=root();renderBoard(host,frame());
+    assert.ok(host.querySelectorAll('button').every(n=>n.disabled&&n.tabIndex===-1&&n.dataset.focusKey===undefined));
+    showMovePreview(host,move);assert.equal(cell(host,2).dataset.preview,'false');
+});
+test('dice animation distinguishes stable events even when consecutive values match',()=>{
+    const host=root(),roll={regular:6,multiplier:null,kind:'NORMAL',commonSteps:6,homeSteps:6};
+    const motion=()=>descendants(host).find(n=>n.className==='bonus-die').dataset.motion;
+    renderDice(host,roll,false,{gameId:'g',eventId:1});assert.equal(motion(),'true');
+    renderDice(host,roll,false,{gameId:'g',eventId:1});assert.equal(motion(),'false');
+    renderDice(host,roll,false,{gameId:'g',eventId:2});assert.equal(motion(),'true');
+    renderDice(host,roll,false,{gameId:'other',eventId:2,settled:true});assert.equal(motion(),'false');
+    renderDice(host,roll,true,{gameId:'other',eventId:3});assert.equal(motion(),'false');
+});
