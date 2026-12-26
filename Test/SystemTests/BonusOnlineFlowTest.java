@@ -34,6 +34,7 @@ class BonusOnlineFlowTest {
         final OnlineRoomService rooms;
         final OnlineServer server;
         final URI uri;
+        final List<SessionEventCoordinator.Update> existingUpdates = new CopyOnWriteArrayList<>();
 
         Server() {
             Clock clock = Clock.systemUTC();
@@ -55,6 +56,7 @@ class BonusOnlineFlowTest {
             var coordinator = new SessionEventCoordinator(analytics, achievements,
                     new CsvGameHistoryRepository(directory.resolve("Game.csv"), ZoneOffset.UTC),
                     checkpoints, tournaments::confirmGameResult, io);
+            coordinator.setStatusAction(existingUpdates::add);
             rooms = new OnlineRoomService(registry, factory, auth, coordinator, tournaments, persistence, checkpoints);
             rooms.restoreSavedRooms();
             var stream = new RoomEventStream(rooms);
@@ -175,6 +177,10 @@ class BonusOnlineFlowTest {
             saved = ok(server, first, a.path() + "/save", a.red().token(), new OnlineServer.Empty(), RoomSnapshot.class).game();
             assertTrue(saved.paused());
             assertTrue(saved.saveStatus().confirmedFor(saved.gameId(), saved.version()));
+            server.io.submit(() -> {}).get(30, TimeUnit.SECONDS);
+            assertTrue(server.existingUpdates.stream().anyMatch(update -> update.gameId().equals(saved.gameId())
+                    && update.version() == saved.version() && update.status() == SessionEventCoordinator.Status.SAVED),
+                    "The pre-existing save observer must remain registered.");
             assertEquals(409, request(server, first, a.path() + "/replay", a.red().token(), null).statusCode());
             ok(server, first, b.path() + "/save", b.red().token(), new OnlineServer.Empty(), RoomSnapshot.class);
         }
