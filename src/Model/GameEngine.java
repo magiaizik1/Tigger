@@ -34,9 +34,21 @@ public final class GameEngine {
     private LandingResolution acknowledgement;
     private AnswerDto lastAnswer;
     private UUID lastAnswerEventId;
+    private LastRoll lastRoll;
     private String notice = "";
     private boolean abandoned, publishing, replayOnly, damaged;
     private GameSnapshot committed;
+
+    /**
+     * Presentation-only result of the latest committed physical throw.
+     * It is independent of Game.currentRoll, which remains exclusively a
+     * movement-rule input and may be cleared while resolving the very same
+     * command. The version and event ID identify the DICE event, not a later
+     * frame refresh. Opponent throws use EASY (one regular die), even when
+     * the session difficulty is MEDIUM or HARD.
+     */
+    public record LastRoll(UUID eventId, long version, PlayerColor actor,
+                           CommandType commandType, Difficulty diceDifficulty, RollDto roll) {}
 
     private record Accepted(Command command, Result result) {}
     private record Publication(Result result, List<Consumer<Result>> listeners) {}
@@ -59,6 +71,14 @@ public final class GameEngine {
     public synchronized GameJournal journal() { return journal.copyThrough(journal.entries().size()); }
     public synchronized boolean live() { return !replayOnly; }
     public synchronized GameSnapshot snapshot() { return damaged ? committed : project(); }
+
+    /**
+     * Empty until the first accepted roll. Reconstructed by the same recorded
+     * command path on Resume/Replay; no new journal fields or random draws.
+     * A later snapshot can carry this value without treating it as a legal
+     * roll for selecting or moving a token.
+     */
+    public synchronized Optional<LastRoll> lastRoll() { return Optional.ofNullable(lastRoll); }
     public synchronized Optional<GameEvent> event(UUID eventId) {
         return Optional.ofNullable(eventsById.get(Objects.requireNonNull(eventId)));
     }
@@ -121,17 +141,19 @@ public final class GameEngine {
         ArrayList<GameEvent> events = new ArrayList<>();
         if (!global) notice = "";
         PlayerColor oldActor = before.activePlayer();
+        LastRoll rolledForDisplay = null;
         try {
             if (!global) activateLearner();
             switch (command.type()) {
-                case ROLL, SPECIAL_ROLL -> roll(command.type() == CommandType.SPECIAL_ROLL, oldActor, events);
+                case ROLL, SPECIAL_ROLL -> rolledForDisplay = roll(command.type(), oldActor, events);
                 case SELECT_TOKEN -> selectToken(command.value(), events);
                 case ANSWER -> answer(command.value(), events);
                 case SELECT_OPPONENT -> resolve(landings.submitOpponentChoice(game, actualPending(),
                         player(command.targetColor())), events);
                 case OPPONENT_ROLL -> {
-                    int value = dice.roll(Difficulty.EASY).getRegularValue();
-                    add(events, EventKind.DICE, active, null, null, "Opponent die: " + value, null);
+                    DiceRollResult rolled = dice.roll(Difficulty.EASY);
+                    int value = rolled.getRegularValue();
+                    rolledForDisplay = recordRoll(events, active, command.type(), rolled, "Opponent die: " + value);
                     resolve(landings.submitOpponentRoll(game, actualPending(), value), events);
                 }
                 case SELECT_OPPONENT_TOKEN -> resolve(landings.submitOpponentTokenChoice(game, actualPending(),
@@ -168,6 +190,10 @@ public final class GameEngine {
             journal.append(command, state);
             Result result = new Result(true, null, "", state, events);
             committed = state;
+            // Publish only after the accepted command has been journaled.
+            // A rejected, duplicate or failed command cannot overwrite the
+            // last committed throw.
+            if (rolledForDisplay != null) lastRoll = rolledForDisplay;
             accepted.put(command.commandId(), new Accepted(command, result));
             events.forEach(event -> eventsById.put(event.eventId(), event));
             publications.add(new Publication(result, List.copyOf(listeners)));
@@ -211,11 +237,12 @@ public final class GameEngine {
 
     private PendingEvent actualPending() { return landings.getPendingEvent().orElseThrow(); }
 
-    private void roll(boolean special, PlayerColor actor, List<GameEvent> events) {
+    private LastRoll roll(CommandType type, PlayerColor actor, List<GameEvent> events) {
+        boolean special = type == CommandType.SPECIAL_ROLL;
         TurnManager turns = game.getTurnManager();
         DiceRollResult rolled = special ? dice.rollSpecial(game.getDifficulty()) : dice.roll(game.getDifficulty());
         TurnOutcome outcome = turns.registerRoll(game, rolled);
-        add(events, EventKind.DICE, actor, null, null, "Dice: " + rolled.getRegularValue(), null);
+        LastRoll display = recordRoll(events, actor, type, rolled, "Dice: " + rolled.getRegularValue());
         if (special && outcome == TurnOutcome.WAIT_FOR_SELECTION) {
             resolve(landings.beginSpecialTurnSelection(game), events);
         } else if (special && outcome == TurnOutcome.WAIT_FOR_EVENT) {
@@ -223,6 +250,15 @@ public final class GameEngine {
             turns.completeSpecialEvents(game);
         }
         if (outcome == TurnOutcome.THIRD_SIX_CANCELLED) notice = "Third consecutive six: turn cancelled.";
+        return display;
+    }
+
+    private LastRoll recordRoll(List<GameEvent> events, PlayerColor actor, CommandType type,
+                                DiceRollResult rolled, String message) {
+        GameEvent event = add(events, EventKind.DICE, actor, null, null, message, null);
+        RollDto value = new RollDto(rolled.getRegularValue(), rolled.getMultiplierValue(),
+                rolled.getRollKind(), rolled.getCommonPathSteps(), rolled.getHomePathSteps());
+        return new LastRoll(event.eventId(), version + 1, actor, type, rolled.getDifficulty(), value);
     }
 
     private void selectToken(int tokenId, List<GameEvent> events) {
