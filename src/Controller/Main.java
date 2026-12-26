@@ -496,6 +496,7 @@ public final class Main {
             });
 
             profilePanel = new ProfilePanel(profiles.allowedAvatars(), profiles.allowedTokenStyles());
+            profilePanel.setAccessibilityAction(this::openAccessibility);
             StudyTopicsPanel profileTopics = new StudyTopicsPanel(corpus.catalog());
             profilePanel.setTopicEditor(profileTopics, profileTopics::setPreferences, profileTopics::getPreferences);
             screens.add(withBack(profilePanel, () -> go(START)), "profile");
