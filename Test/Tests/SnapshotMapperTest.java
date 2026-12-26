@@ -6,16 +6,20 @@ import Model.BoardLayoutMapper;
 import Model.SnapshotMapper;
 import Model.BonusContracts.*;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.HashSet;
+import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
@@ -29,6 +33,7 @@ class SnapshotMapperTest {
     private static final UUID GAME_ID = UUID.fromString("00000000-0000-0000-0000-000000000123");
     private static final UUID PENDING_ID = UUID.fromString("00000000-0000-0000-0000-000000000124");
     private static final UUID ANSWER_ID = UUID.fromString("00000000-0000-0000-0000-000000000125");
+    private static final UUID DICE_ID = UUID.fromString("00000000-0000-0000-0000-000000000126");
     private static final long VERSION = 19;
 
     @ParameterizedTest
@@ -232,6 +237,13 @@ class SnapshotMapperTest {
         assertNull(snapshot.lastAnswer());
         assertNull(snapshot.lastAnswerEventId());
         assertEquals(questionView(question), snapshot.pending().question());
+        var last = evidence(VERSION - 1, event.getActingPlayer().getColor(), CommandType.ROLL, f.normal(1));
+        var receipt = new SaveStatusDto(GAME_ID, VERSION, SaveState.PENDING);
+        var projected = f.enriched(f.pending(event), previous, ANSWER_ID, false, last, receipt);
+        assertPresentation(snapshot, projected, last, receipt);
+        assertNull(projected.lastAnswer());
+        assertNull(projected.lastAnswerEventId());
+        assertEquals(questionView(question), projected.pending().question());
     }
 
     @Test
@@ -269,6 +281,17 @@ class SnapshotMapperTest {
         assertTrue(target.legalMoves().isEmpty(), "Opponent selection does not reuse own-turn moves");
         assertEquals(choose.pending().actor(), target.pending().actor());
         assertEquals(f.game.getCurrentPlayer().getColor(), target.activePlayer());
+
+        var opponentDie = new DiceRollResult(Difficulty.EASY, 2, null);
+        var display = evidence(VERSION, choose.pending().actor(), CommandType.OPPONENT_ROLL, opponentDie);
+        var projected = f.enriched(f.pending(selectToken), null, null, false, display, null);
+        assertPresentation(target, projected, display, null);
+        assertEquals(Difficulty.MEDIUM, projected.difficulty());
+        assertEquals(Difficulty.EASY, projected.lastRoll().diceDifficulty());
+        assertNull(projected.lastRoll().roll().multiplier());
+        assertNull(projected.roll());
+        assertEquals(target.pending().eligibleTokenIds(), projected.pending().eligibleTokenIds());
+        assertEquals(target.allowedCommands(), projected.allowedCommands());
     }
 
     @ParameterizedTest
@@ -295,6 +318,14 @@ class SnapshotMapperTest {
         assertEquals(Set.of(CommandType.SELECT_TOKEN, CommandType.PAUSE, CommandType.ABANDON),
                 after.allowedCommands());
         assertEquals(PendingEventType.SPECIAL_TURN, after.pending().type());
+
+        var display = evidence(VERSION, pending.getActingPlayer().getColor(), CommandType.SPECIAL_ROLL, special);
+        var projected = f.enriched(f.pending(pending), null, null, false, display, null);
+        assertPresentation(after, projected, display, null);
+        assertEquals(difficulty, projected.lastRoll().diceDifficulty());
+        assertEquals(RollKind.SPECIAL, projected.lastRoll().roll().kind());
+        assertEquals(expectedRoll(special), projected.lastRoll().roll());
+        assertEquals(expectedMoves(f), projected.legalMoves());
     }
 
     @Test
@@ -311,6 +342,9 @@ class SnapshotMapperTest {
         assertEquals(RollKind.SPECIAL, snapshot.roll().kind());
         assertTrue(snapshot.legalMoves().isEmpty());
         assertEquals(Set.of(CommandType.PAUSE, CommandType.ABANDON), snapshot.allowedCommands());
+        var display = evidence(VERSION, f.game.getCurrentPlayer().getColor(), CommandType.SPECIAL_ROLL,
+                f.game.getCurrentRoll());
+        assertPresentation(snapshot, f.enriched(null, null, null, false, display, null), display, null);
     }
 
     @Test
@@ -336,6 +370,17 @@ class SnapshotMapperTest {
         assertEquals(750, resumed.elapsedMillis());
         assertEquals(before.legalMoves(), resumed.legalMoves());
         assertEquals(before.allowedCommands(), resumed.allowedCommands());
+
+        var display = evidence(VERSION - 1, f.game.getCurrentPlayer().getColor(), CommandType.ROLL,
+                f.game.getCurrentRoll());
+        assertPresentation(resumed, f.enriched(null, null, null, false, display, null), display, null);
+        f.clock.pause();
+        var pausedWithEvidence = f.enriched(null, null, null, false, display,
+                new SaveStatusDto(GAME_ID, VERSION, SaveState.SUCCESS));
+        assertTrue(pausedWithEvidence.paused());
+        assertSame(display, pausedWithEvidence.lastRoll());
+        assertEquals(Set.of(CommandType.RESUME, CommandType.ABANDON), pausedWithEvidence.allowedCommands());
+        assertTrue(pausedWithEvidence.legalMoves().isEmpty());
     }
 
     @Test
@@ -389,6 +434,18 @@ class SnapshotMapperTest {
         assertTrue(finished.allowedCommands().isEmpty());
         assertTrue(finished.legalMoves().isEmpty());
         assertEquals(3_000, finished.elapsedMillis());
+
+        // A terminal game still needs externally supplied evidence; the mapper
+        // cannot infer either a successful disk write or a last roll from ranking.
+        assertNull(finished.lastRoll());
+        assertNull(finished.saveStatus());
+        var last = evidence(VERSION - 1, first.getColor(), CommandType.ROLL, f.normal(4));
+        assertPresentation(finished, f.enriched(null, null, null, false, last, null), last, null);
+        for (SaveState stage : SaveState.values()) {
+            var receipt = new SaveStatusDto(GAME_ID, VERSION, stage);
+            assertPresentation(finished, f.enriched(null, null, null, false, last, receipt), last, receipt);
+            assertEquals(stage == SaveState.SUCCESS, receipt.confirmedFor(GAME_ID, VERSION));
+        }
     }
 
     @Test
@@ -406,6 +463,12 @@ class SnapshotMapperTest {
         assertTrue(abandoned.allowedCommands().isEmpty());
         assertTrue(abandoned.legalMoves().isEmpty());
         assertFalse(f.game.isFinished(), "Abandonment does not manufacture a ranked finish");
+        var last = evidence(VERSION - 1, event.getActingPlayer().getColor(), CommandType.ROLL, f.normal(1));
+        var projected = f.enriched(f.pending(event), null, null, true, last, null);
+        assertPresentation(abandoned, projected, last, null);
+        assertNull(projected.saveStatus());
+        assertTrue(projected.allowedCommands().isEmpty());
+        assertTrue(projected.legalMoves().isEmpty());
     }
 
     @Test
@@ -446,7 +509,14 @@ class SnapshotMapperTest {
         int sixes = f.turns.getConsecutiveSixes();
         GameSnapshot before = f.snapshot(f.pending(event));
 
-        for (int i = 0; i < 5; i++) assertEquals(before, f.snapshot(f.pending(event)));
+        var display = evidence(VERSION - 1, player.getColor(), CommandType.ROLL, f.normal(1));
+        var receipt = new SaveStatusDto(GAME_ID, VERSION, SaveState.PENDING);
+        var enriched = f.enriched(f.pending(event), null, null, false, display, receipt);
+        assertPresentation(before, enriched, display, receipt);
+        for (int i = 0; i < 5; i++) {
+            assertEquals(before, f.snapshot(f.pending(event)));
+            assertEquals(enriched, f.enriched(f.pending(event), null, null, false, display, receipt));
+        }
         assertEquals(beforePositions, f.players.stream().flatMap(p -> p.getTokens().stream())
                 .map(Token::getPosition).toList());
         assertEquals(beforeStates, f.players.stream().flatMap(p -> p.getTokens().stream())
@@ -460,6 +530,186 @@ class SnapshotMapperTest {
         assertThrows(UnsupportedOperationException.class, () -> before.tokens().clear());
         assertThrows(UnsupportedOperationException.class, () -> before.cells().clear());
         assertThrows(UnsupportedOperationException.class, () -> before.pending().question().options().clear());
+    }
+
+    @ParameterizedTest
+    @EnumSource(Difficulty.class)
+    void diceEvidencePreservesEveryBoardCellProfileAndLegalRoute(Difficulty difficulty) {
+        Fixture f = new Fixture(difficulty);
+        DiceRollResult roll = f.normal(6);
+        assertEquals(TurnOutcome.WAIT_FOR_SELECTION, f.turns.registerRoll(f.game, roll));
+        var baseline = f.snapshot();
+        var display = evidence(VERSION, f.game.getCurrentPlayer().getColor(), CommandType.ROLL, roll);
+        var projected = f.enriched(null, null, null, false, display, null);
+        assertPresentation(baseline, projected, display, null);
+        assertEquals(expectedRoll(roll), projected.roll());
+        assertEquals(expectedMoves(f), projected.legalMoves());
+
+        // Check the mapped cells directly against the frozen model, rather than
+        // another invocation of BoardLayoutMapper that could repeat a mapping bug.
+        int expectedCellCount = f.board.getCommonPaths().stream().mapToInt(BoardPath::size).sum();
+        for (PlayerColor color : PlayerColor.values()) expectedCellCount += f.board.getHomePath(color).size();
+        var positions = new HashSet<BoardPosition>();
+        for (var cell : projected.cells()) {
+            var position = new BoardPosition(cell.pathId(), cell.index());
+            assertTrue(positions.add(position), "Duplicate logical cell " + position);
+            Square actual = f.board.getSquare(position);
+            assertEquals(actual.getType(), cell.type());
+            assertEquals(actual.getOwnerColor(), cell.owner());
+            assertEquals(actual.getQuestionDifficulty(), cell.questionDifficulty());
+        }
+        assertEquals(expectedCellCount, positions.size());
+        assertTrue(projected.cells().stream().anyMatch(cell -> cell.type() == SquareType.SAFE));
+        var questionLevels = Set.copyOf(projected.cells().stream().filter(cell -> cell.type() == SquareType.QUESTION)
+                .map(CellDto::questionDifficulty).toList());
+        assertEquals(difficulty == Difficulty.EASY ? Set.of() : Set.of(Difficulty.values()), questionLevels);
+        for (PlayerDto player : projected.players()) {
+            var seat = f.spec.players().stream().filter(spec -> spec.color() == player.color())
+                    .findFirst().orElseThrow();
+            assertEquals(seat.profileId(), player.profileId());
+            assertEquals(seat.avatarId(), player.avatarId());
+            assertEquals(seat.tokenStyle(), player.tokenStyle());
+            assertEquals(seat.kind(), player.kind());
+        }
+        assertSame(roll, f.game.getCurrentRoll());
+        assertEquals(baseline, f.snapshot(), "Projection must not mutate the model or cache evidence");
+    }
+
+    @ParameterizedTest
+    @EnumSource(Difficulty.class)
+    void noLegalMoveKeepsDiceEventAfterTurnChangeWithoutRestoringSelection(Difficulty difficulty) {
+        Fixture f = new Fixture(difficulty);
+        PlayerColor actor = f.game.getCurrentPlayer().getColor();
+        DiceRollResult actual = f.normal(2);
+        assertEquals(TurnOutcome.NEXT_PLAYER, f.turns.registerRoll(f.game, actual));
+        var before = f.snapshot();
+        var display = evidence(VERSION - 1, actor, CommandType.ROLL, actual);
+        var projected = f.enriched(null, null, null, false, display, null);
+        assertPresentation(before, projected, display, null);
+        assertNull(projected.roll());
+        assertEquals(actor, projected.lastRoll().actor());
+        assertNotEquals(actor, projected.activePlayer());
+        assertEquals(VERSION - 1, projected.lastRoll().version());
+        assertTrue(projected.legalMoves().isEmpty());
+        assertTrue(projected.allowedCommands().contains(CommandType.ROLL));
+        assertFalse(projected.allowedCommands().contains(CommandType.SELECT_TOKEN));
+        assertNull(f.game.getCurrentRoll());
+        assertNull(f.snapshot().lastRoll(), "Legacy callers must not infer display evidence");
+        assertNull(f.snapshot().saveStatus());
+    }
+
+    @Test
+    void saveEvidenceIsProjectedOnlyForExactVersionWithoutChangingInput() {
+        Fixture f = new Fixture(Difficulty.HARD);
+        var roll = f.normal(6);
+        f.turns.registerRoll(f.game, roll);
+        var display = evidence(VERSION, f.game.getCurrentPlayer().getColor(), CommandType.ROLL, roll);
+        var baseline = f.snapshot();
+        for (SaveState stage : SaveState.values()) {
+            var receipt = new SaveStatusDto(GAME_ID, VERSION, stage);
+            var projected = f.enriched(null, null, null, false, display, receipt);
+            assertPresentation(baseline, projected, display, receipt);
+            assertEquals(stage == SaveState.SUCCESS, projected.saveStatus().confirmedFor(GAME_ID, VERSION));
+            assertEquals(baseline.legalMoves(), projected.legalMoves());
+            assertEquals(baseline.allowedCommands(), projected.allowedCommands());
+            assertNull(f.snapshot().saveStatus());
+        }
+        var stale = new SaveStatusDto(GAME_ID, VERSION - 1, SaveState.SUCCESS);
+        var future = new SaveStatusDto(GAME_ID, VERSION + 1, SaveState.SUCCESS);
+        var foreign = new SaveStatusDto(PENDING_ID, VERSION, SaveState.SUCCESS);
+        for (var invalid : List.of(stale, future, foreign)) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> f.enriched(null, null, null, false, display, invalid));
+        }
+        assertEquals(baseline, f.snapshot());
+        assertSame(roll, f.game.getCurrentRoll());
+    }
+
+    @Test
+    void mismatchedDiceEvidenceFailsWithoutChangingModelOrGeneratingFallbackEvent() {
+        Fixture f = new Fixture(Difficulty.EASY);
+        var roll = f.normal(2);
+        var actor = f.game.getCurrentPlayer().getColor();
+        assertEquals(TurnOutcome.NEXT_PLAYER, f.turns.registerRoll(f.game, roll));
+        var baseline = f.snapshot();
+        var future = evidence(VERSION + 1, actor, CommandType.ROLL, roll);
+        var foreignActor = evidence(VERSION, PlayerColor.GREEN, CommandType.ROLL, roll);
+        var wrongDifficulty = evidence(VERSION, actor, CommandType.ROLL,
+                new DiceRollResult(Difficulty.HARD, 4, 2));
+        for (LastRollDto invalid : List.of(future, foreignActor, wrongDifficulty)) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> f.enriched(null, null, null, false, invalid, null));
+        }
+        assertEquals(baseline, f.snapshot());
+        assertEquals(baseline, f.enriched(null, null, null, false, null, null));
+        assertNull(baseline.lastRoll());
+        assertNull(baseline.saveStatus());
+    }
+
+    @Test
+    void engineEventIdentityAndProjectedFrameSurviveReplayAndResume(@TempDir Path dir) {
+        Fixture f = new Fixture(Difficulty.MEDIUM);
+        var bank = List.of(new Question(1, "Question", List.of("A", "B", "C", "D"), 1, Difficulty.EASY));
+        QuestionRepository repository = new QuestionRepository() {
+            public List<Question> loadAll() { throw new AssertionError("Restore must use the journal bank"); }
+            public void saveAll(List<Question> ignored) { throw new AssertionError("Mapping must not write questions"); }
+        };
+        var factory = new EngineFactory(repository, Clock.fixed(START, ZoneOffset.UTC), () -> 0L,
+                new LearningAnalyticsService(dir.resolve("projection.db")));
+        var engine = factory.restore(new GameJournal(EngineFactory.RULES_VERSION, GAME_ID, START, 43,
+                f.spec, bank, Map.of()));
+        assertNull(engine.snapshot().lastRoll());
+        var actor = engine.snapshot().activePlayer();
+        var accepted = engine.dispatch(new Command(DICE_ID, 0, actor, CommandType.ROLL, null, null));
+        assertTrue(accepted.accepted(), accepted.message());
+        var event = accepted.events().stream().filter(e -> e.kind() == EventKind.DICE).findFirst().orElseThrow();
+        var display = accepted.snapshot().lastRoll();
+        assertNotNull(display);
+        assertEquals(event.eventId(), display.eventId());
+        assertEquals(event.actor(), display.actor());
+        assertEquals(accepted.snapshot().version(), display.version());
+        assertEquals(CommandType.ROLL, display.commandType());
+        assertEquals(Difficulty.MEDIUM, display.diceDifficulty());
+        assertEquals(engine.lastRoll().orElseThrow().roll(), display.roll());
+        assertEquals(accepted.snapshot(), engine.snapshot());
+
+        var paused = engine.dispatch(new Command(PENDING_ID, 1, null, CommandType.PAUSE, null, null));
+        assertTrue(paused.accepted());
+        assertEquals(display, paused.snapshot().lastRoll());
+        assertNull(paused.snapshot().saveStatus());
+        var journal = engine.journal();
+        assertEquals(accepted.snapshot(), factory.replay(journal, 1).snapshot());
+        var replay = factory.replay(journal, 2);
+        assertEquals(paused.snapshot(), replay.snapshot());
+        assertFalse(replay.live());
+        var restored = factory.restore(journal);
+        assertEquals(paused.snapshot(), restored.snapshot());
+        assertTrue(restored.live());
+        assertEquals(event, restored.event(display.eventId()).orElseThrow());
+        assertNull(restored.snapshot().saveStatus());
+        var resumed = restored.dispatch(new Command(ANSWER_ID, 2, null, CommandType.RESUME, null, null));
+        assertTrue(resumed.accepted());
+        assertEquals(display, resumed.snapshot().lastRoll());
+        assertEquals(accepted.snapshot().legalMoves(), resumed.snapshot().legalMoves());
+        assertEquals(accepted.snapshot().allowedCommands(), resumed.snapshot().allowedCommands());
+    }
+
+    private static LastRollDto evidence(long version, PlayerColor actor, CommandType command, DiceRollResult roll) {
+        return new LastRollDto(DICE_ID, version, actor, command, roll.getDifficulty(), expectedRoll(roll));
+    }
+
+    /** Compare every pre-existing snapshot field, not just the new presentation fields. */
+    private static void assertPresentation(GameSnapshot baseline, GameSnapshot projected,
+                                           LastRollDto display, SaveStatusDto receipt) {
+        assertSame(display, projected.lastRoll());
+        assertSame(receipt, projected.saveStatus());
+        var gameplayOnly = new GameSnapshot(projected.gameId(), projected.version(), projected.difficulty(),
+                projected.players(), projected.cells(), projected.tokens(), projected.activePlayer(),
+                projected.phase(), projected.roll(), projected.legalMoves(), projected.allowedCommands(),
+                projected.pending(), projected.lastAnswer(), projected.lastAnswerEventId(), projected.ranking(),
+                projected.paused(), projected.abandoned(), projected.elapsedMillis(), projected.notice(), projected.startedAt());
+        assertEquals(baseline, gameplayOnly);
+        assertEquals(GameJournal.digest(baseline), GameJournal.digest(projected));
     }
 
     private static RollDto expectedRoll(DiceRollResult roll) {
@@ -558,6 +808,12 @@ class SnapshotMapperTest {
 
         private GameSnapshot snapshot(PendingDto pending, AnswerDto answer, UUID eventId, boolean abandoned) {
             return mapper.map(game, spec, VERSION, clock, pending, answer, eventId, abandoned, "Notice");
+        }
+
+        private GameSnapshot enriched(PendingDto pending, AnswerDto answer, UUID answerId, boolean abandoned,
+                                      LastRollDto roll, SaveStatusDto receipt) {
+            return mapper.map(game, spec, VERSION, clock, pending, answer, answerId, abandoned,
+                    "Notice", roll, receipt);
         }
 
         private PendingDto pending(PendingEvent event) {
