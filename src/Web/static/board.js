@@ -1,7 +1,8 @@
 // Board and dice presentation: the server owns every position and legal action.
 const boards = new WeakMap();
+const diceEvents = new WeakMap();
 const palette = {
-    STANDARD: ['#d94a4a','#4387de','#49a659','#f5d04f'],
+    STANDARD: ['#edbcbf','#bacbed','#b5dcc5','#f4e5b2'],
     PROTAN: ['#d55e00','#0072b2','#009e73','#f0e442'],
     DEUTAN: ['#e69f00','#0072b2','#cc79a7','#56b4e9'],
     TRITAN: ['#d55e00','#009e73','#cc79a7','#f0e442'],
@@ -9,7 +10,17 @@ const palette = {
 };
 const colors = ['RED','BLUE','GREEN','YELLOW'];
 const marks = {RED:'●',BLUE:'■',GREEN:'▲',YELLOW:'◆'};
-const symbols = {START:'▶',SAFE:'★',ARROW:'➜',SURPRISE:'!',HOME:'⌂'};
+const symbols = {SAFE:'★',SURPRISE:'!'};
+const avatars = new Set(['tiger','fox','owl','panda','rabbit','koala','cat']);
+const tokenStyles = new Set(['star','diamond','ring','stripe','shield']);
+const avatar = player => avatars.has(player?.avatarId) ? player.avatarId : 'default';
+const tokenStyle = player => tokenStyles.has(player?.tokenStyle) ? player.tokenStyle : 'default';
+const styleMarks = {star:'★',diamond:'◇',ring:'○',stripe:'≋',shield:'⬟'};
+const gridSize = difficulty => ({EASY:15,MEDIUM:17,HARD:19}[difficulty] ?? 15);
+function arrow(color,difficulty) {
+    return (difficulty === 'EASY' ? {RED:'↑',GREEN:'→',YELLOW:'↓',BLUE:'←'} :
+        {RED:'→',GREEN:'↓',YELLOW:'←',BLUE:'↑'})[color] ?? '→';
+}
 const positionKey = (pathId,index) => JSON.stringify([pathId,index]);
 const unit = number => Number.isFinite(number) && number >= 0 && number <= 1;
 const percent = number => (number * 100) + '%';
@@ -34,6 +45,16 @@ function installStyle(doc) {
   overflow:hidden;isolation:isolate;box-sizing:border-box;border:2px solid #80664a;
   border-radius:.55rem;background:#19243b;color:#fbf2db}
 .bonus-board[data-high-contrast="true"] {background:#000;border-color:#fff}
+.bonus-castle {position:absolute;box-sizing:border-box;border:2px solid #80664a;border-radius:.3rem;
+  text-align:center;color:#202a39;display:flex;flex-direction:column;justify-content:space-between;
+  font-size:clamp(.42rem,1.3vw,.8rem);overflow:hidden;padding:.15em}
+.bonus-castle[data-active="true"] {outline:2px solid #ffed6d}
+.bonus-castle-slot {position:absolute;border:1px solid currentColor;border-radius:50%;box-sizing:border-box}
+.bonus-board[data-high-contrast="true"] .bonus-castle,.bonus-board[data-high-contrast="true"] .bonus-finish {
+  background:#000!important;color:#fff!important;border-color:#fff}
+.bonus-finish {position:absolute;box-sizing:border-box;color:#111;font-weight:bold;font-size:clamp(.45rem,1.2vw,.8rem)}
+.bonus-finish span {position:absolute;transform:translate(-50%,-50%)}
+.bonus-finish[data-preview="true"] {background:#ffed6d!important;color:#111!important}
 .bonus-cell {position:absolute;box-sizing:border-box;border:1px solid #87929f;
   display:flex;align-items:center;justify-content:center;text-align:center;
   font-size:clamp(.42rem,1.4vw,.83rem);font-weight:700;color:#202a39;overflow:hidden}
@@ -46,7 +67,8 @@ function installStyle(doc) {
 .bonus-token:not(:disabled):focus-visible {outline:3px solid white;outline-offset:3px}
 .bonus-token-shape {width:100%;height:100%;display:grid;place-items:center;box-sizing:border-box;
   border:1px solid #182332;box-shadow:inset 0 0 0 1px #fffc;line-height:1;
-  font-size:clamp(.45rem,1.35vw,.9rem);color:#fff;text-shadow:0 1px 2px #000}
+  font-size:clamp(.45rem,1.35vw,.9rem);color:#111;text-shadow:0 0 2px #fff}
+.bonus-token-shape[data-token-style]:not([data-token-style="default"]) {font-weight:900}
 .bonus-board[data-high-contrast="true"] .bonus-token-shape {outline:2px solid white}
 .bonus-board-player-list {display:flex;gap:.6em;flex-wrap:wrap;margin:.35em 0}
 .bonus-board-player {border:1px solid currentColor;border-radius:.45em;padding:.3em .5em}
@@ -71,13 +93,55 @@ function cellLabel(cell) {
         cell.owner, cell.questionDifficulty].filter(Boolean).join(', ');
 }
 function cellColor(cell, mode) {
-    if (cell.owner) return playerColor(cell.owner, mode);
     switch (cell.type) {
-        case 'SAFE': return '#c3dfd0';
-        case 'SURPRISE': return '#efca82';
-        case 'QUESTION': return {EASY:'#baded4',MEDIUM:'#bdd1f0',HARD:'#efbcc1'}[cell.questionDifficulty] || '#ede0c7';
-        case 'ARROW': return '#d6c6ee';
-        default: return '#eee9dd';
+        case 'SAFE': return '#b7e0bc';
+        case 'SURPRISE': return '#d1b2f2';
+        case 'QUESTION': return {EASY:'#75d98e',MEDIUM:'#ffe271',HARD:'#df5656'}[cell.questionDifficulty] || '#e1e1e1';
+        case 'START': case 'ARROW': case 'HOME': return cell.owner ? playerColor(cell.owner,mode) : '#f8f3e7';
+        default: return '#f8f3e7';
+    }
+}
+function castle(stage,color,player,difficulty,mode,current) {
+    const grid = gridSize(difficulty);
+    const left = difficulty === 'EASY' ? ['RED','GREEN'].includes(color) : ['RED','BLUE'].includes(color);
+    const top = difficulty === 'EASY' ? ['GREEN','YELLOW'].includes(color) : ['RED','GREEN'].includes(color);
+    const node = element(stage,'div','bonus-castle');
+    node.dataset.castleColor = color;
+    node.dataset.active = String(current);
+    Object.assign(node.style,{left:percent(.5+((left?-5:5)-2.35)/grid),
+        top:percent(.5+((top?-5:5)-2.35)/grid),width:percent(4.7/grid),height:percent(4.7/grid),
+        backgroundColor:playerColor(color,mode)});
+    const name = player?.name ?? 'Not playing';
+    const icon = avatar(player);
+    node.setAttribute('role','img');
+    node.setAttribute('aria-label',color+' castle, '+name+', avatar '+icon+(current?', current turn':''));
+    element(node,'span',null,(current?'TURN: ':'')+color);
+    element(node,'span',null,name+(icon==='default'?'':' · '+icon));
+    for (let i=0;i<4;i++) {
+        const slot = element(node,'span','bonus-castle-slot');
+        Object.assign(slot.style,{left:percent(.5+((i%2===0?-.8:.8)-.36)/4.7),
+            top:percent(.5+((i<2?-.8:.8)-.36)/4.7),width:percent(.72/4.7),height:percent(.72/4.7)});
+    }
+}
+function finishRegions(stage,mode,cells,logicalCells) {
+    const regions = [
+        ['GREEN','polygon(0 0,100% 0,50% 50%)',50,15],
+        ['YELLOW','polygon(100% 0,100% 100%,50% 50%)',85,50],
+        ['BLUE','polygon(100% 100%,0 100%,50% 50%)',50,85],
+        ['RED','polygon(0 100%,0 0,50% 50%)',15,50]
+    ];
+    for(const [color,clipPath,x,y] of regions) {
+        const node = element(stage,'div','bonus-finish');
+        node.dataset.finishColor = color;
+        node.dataset.preview = 'false';
+        Object.assign(node.style,{left:percent(.5-1.5/19),top:percent(.5-1.5/19),width:percent(3/19),
+            height:percent(3/19),clipPath,backgroundColor:playerColor(color,mode)});
+        node.setAttribute('role','img');
+        node.setAttribute('aria-label',color+' finish region');
+        const label = element(node,'span',null,color[0]);
+        Object.assign(label.style,{left:x+'%',top:y+'%'});
+        for(const cell of logicalCells)
+            if(cell.owner===color) cells.set(positionKey(cell.pathId,cell.index),node);
     }
 }
 function shape(color) {
@@ -96,11 +160,13 @@ export function renderBoard(container, snapshot, accessProfile = {}, onToken) {
     const mode = profile.colorMode ?? 'STANDARD';
     const motion = profile.reducedMotion !== true;
     const closed = snapshot.paused || snapshot.abandoned || snapshot.phase === 'GAME_FINISHED';
+    const interactive = !closed && typeof onToken === 'function';
     const allowed = new Set(snapshot.allowedCommands ?? []);
     const legal = new Map();
-    if (!closed && allowed.has('SELECT_TOKEN'))
-        for (const move of snapshot.legalMoves ?? []) legal.set(move.tokenId, move);
-    const opponent = new Set(!closed && allowed.has('SELECT_OPPONENT_TOKEN')
+    if (interactive && allowed.has('SELECT_TOKEN'))
+        for (const move of snapshot.legalMoves ?? [])
+            if (snapshot.tokens.some(t=>t.tokenId===move.tokenId && t.state!=='FINISHED')) legal.set(move.tokenId, move);
+    const opponent = new Set(interactive && allowed.has('SELECT_OPPONENT_TOKEN')
         ? snapshot.pending?.eligibleTokenIds ?? [] : []);
     container.replaceChildren();
     const stage = element(container, 'div', 'bonus-board');
@@ -108,13 +174,21 @@ export function renderBoard(container, snapshot, accessProfile = {}, onToken) {
     stage.setAttribute('role','group');
     stage.setAttribute('aria-label',snapshot.difficulty + ' game board');
     const cells = new Map();
+    const players = new Map((snapshot.players ?? []).map(p=>[p.color,p]));
+    const actor = snapshot.pending?.actor ?? snapshot.activePlayer;
+    for(const color of colors) castle(stage,color,players.get(color),snapshot.difficulty,mode,!closed && color===actor);
+    const logicalFinish = [];
     let narrowest = .1;
     for (const cell of snapshot.cells) {
         if (!unit(cell.x) || !unit(cell.y) || !unit(cell.w) || !unit(cell.h) ||
                 !cell.w || !cell.h || cell.x+cell.w>1.000001 || cell.y+cell.h>1.000001) continue;
         narrowest = Math.min(narrowest,cell.w,cell.h);
+        if (snapshot.difficulty==='HARD' && cell.pathId.startsWith('HOME_') && cell.index===5) {
+            logicalFinish.push(cell); continue;
+        }
         const text = cell.type === 'QUESTION' ? '?' + (cell.questionDifficulty?.[0] ?? '') :
-            (symbols[cell.type] ?? (cell.owner ? (marks[cell.owner] ?? '') : ''));
+            (cell.type==='ARROW' ? arrow(cell.owner,snapshot.difficulty) :
+                symbols[cell.type] ?? (cell.owner ? cell.owner[0] : cell.type==='START'?'S':''));
         const node = element(stage,'div','bonus-cell',text);
         Object.assign(node.style,{left:percent(cell.x),top:percent(cell.y),width:percent(cell.w),
             height:percent(cell.h),backgroundColor:cellColor(cell,mode)});
@@ -125,6 +199,7 @@ export function renderBoard(container, snapshot, accessProfile = {}, onToken) {
         node.title = cellLabel(cell);
         cells.set(positionKey(cell.pathId,cell.index),node);
     }
+    if(snapshot.difficulty==='HARD') finishRegions(stage,mode,cells,logicalFinish);
     const tokens = new Map();
     const state = {cells, legal, tokens, stage};
     boards.set(container,state);
@@ -134,20 +209,26 @@ export function renderBoard(container, snapshot, accessProfile = {}, onToken) {
         const button = element(stage,'button','bonus-token');
         button.type = 'button';
         button.dataset.tokenId = String(token.tokenId);
-        button.dataset.focusKey = 'board-token-' + token.tokenId;
         const canSelect = typeof onToken === 'function' &&
             token.state !== 'FINISHED' && (legal.has(token.tokenId) || opponent.has(token.tokenId));
         button.disabled = !canSelect;
+        button.tabIndex = canSelect ? 0 : -1;
+        if(canSelect) button.dataset.focusKey = 'board-token-' + token.tokenId;
+        const player = players.get(token.owner);
+        const chosenStyle = tokenStyle(player);
         button.setAttribute('aria-label',token.owner + ' token ' + token.tokenId + ', ' + token.state
-            + (canSelect ? ', selectable' : ''));
+            + ', avatar ' + avatar(player) + ', token style ' + chosenStyle + (canSelect ? ', selectable' : ''));
         Object.assign(button.style,{left:percent(token.x),top:percent(token.y),
             width:percent(size),height:percent(size)});
-        const marker = element(button,'span','bonus-token-shape',marks[token.owner] ?? '?');
+        const marker = element(button,'span','bonus-token-shape',styleMarks[chosenStyle] ?? marks[token.owner] ?? '?');
+        marker.dataset.tokenStyle = chosenStyle;
         marker.setAttribute('aria-hidden','true');
         marker.dataset.playerColor = token.owner;
         marker.dataset.accessToken = '';
         marker.style.backgroundColor = playerColor(token.owner,mode);
-        marker.style.clipPath = shape(token.owner);
+        marker.style.clipPath = mode === 'STANDARD' ? 'circle(48%)' : shape(token.owner);
+        // Inline colors and owner shapes remain authoritative even with the accessibility stylesheet.
+        marker.style.color = ['MONOCHROME','PROTAN','DEUTAN','TRITAN'].includes(mode) && token.owner==='RED' ? '#fff' : '#111';
         if (canSelect) {
             const active = () => boards.get(container) === state && !button.disabled && container.contains(button);
             button.addEventListener('click', () => { if (active()) onToken(token.tokenId); });
@@ -164,7 +245,8 @@ export function renderBoard(container, snapshot, accessProfile = {}, onToken) {
         const current = !closed && player.color === (snapshot.pending?.actor ?? snapshot.activePlayer);
         const label = element(list,'span','bonus-board-player',
             (marks[player.color] ?? '') + ' ' + player.name + ' (' + player.color + ')'
-            + (current ? ' — current turn' : '') + ' · ' + player.finishedTokens + '/4');
+            + (current ? ' — current turn' : '') + ' · ' + player.finishedTokens + '/4'
+            + (avatar(player)==='default'?'':' · '+avatar(player)));
         label.dataset.active = String(current);
         label.dataset.motion = String(motion);
         label.style.borderColor = playerColor(player.color,mode);
@@ -207,13 +289,17 @@ function die(parent, value, title, motion) {
     element(block,'span','bonus-die-caption',title + ': ' + value);
 }
 
-export function renderDice(container, roll, reducedMotion = false) {
+// A stable event identity distinguishes a new equal-valued roll from a refresh.
+export function renderDice(container, roll, reducedMotion = false, identity = null) {
     installStyle(container.ownerDocument);
     container.replaceChildren();
-    if (!roll) { element(container,'p',null,'Roll the dice to begin.'); return; }
+    if (!roll) { diceEvents.delete(container); element(container,'p',null,'Roll the dice to begin.'); return; }
+    const key = identity?.eventId == null ? null : JSON.stringify([identity.gameId ?? null,identity.eventId]);
+    const motion = !reducedMotion && identity?.settled !== true && (key===null || diceEvents.get(container)!==key);
+    if(key!==null) diceEvents.set(container,key); else diceEvents.delete(container);
     const row = element(container,'div','bonus-dice');
-    die(row,roll.regular,'Regular die',!reducedMotion);
+    die(row,roll.regular,'Regular die',motion);
     if (roll.multiplier != null)
-        die(row,roll.multiplier,roll.kind === 'SPECIAL' ? 'UltraBoost' : 'Multiplier',!reducedMotion);
+        die(row,roll.multiplier,roll.kind === 'SPECIAL' ? 'UltraBoost' : 'Multiplier',motion);
     element(container,'p',null,'Common steps: ' + roll.commonSteps + ' · Home steps: ' + roll.homeSteps);
 }
