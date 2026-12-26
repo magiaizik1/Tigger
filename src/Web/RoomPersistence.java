@@ -143,21 +143,73 @@ public final class RoomPersistence {
         }
     }
 
-    /** Read the committed journal without restoring a room or repairing any files. */
-    synchronized GameJournal committedJournal(String code, UUID gameId, long version) {
+    /** Read exactly the manifest-selected version, without repairing files. */
+    synchronized Optional<GameJournal> findCommittedJournal(String code, UUID gameId, long version) {
         try {
             Manifest data = read(file(code));
-            if (!data.gameId().equals(gameId) || data.gameVersion() != version)
-                throw new IllegalStateException("The requested game version has not been saved.");
+            if (!data.gameId().equals(gameId) || data.gameVersion() != version) return Optional.empty();
             GameJournal journal = loadJournal(data);
-            if (!journal.gameId().equals(gameId))
-                throw new IOException("Unmatched journal game ID.");
-            return journal;
+            if (!journal.gameId().equals(gameId)) throw new IOException("Unmatched journal game ID.");
+            return Optional.of(journal);
         } catch (NoSuchFileException missing) {
-            throw new IllegalStateException("The requested game has not been saved.");
+            return Optional.empty();
         } catch (IOException failure) {
             throw new StorageException("Could not read the committed room journal.", failure);
         }
+    }
+
+    synchronized GameJournal committedJournal(String code, UUID gameId, long version) {
+        return findCommittedJournal(code, gameId, version)
+                .orElseThrow(() -> new IllegalStateException("The requested game version has not been saved."));
+    }
+
+    /**
+     * Discover committed terminal histories independently of active-room capacity.
+     * A crash after publishing a manifest may leave the coordinator repository
+     * missing the last command (or the entire journal). Verify the committed
+     * history without opening a live session, then import only the journal.
+     * SavedGameRepository preserves any existing confirmed prefix and never
+     * trusts a watermark copied from a different repository.
+     */
+    synchronized int recoverTerminalCheckpoints(SavedGameRepository checkpoints) {
+        Objects.requireNonNull(checkpoints);
+        int imported = 0;
+        try (DirectoryStream<Path> manifests = Files.newDirectoryStream(dir, "*.room")) {
+            for (Path path : manifests) {
+                try {
+                    Manifest data = read(path);
+                    GameJournal journal = loadJournal(data);
+                    if (!journal.isFinished()) continue;
+                    if (!journal.gameId().equals(data.gameId()))
+                        throw new IOException("Unmatched journal game ID.");
+                    // An already confirmed identical terminal checkpoint needs
+                    // no reconstruction. save() still compares all frozen inputs
+                    // and entries under the repository's write lock.
+                    var existing = checkpoints.load(data.gameId());
+                    if (existing.isPresent() && existing.get().isFinished()
+                            && existing.get().effectsConfirmedThrough() == data.gameVersion()
+                            && existing.get().entries().size() == data.gameVersion()) {
+                        checkpoints.save(journal);
+                        continue;
+                    }
+                    GameSnapshot verified = factory.replay(journal, journal.entries().size()).snapshot();
+                    if (!verified.gameId().equals(data.gameId()) || verified.version() != data.gameVersion()
+                            || (!verified.abandoned() && verified.phase() != TurnPhase.GAME_FINISHED))
+                        throw new IOException("Unmatched terminal room state.");
+                    checkpoints.save(journal);
+                    imported++;
+                } catch (IOException | RuntimeException failure) {
+                    // Keep the manifest and any existing checkpoint untouched.
+                    // A later startup or explicit save can retry independently.
+                    LOG.log(System.Logger.Level.WARNING, "Could not recover terminal room checkpoint.", failure);
+                }
+            }
+        } catch (NoSuchFileException missing) {
+            // No rooms have been published yet.
+        } catch (IOException failure) {
+            throw new StorageException("Could not enumerate committed room journals.", failure);
+        }
+        return imported;
     }
 
     private OnlineRoom restore(Manifest data) throws IOException {
