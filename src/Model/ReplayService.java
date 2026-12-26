@@ -19,6 +19,14 @@ public final class ReplayService {
         return factory.replayFrames(load(gameId));
     }
 
+    /** Reconstruct one immutable frame from an already selected journal version.
+     * The caller decides authorization and which version was committed.
+     */
+    public GameSnapshot frame(GameJournal journal, int index) {
+        Objects.requireNonNull(journal);
+        return factory.replay(journal, index).snapshot();
+    }
+
     /** Restored games wait for explicit resume without accumulating active time. */
     public GameEngine resume(UUID gameId) {
         GameJournal journal = load(gameId);
