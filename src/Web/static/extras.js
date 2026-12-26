@@ -1071,17 +1071,35 @@ export function mountTournament(root, api, onMatch) {
         if (create && !isHost()) return;
         const index = match.profileIds.indexOf(profile.profileId);
         if (!create && (index < 0 || !roomCode(match.roomCode))) return;
+        const id = current.tournamentId;
         void ctx.run(async () => {
-            const receipt = create
-                ? await ctx.request(route() + '/matches/' + pathId(match.matchId) + '/room','POST',{})
-                : await ctx.request('/api/rooms/' + match.roomCode + '/join','POST',{
-                    player:{...profile,color:index === 0 ? 'RED' : 'BLUE',kind:'HUMAN',botLevel:null}
-                });
+            let receipt;
+            try {
+                receipt = create
+                    ? await ctx.request(route() + '/matches/' + pathId(match.matchId) + '/room','POST',{})
+                    : await ctx.request('/api/rooms/' + match.roomCode + '/join','POST',{
+                        player:{...profile,color:index === 0 ? 'RED' : 'BLUE',kind:'HUMAN',botLevel:null}
+                    });
+            } catch (error) {
+                if (!accessLost(error)) throw error;
+                // A failed room/match request is not evidence of lost tournament
+                // membership. Verify the bracket itself before clearing anything.
+                try {
+                    const snapshot = await ctx.request('/api/tournaments/' + pathId(id));
+                    if (!ctx.alive() || current?.tournamentId !== id) return;
+                    accept(snapshot,id);
+                    announce(ctx,'Match room is unavailable. The tournament remains accessible; use the refreshed bracket to continue.');
+                } catch (verificationError) {
+                    if (!ctx.alive() || current?.tournamentId !== id) return;
+                    if (accessLost(verificationError)) discardTournamentAccess();
+                    else announce(ctx,'Match room is unavailable. Tournament access could not be verified; refresh the bracket before retrying.');
+                }
+                return;
+            }
             await receiveRoom(receipt,match);
         },{message:create ? 'Creating match room…' : 'Joining match room…',
             onError:error => {
-                if (accessLost(error)) discardTournamentAccess();
-                else if (uncertain(error)) announce(ctx,'The room request may have reached the server. Refresh the bracket or reconnect from the lobby before retrying.');
+                if (uncertain(error)) announce(ctx,'The room request may have reached the server. Refresh the bracket or reconnect from the lobby before retrying.');
             }});
     }
     function draw() {
