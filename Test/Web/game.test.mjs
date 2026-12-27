@@ -118,6 +118,27 @@ beforeEach(()=>{
     response=()=>({accepted:true,snapshot:game(2),events:[]});
 });
 afterEach(()=>{handle?.destroy();handle=undefined;});
+test('profile verification distinguishes retryable failures from definitive revocation',async()=>{
+    const {verifyProfile}=await import('../../src/Web/static/game.js');
+    const profile={name:'Roni',profileId:'11111111-1111-1111-1111-111111111111',
+        avatarId:'default',tokenStyle:'default',preferredTopics:[]};
+    const receipt={profile,token:'session-A'};
+    for(const error of [new TypeError('fetch'),{errorCode:'TIMEOUT'},{status:429},{status:503},
+        {status:403,errorCode:'INVALID_RESPONSE'}]){
+        assert.equal((await verifyProfile({request:async()=>{throw error;}},receipt)).state,'pending');
+    }
+    for(const status of [401,403]){
+        const api={request:async()=>{throw {status,errorCode:'UNAUTHORIZED'};}};
+        assert.equal((await verifyProfile(api,receipt)).state,'invalid');
+    }
+    for(const reply of [null,{}, {...profile,name:''},{...profile,profileId:'22222222-2222-2222-2222-222222222222'}])
+        assert.equal((await verifyProfile({request:async()=>reply},receipt)).state,'pending');
+    const verified=await verifyProfile({request:async(path,method,body,token)=>{
+        assert.equal(path,'/api/profile');assert.equal(token,receipt.token);return profile;
+    }},receipt);
+    assert.deepEqual(verified,{state:'authenticated',receipt});
+});
+
 test('only authorized active actor can submit a command with current version and seat bearer',async()=>{
     mount();assert.equal(await dispatchCommand('ROLL'),true);
     assert.equal(calls.length,1);assert.equal(calls[0].token,'seat-token');
@@ -1008,3 +1029,37 @@ test('ordinary snapshots cannot replace a confirmed roll or poison the next reco
     assert.equal(original.signal.aborted,true);
     assert.equal(poll.gv,4);
 });
+
+test('archived profiles survive failed writes, refresh and isolated retries',async t=>{
+    const {restoreProfileSession}=await import('../../src/Web/static/game.js');
+    const previous=Object.getOwnPropertyDescriptor(globalThis,'sessionStorage');
+    t.after(()=>{if(previous)Object.defineProperty(globalThis,'sessionStorage',previous);else delete globalThis.sessionStorage;});
+    const profileKey='tigger.profileSession.v1',seatKey='tigger.roomSeat.v1',archiveKey='tigger.otherSessions.v1';
+    const entry=id=>({receipt:{profile:{profileId:id},token:'profile-'+id},seat:{profileId:id,token:'seat-'+id,code:'ROOM'+id}});
+    const a=entry('A'),b=entry('B');
+    for(const failed of [profileKey,seatKey,archiveKey]){
+        const data=new Map([[archiveKey,JSON.stringify([a,b])]]);
+        let blocked=failed;
+        Object.defineProperty(globalThis,'sessionStorage',{configurable:true,value:{
+            getItem:key=>data.get(key)??null,
+            setItem(key,value){if(key===blocked)throw Error('Quota exceeded');data.set(key,value);},
+            removeItem:key=>data.delete(key)
+        }});
+        const reload=()=>new Map(JSON.parse(data.get(archiveKey)).map(item=>[item.receipt.profile.profileId,item]));
+        const sessions=reload();
+        assert.equal(restoreProfileSession(a.receipt,sessions),false);
+        assert.deepEqual([...sessions.values()],[a,b]);
+        assert.deepEqual([...reload().values()],[a,b]);
+        blocked=null;
+        assert.equal(restoreProfileSession(a.receipt,reload()),true);
+        assert.deepEqual(JSON.parse(data.get(profileKey)),a.receipt);
+        assert.deepEqual(JSON.parse(data.get(seatKey)),a.seat);
+        assert.deepEqual([...reload().values()],[b]);
+        data.delete(seatKey);data.delete(profileKey);
+        assert.equal(restoreProfileSession(b.receipt,reload()),true);
+        assert.deepEqual(JSON.parse(data.get(seatKey)),b.seat);
+        assert.deepEqual(JSON.parse(data.get(profileKey)),b.receipt);
+        assert.equal(reload().size,0);
+    }
+});
+

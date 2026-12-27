@@ -5,6 +5,7 @@ import {mountLobby} from './lobby.js';
 import {loadAccessProfile, saveAccessProfile, applyAccessProfile, mountAccessibility,
     onAccessibleSnapshot, stopAccessibleFeedback} from './accessibility.js';
 
+const archiveKey='tigger.otherSessions.v1';
 const SEAT_KEY = 'tigger.roomSeat.v1';
 const PROFILE_KEY = 'tigger.profileSession.v1';
 const terminal = snapshot => snapshot.abandoned || snapshot.phase === 'GAME_FINISHED';
@@ -106,7 +107,30 @@ function uuid() {
     return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
 }
 function storageGet(key) { try { return JSON.parse(sessionStorage.getItem(key)); } catch { return null; } }
-function storageSet(key, value) { try { sessionStorage.setItem(key, JSON.stringify(value)); } catch { /* Session remains in memory. */ } }
+function storageSet(key, value) {
+    try {
+        const encoded=JSON.stringify(value);
+        sessionStorage.setItem(key,encoded);
+        return sessionStorage.getItem(key)===encoded;
+    } catch { return false; }
+}
+
+// Keep the archived copy authoritative until both active records are durable.
+export function restoreProfileSession(receipt, others) {
+    const id=receipt.profile.profileId;
+    const backupKey=SEAT_KEY+'.'+id;
+    const seat=others.get(id)?.seat??storageGet(backupKey);
+    if(seat && seat.profileId!==id)return false;
+    if(!storageSet(PROFILE_KEY,receipt) || (seat && !storageSet(SEAT_KEY,seat)))return false;
+    if(others.has(id)){
+        const remaining=new Map(others);
+        remaining.delete(id);
+        if(!storageSet(archiveKey,[...remaining.values()]))return false;
+        others.delete(id);
+    }
+    if(seat)storageRemove(backupKey);
+    return true;
+}
 function storageRemove(key) { try { sessionStorage.removeItem(key); } catch { /* Storage unavailable. */ } }
 
 export function dispatchCommand(type, value = null, targetColor = null) {
@@ -773,22 +797,60 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
 
 // Single-page shell. Profile, tournament, practice and tutorial UI are provided
 // by the respective modules; this file only connects their callbacks.
+export async function verifyProfile(api, receipt, signal) {
+    try {
+        const value=await api.request('/api/profile','GET',null,receipt.token,{signal});
+        const {validateReceipt}=await import('./extras.js');
+        const verified=validateReceipt({token:receipt.token,profile:value});
+        if(value.profileId!==receipt.profile?.profileId) return {state:'pending'};
+        return {state:'authenticated',receipt:verified};
+    } catch(error) {
+        const invalid=[401,403].includes(error?.status) && error.errorCode==='UNAUTHORIZED';
+        return {state:invalid?'invalid':'pending'};
+    }
+}
+
 async function startApp(shell) {
     const doc=shell.ownerDocument;
     const root=shell.querySelector('#screen'), message=shell.querySelector('#app-message');
     const accessHost=shell.querySelector('#access-settings');
     const api=apiDefault;
-    let profile=storageGet(PROFILE_KEY), screen, gameReceipt, access, navEpoch=0;
+    const initial=storageGet(PROFILE_KEY);
+    const saved=storageGet(archiveKey);
+    const others=new Map((Array.isArray(saved)?saved:[]).filter(item=>item?.receipt?.profile?.profileId)
+        .map(item=>[item.receipt.profile.profileId,item]));
+    function saveOthers(){
+        try {sessionStorage.setItem(archiveKey,JSON.stringify([...others.values()]));return true;}
+        catch {say('Cannot save this session. Stay in this tab and retry.');return false;}
+    }
+    function parkCurrent(){
+        if(!profile){
+            const seat=storageGet(SEAT_KEY);
+            if(!seat)return true;
+            if(!globalThis.confirm('This seat has no active profile. Keep it in this tab and continue?'))return false;
+            try { sessionStorage.setItem(SEAT_KEY+'.'+seat.profileId,JSON.stringify(seat)); }
+            catch {say('Cannot preserve the saved seat. Please retry.');return false;}
+            storageRemove(SEAT_KEY);
+            return true;
+        }
+        const seat=storageGet(SEAT_KEY);
+        if(seat && !globalThis.confirm('Keep your seat in this tab and switch profiles?'))return false;
+        others.set(profile.profile.profileId,{receipt:profile,seat});
+        if(!saveOthers())return false;
+        storageRemove(SEAT_KEY);
+        storageRemove(PROFILE_KEY);
+        profile=null;
+        access=loadAccessProfile(null);
+        refreshAccess();
+        return true;
+    }
+    let verification, pending, profile=null, screen, gameReceipt, access, navEpoch=0;
     let settings, extras, profileEpoch=0;
     const say=text=>{message.textContent=text;};
     const stop=()=>{screen?.destroy?.();screen=undefined;stopAccessibleFeedback();};
-    const profileApi={...api,request:(path,method='GET',body=null,token=null,options={})=>
+    const profileApi={...api,getProfileSession:()=>profile,request:(path,method='GET',body=null,token=null,options={})=>
         api.request(path,method,body,token??(path==='/api/profile/register'?null:profile?.token??null),options)};
-    if(profile?.token){
-        try {profile={token:profile.token,profile:await api.request('/api/profile','GET',null,profile.token)};}
-        catch {profile=null;storageRemove(PROFILE_KEY);}
-    } else profile=null;
-    access=loadAccessProfile(profile?.profile?.profileId??null);
+    access=loadAccessProfile(null);
     function refreshAccess(){
         shell.dataset.highContrast=String(access.highContrast);
         shell.style.setProperty('--shell-text-size',String(access.textPercent)+'%');
@@ -810,16 +872,80 @@ async function startApp(shell) {
             onPractice:topics=>show('practice', topics)});
     }
     async function selectProfile(receipt){
-        if(!receipt?.token)return;
-        const selection=++profileEpoch, navigation=navEpoch;
-        try{
-            const verified=await api.request('/api/profile','GET',null,receipt.token);
-            if(selection!==profileEpoch || navigation!==navEpoch)return;
-            profile={profile:verified,token:receipt.token};storageSet(PROFILE_KEY,profile);
-            access=loadAccessProfile(verified.profileId);refreshAccess();show('lobby');
-        }catch(error){if(selection===profileEpoch && navigation===navEpoch)say(error.message);}
+        if(!receipt?.token || verification || (pending && pending!==receipt))return;
+        const selection=++profileEpoch;
+        verification=new AbortController();
+        pending=receipt;
+        stop();
+        root.replaceChildren();
+        say('Verifying profile…');
+        if(!others.has(receipt.profile?.profileId))storageSet(PROFILE_KEY,receipt);
+        const result=await verifyProfile(api,receipt,verification.signal);
+        if(selection!==profileEpoch)return;
+        verification=null;
+        const id=receipt.profile?.profileId;
+        const restoring=others.has(id) || storageGet(SEAT_KEY+'.'+id);
+        const restoreFailed=result.receipt && restoring
+            && !restoreProfileSession(result.receipt,others);
+        if(result.state==='pending' || restoreFailed){
+            say(restoreFailed
+                ? 'Could not restore your session. Your saved seat is safe. Free up browser storage and retry.'
+                : 'Profile verification is temporarily unavailable. Your saved seat has been kept.');
+            const retry=button(doc,'Retry verification',()=>selectProfile(receipt));
+            root.replaceChildren(retry);
+            retry.focus();
+            return;
+        }
+        pending=null;
+        profile=result.receipt??null;
+        if(profile){
+            if(!restoring)storageSet(PROFILE_KEY,profile);
+        } else {
+            storageRemove(PROFILE_KEY);
+            if(others.delete(id))saveOthers();
+        }
+        access=loadAccessProfile(profile?.profile.profileId??null);
+        refreshAccess();
+        await show('lobby');
+        if(!profile)say('This profile session is no longer valid. Your saved seat has been kept.');
+    }
+    async function signOut(){
+        if(!profile || pending)return;
+        if(!globalThis.confirm('Revoke this profile session? You will lose access to its saved seat and cannot sign back in by name.'))return;
+        pending=profile;
+        try {
+            await api.request('/api/profile/session','DELETE',null,profile.token);
+        } catch(error) {
+            if(!([401,403].includes(error?.status) && error.errorCode==='UNAUTHORIZED')){
+                say('Sign-out was not confirmed. Retry when connected.');return;
+            }
+        } finally {pending=null;}
+        others.delete(profile.profile.profileId);saveOthers();
+        storageRemove(SEAT_KEY);storageRemove(PROFILE_KEY);
+        profile=null;access=loadAccessProfile(null);refreshAccess();
+        show('switch');
+    }
+    function chooser(){
+        root.append(element(doc,'h2','Change profile'));
+        if(profile){
+            root.append(element(doc,'p','Signed in as '+profile.profile.name),
+                button(doc,'Edit profile',()=>show('profile')));
+        }
+        for(const {receipt} of others.values()){
+            if(receipt.profile.profileId===profile?.profile.profileId)continue;
+            root.append(button(doc,'Use '+receipt.profile.name,()=>{
+                if(!pending && parkCurrent())void selectProfile(receipt);
+            }));
+        }
+        root.append(button(doc,'Create a new profile',()=>{
+            if(!pending && parkCurrent())show('create');
+        }));
+        if(profile)root.append(button(doc,'Sign out',signOut));
+        root.append(element(doc,'p','Only sessions in this tab are available. Without a valid session, a name or ID cannot restore access.'),
+            button(doc,'Back to lobby',()=>show('lobby')));
     }
     async function show(name, recommendedTopics = []){
+        if(pending)return;
         if(gameReceipt && screen?.mayLeave && !screen.mayLeave()) {
             say('Save the final game before leaving. Retry Save game if needed.');return;
         }
@@ -828,13 +954,18 @@ async function startApp(shell) {
         shell.querySelectorAll('[data-screen]').forEach(node=>{if(node.dataset.screen===name)node.setAttribute('aria-current','page');else node.removeAttribute('aria-current');});
         applyAccessProfile(root,access);
         if(name==='lobby'){
-            screen=mountLobby(root,api,game,{profileSession:profile,onProfileRequired:()=>show('profile')});return;
+            screen=mountLobby(root,api,game,{profileSession:profile,onProfileRequired:()=>show(profile||others.size||storageGet(SEAT_KEY)?'switch':'profile')});return;
         }
-        if(!profile&&name!=='profile'){show('profile');return;}
+        if(name==='switch'){chooser();return;}
+        if(!profile && name!=='create' && (others.size || storageGet(SEAT_KEY))){chooser();return;}
+        if(!profile&&name!=='profile'&&name!=='create'){show('profile');return;}
         try{
             extras??=await import('./extras.js');
             if(epoch!==navEpoch)return;
-            if(name==='profile')screen=extras.mountProfile(root,profileApi,selectProfile);
+            if(name==='profile'||name==='create'){
+                if(profile)root.append(button(doc,'Change profile',()=>show('switch')));
+                screen=extras.mountProfile(root,profileApi,selectProfile,{create:name==='create'});
+            }
             else if(name==='practice') {
                 const topics=Array.isArray(recommendedTopics) ? [...new Set(recommendedTopics)].filter(nonempty).slice(0,3) : [];
                 screen=extras.mountPractice(root,profileApi,
@@ -865,8 +996,10 @@ async function startApp(shell) {
         refreshAccess();accessHost.querySelector('input,select,button')?.focus();
     });
     accessClose.addEventListener('click',closeSettings);
-    globalThis.addEventListener('pagehide',()=>{stop();settings?.();});
-    refreshAccess();show('lobby');
+    globalThis.addEventListener('pagehide',()=>{profileEpoch++;verification?.abort();stop();settings?.();});
+    refreshAccess();
+    if(initial?.token)await selectProfile(initial);
+    else show('lobby');
 }
 if (typeof document !== 'undefined') {
     const shell=document.querySelector('[data-tigger-app]');

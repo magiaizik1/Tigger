@@ -359,9 +359,15 @@ export function isNewerGameSnapshot(snapshot, current) {
         && snapshot.version > current.version;
 }
 
+/** Legacy snapshots omit the lock; present values must be authoritative booleans. */
+export function validLobbyLock(snapshot) {
+    return !!snapshot && (!Object.hasOwn(snapshot, 'lobbyLocked') || typeof snapshot.lobbyLocked === 'boolean');
+}
+
 function validateRoomSnapshot(snapshot, code) {
     if (!snapshot || snapshot.code !== code || !validVersion(snapshot.roomVersion)
             || typeof snapshot.started !== 'boolean'
+            || !validLobbyLock(snapshot)
             || !Object.hasOwn(snapshot, 'game')
             || snapshot.started !== (snapshot.game !== null)
             || (snapshot.game !== null && (typeof snapshot.game.gameId !== 'string'

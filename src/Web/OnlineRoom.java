@@ -256,6 +256,10 @@ public final class OnlineRoom {
     }
 
     public synchronized RoomSnapshot snapshotFor(UUID profileId) {
+        return snapshotFor(profileId, false);
+    }
+
+    synchronized RoomSnapshot snapshotFor(UUID profileId, boolean lobbyLocked) {
         human(profileId);
         List<PlayerSpec> players = seats.values().stream().map(Seat::player).toList();
         Set<PlayerColor> connected = EnumSet.noneOf(PlayerColor.class);
@@ -272,7 +276,7 @@ public final class OnlineRoom {
         return new RoomSnapshot(code, roomVersion, started(), lobby, List.copyOf(players),
                 Set.copyOf(connected), Set.copyOf(readyColors), Set.copyOf(voteColors),
                 seats.get(ownerProfile).player().color(), engine == null ? null : engine.snapshot(),
-                List.copyOf(recentEvents), notice);
+                List.copyOf(recentEvents), notice, lobbyLocked);
     }
 
     private List<Seat> humanSeats() {

@@ -1,7 +1,7 @@
 import {avatarImage} from './avatar.js';
 // Lobby view only, using the authoritative RoomSnapshot/JoinReceipt contracts.
 // The profile screen supplies a ProfileReceipt; it owns profile identity and asset IDs.
-import {isNewerRoomSnapshot, validSnapshotPresentation} from './api.js';
+import {isNewerRoomSnapshot, validSnapshotPresentation, validLobbyLock} from './api.js';
 import {loadAccessProfile, applyAccessProfile, narrate, stopAccessibleFeedback} from './accessibility.js';
 
 const SEAT_KEY = 'tigger.roomSeat.v1';
@@ -119,6 +119,9 @@ function botId() {
 function humanColors(snapshot) {
     return snapshot.players.filter(player => player.kind === 'HUMAN').map(player => player.color);
 }
+function canEditLobby(snapshot, color) {
+    return !!snapshot && !snapshot.started && snapshot.owner === color && snapshot.lobbyLocked !== true;
+}
 function readyToStart(snapshot) {
     return !snapshot.started && snapshot.players.length === snapshot.lobby.seatCount
         && snapshot.players.every(player => player.kind === 'BOT'
@@ -153,6 +156,7 @@ function validRoomGame(room) {
 }
 function validateRoom(room, seat) {
     if (!room || room.code !== seat.code || !validVersion(room.roomVersion)
+            || !validLobbyLock(room)
             || !room.lobby || ![2, 3, 4].includes(room.lobby.seatCount)
             || !LEVELS.includes(room.lobby.difficulty) || !Array.isArray(room.lobby.bots)
             || !room.lobby.bots.every(p => validPlayer(p) && p.kind === 'BOT')
@@ -224,7 +228,9 @@ export function renderLobby(root, roomSnapshot, myColor, {busy = false} = {}) {
             if (owner) actions.append(button(doc, 'Start game', 'start', busy || !readyToStart(roomSnapshot)));
         }
         actions.append(button(doc, 'Leave room', 'leave', busy));
-        root.replaceChildren(heading, share, summary, roster, explanation, actions);
+        const locked = !roomSnapshot.started && roomSnapshot.lobbyLocked === true
+            ? [element(doc, 'p', 'Room settings were fixed when the tournament was created.')] : [];
+        root.replaceChildren(heading, share, summary, ...locked, roster, explanation, actions);
     });
 }
 
@@ -447,6 +453,7 @@ export function mountLobby(root, api, onJoined, options = {}) {
         if (!alive() || !snapshot || handedOff) return;
         if (!content.contains(roomView)) {
             content.replaceChildren(roomView, settings);
+            settings.replaceChildren();
             editorKey = '';
         }
         renderLobby(roomView, snapshot, seat.color, {busy});
@@ -459,18 +466,19 @@ export function mountLobby(root, api, onJoined, options = {}) {
             roomStatus.textContent = announcement;
             announce(announcement);
         }
-        const isOwner = snapshot.owner === seat.color && !snapshot.started;
+        const editable = canEditLobby(snapshot, seat.color);
         const player = snapshot.players.find(p => p.color === seat.color);
         // Preserve an unsaved draft while readiness/presence updates arrive.
-        const key = isOwner ? JSON.stringify([snapshot.lobby, humanColors(snapshot)]) : '';
-        if (key !== editorKey || (isOwner && !settings.children.length)) {
+        const key = editable ? JSON.stringify([snapshot.code, snapshot.lobby, humanColors(snapshot)]) : '';
+        if (key !== editorKey || (editable && !settings.children.length)) {
             editorKey = key;
             settings.replaceChildren();
-            if (isOwner) settings.append(lobbyEditor(doc, {
+            if (editable) settings.append(lobbyEditor(doc, {
                 profile: player, humans: humanColors(snapshot), lobby: snapshot.lobby,
                 title: 'Host settings',
                 onSubmit: lobby => {
-                    if (busy || !snapshot || snapshot.started || snapshot.owner !== seat.color) return;
+                    // Ignore even a detached editor's queued submit after a lock or room change.
+                    if (busy || !seat || !canEditLobby(snapshot, seat.color) || editorKey !== key) return;
                     void roomAction('lobby', {lobby});
                 }
             }));
@@ -589,7 +597,8 @@ export function mountLobby(root, api, onJoined, options = {}) {
         }
     }
     function roomAction(action, body = {}) {
-        if (!seat || !snapshot || snapshot.started || handedOff) return;
+        if (!seat || !snapshot || snapshot.started || handedOff
+                || (action === 'lobby' && !canEditLobby(snapshot, seat.color))) return;
         return run(async () => {
             const scope = sessionRequests;
             if (action === 'leave') stopPoll();
