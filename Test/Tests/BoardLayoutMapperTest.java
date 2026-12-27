@@ -346,6 +346,65 @@ class BoardLayoutMapperTest {
         });
     }
 
+    @ParameterizedTest
+    @EnumSource(Difficulty.class)
+    void allSupportedSeatCountsPreserveCastleHomeFinishAndClickGeometry(Difficulty difficulty)
+            throws Exception {
+        Board board = board(difficulty, 42);
+        List<CellDto> cells = mapper.cells(board);
+        List<Player> all = players();
+        SwingUtilities.invokeAndWait(() -> {
+            // The board stays the full authoritative topology even when seats are empty.
+            for (int mask = 1; mask < (1 << all.size()); mask++) {
+                if (Integer.bitCount(mask) < 2) continue;
+                List<Player> active = new ArrayList<>();
+                for (int index = 0; index < all.size(); index++)
+                    if ((mask & (1 << index)) != 0) active.add(all.get(index));
+                List<Token> tokens = allTokens(active);
+                tokens.forEach(Token::returnToCastle);
+                BoardView view = new BoardView();
+                view.setSize(new Dimension(800, 650));
+                view.setBoard(board);
+                AtomicInteger selected = new AtomicInteger(-1);
+                view.setTokenSelectionHandler(selected::set);
+                view.setTokens(tokens);
+                paint(view);
+                var castles = mapper.tokens(board, active);
+                assertEquals(active.size() * 4, castles.size());
+                assertEquals(active.size() * 4L, castles.stream().map(t -> t.x() + ":" + t.y()).distinct().count());
+                for (TokenDto token : castles) assertCastleCorner(difficulty, token);
+                assertDesktopClickTargets(view, castles, selected);
+
+                for (Player player : active) {
+                    BoardPath path = board.getHomePath(player.getColor());
+                    for (int i = 0; i < 4; i++)
+                        player.getTokens().get(i).enterHomePath(path.getSquare(i).getPosition());
+                }
+                view.setTokens(tokens);
+                paint(view);
+                var homes = mapper.tokens(board, active);
+                for (TokenDto token : homes)
+                    assertInsideCell(token, cell(cells, new BoardPosition(token.pathId(), token.index())));
+                assertDesktopClickTargets(view, homes, selected);
+
+                tokens.forEach(Token::finish);
+                view.setTokens(tokens);
+                paint(view);
+                var finished = mapper.tokens(board, active);
+                assertEquals(active.size() * 4L, finished.stream().map(t -> t.x() + ":" + t.y()).distinct().count());
+                for (TokenDto token : finished) {
+                    assertOwnerSide(difficulty, token.owner(), token.x(), token.y());
+                    assertNull(token.pathId());
+                    assertNull(token.index());
+                    selected.set(-1);
+                    click(view, token);
+                    assertEquals(-1, selected.get(), "Finished tokens cannot be selected");
+                }
+                assertEquals(cells, mapper.cells(board));
+            }
+        });
+    }
+
     private static void assertDesktopClickTargets(BoardView view, List<TokenDto> dtos,
                                                    AtomicInteger selected) {
         for (TokenDto dto : dtos) {

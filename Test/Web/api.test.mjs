@@ -432,3 +432,90 @@ test('replay rejects malformed envelopes and incomplete or invalid nested snapsh
     handler=(_req,res)=>json(res,200,envelope());
     assert.deepEqual(await replayFrame(CODE,TOKEN,2),envelope());
 });
+
+
+test('cancelled replay cannot return a late frame even if the transport ignores abort', async () => {
+    const controller = new AbortController();
+    let resolveResponse;
+    let calls = 0;
+    const transport = () => {
+        calls++;
+        return new Promise(resolve => { resolveResponse = resolve; });
+    };
+    const pending = replayFrame(CODE, TOKEN, 2, {signal: controller.signal}, transport);
+    controller.abort();
+    resolveResponse({gameId: replayGameId, version: 5, index: 2, frameCount: 6,
+        frames: [replaySnapshot()]});
+    await assert.rejects(pending, {name: 'AbortError'});
+    await assert.rejects(replayFrame(CODE, TOKEN, 2, {signal: controller.signal}, transport),
+        {name: 'AbortError'});
+    assert.equal(calls, 1);
+});
+
+function presentationFrame() {
+    const game = replaySnapshot();
+    game.lastRoll = {eventId:replayGameId, version:1, actor:'BLUE', commandType:'OPPONENT_ROLL',
+        diceDifficulty:'EASY', roll:{regular:6, multiplier:null, kind:'NORMAL', commonSteps:6, homeSteps:6}};
+    game.saveStatus = {gameId:game.gameId, version:game.version, state:'PENDING'};
+    return game;
+}
+
+test('replay validates authoritative last roll and exact save receipt without inferring from phase', async () => {
+    const page = () => ({gameId:replayGameId,version:5,index:2,frameCount:6,frames:[presentationFrame()]});
+    for (const state of ['PENDING','ERROR','SUCCESS']) {
+        const valid = page(); valid.frames[0].saveStatus.state = state;
+        handler = (_req,res) => json(res,200,valid);
+        assert.deepEqual(await replayFrame(CODE,TOKEN,2),valid);
+    }
+    for (const mutate of [
+        g=>delete g.saveStatus,
+        g=>g.lastRoll.version=0, g=>g.lastRoll.version=3,
+        g=>g.lastRoll.eventId='invalid', g=>g.lastRoll.actor='GREEN',
+        g=>g.lastRoll.diceDifficulty='MEDIUM', g=>g.lastRoll.commandType='ACK',
+        g=>g.lastRoll.roll.multiplier=1, g=>g.lastRoll.roll.homeSteps=5,
+        g=>g.lastRoll.roll.commonSteps=5, g=>g.lastRoll.unknown=true,
+        g=>g.saveStatus.internalPath='/private',
+        g=>g.saveStatus.version=1, g=>g.saveStatus.state='SAVED',
+        g=>g.saveStatus.gameId='00000000-0000-4000-8000-000000000001'
+    ]) {
+        const invalid = page(); mutate(invalid.frames[0]);
+        handler = (_req,res) => json(res,200,invalid);
+        await assert.rejects(replayFrame(CODE,TOKEN,2),e=>e.errorCode==='INVALID_RESPONSE');
+    }
+    const special = page();
+    special.frames[0].lastRoll = {...special.frames[0].lastRoll, commandType:'SPECIAL_ROLL',
+        roll:{regular:4,multiplier:6,kind:'SPECIAL',homeSteps:4,commonSteps:20}};
+    handler = (_req,res) => json(res,200,special);
+    assert.deepEqual(await replayFrame(CODE,TOKEN,2),special);
+    const boost = page();
+    boost.frames[0].difficulty = 'MEDIUM';
+    boost.frames[0].lastRoll = {...boost.frames[0].lastRoll, commandType:'ROLL', diceDifficulty:'MEDIUM',
+        roll:{regular:4,multiplier:3,kind:'NORMAL',homeSteps:4,commonSteps:8}};
+    handler = (_req,res) => json(res,200,boost);
+    assert.deepEqual(await replayFrame(CODE,TOKEN,2),boost);
+    boost.frames[0].lastRoll.roll.multiplier=4;
+    boost.frames[0].lastRoll.roll.commonSteps=12;
+    await assert.rejects(replayFrame(CODE,TOKEN,2),e=>e.errorCode==='INVALID_RESPONSE');
+});
+
+test('room polling and direct requests reject stale or conflicting save receipts', async () => {
+    const snapshot = room(4,2,{game:presentationFrame()});
+    const invalid = structuredClone(snapshot);
+    invalid.game.saveStatus.version = 1;
+    assert.equal(isNewerRoomSnapshot(invalid,3,2),false);
+    assert.equal(isNewerGameSnapshot(invalid.game,{gameId:replayGameId,version:1}),false);
+    handler = (_req,res) => json(res,200,invalid);
+    await assert.rejects(request('/api/rooms/'+CODE,'GET',null,TOKEN),e=>e.errorCode==='INVALID_RESPONSE');
+    const controller = new AbortController();
+    await assert.rejects(pollRoom(CODE,TOKEN,3,2,()=>assert.fail('invalid receipt delivered'),
+        controller.signal),e=>e.errorCode==='INVALID_RESPONSE');
+    handler = (_req,res) => json(res,409,{errorCode:'VERSION_CONFLICT',snapshot:invalid.game});
+    await assert.rejects(request('/api/rooms/'+CODE+'/commands','POST',{},TOKEN),
+        e=>e.errorCode==='INVALID_RESPONSE' && e.snapshot===null);
+    snapshot.game.saveStatus.state='SUCCESS';
+    handler = (_req,res) => json(res,200,snapshot);
+    const recovered = await request('/api/rooms/'+CODE+'/reconnect','POST',{},TOKEN);
+    assert.equal(recovered.game.saveStatus.state,'SUCCESS');
+    assert.equal(isNewerRoomSnapshot(recovered,3,2),true);
+    assert.equal(isNewerRoomSnapshot(recovered,4,2),false);
+});

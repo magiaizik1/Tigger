@@ -1,6 +1,7 @@
 // Lobby view only, using the authoritative RoomSnapshot/JoinReceipt contracts.
 // The profile screen supplies a ProfileReceipt; it owns profile identity and asset IDs.
-import {isNewerRoomSnapshot} from './api.js';
+import {isNewerRoomSnapshot, validSnapshotPresentation} from './api.js';
+import {loadAccessProfile, applyAccessProfile, narrate, stopAccessibleFeedback} from './accessibility.js';
 
 const SEAT_KEY = 'tigger.roomSeat.v1';
 const COLORS = ['RED', 'GREEN', 'YELLOW', 'BLUE'];
@@ -147,7 +148,7 @@ function validRoomGame(room) {
     const game = room.game;
     return room.started === true && game !== null && typeof game === 'object'
         && !Array.isArray(game) && typeof game.gameId === 'string' && !!game.gameId.trim()
-        && validVersion(game.version);
+        && validVersion(game.version) && validSnapshotPresentation(game);
 }
 function validateRoom(room, seat) {
     if (!room || room.code !== seat.code || !validVersion(room.roomVersion)
@@ -320,6 +321,7 @@ export function mountLobby(root, api, onJoined, options = {}) {
     const lifecycle = new AbortController();
     let sessionRequests = new AbortController();
     let profileSession = options.profileSession || null;
+    let access = loadAccessProfile(validProfile(profileSession) ? profileSession.profile.profileId : null);
     let seat = storedSeat();
     const ownsSeat = () => !!seat && validProfile(profileSession)
         && seat.profileId === profileSession.profile.profileId && seat.token !== profileSession.token;
@@ -345,7 +347,34 @@ export function mountLobby(root, api, onJoined, options = {}) {
     root.replaceChildren(frame);
 
     const alive = () => !lifecycle.signal.aborted;
-    function say(text) { if (alive()) message.textContent = text; }
+    // Accessibility is optional feedback, not part of accepting a server state.
+    // A failed browser speech implementation must never abort an online action.
+    let sharedFeedback = false;
+    function applyAccess() {
+        try {
+            applyAccessProfile(root, access);
+            sharedFeedback = true;
+        } catch {
+            sharedFeedback = false;
+        }
+        // The accessibility module owns the live region when it is available.
+        // Keep local status messages visible, without two competing announcements.
+        for (const node of [message, roomStatus]) node.setAttribute('aria-live', sharedFeedback ? 'off' : 'polite');
+    }
+    function stopFeedback() {
+        try { stopAccessibleFeedback(); } catch { /* optional browser audio */ }
+        sharedFeedback = false;
+    }
+    function announce(text) {
+        if (!sharedFeedback || !alive() || handedOff || !text) return;
+        try { narrate(text); } catch { /* never invalidate room state */ }
+    }
+    function say(text) {
+        if (!alive() || handedOff || message.textContent === text) return;
+        message.textContent = text;
+        announce(text);
+    }
+    applyAccess();
     async function request(path, method, body, token) {
         const scope = sessionRequests;
         const response = await api.request(path, method, body, token, {signal: scope.signal});
@@ -425,7 +454,10 @@ export function mountLobby(root, api, onJoined, options = {}) {
             && snapshot.connected.includes(player.color)).length;
         const announcement = snapshot.players.length + ' of ' + snapshot.lobby.seatCount
             + ' seats occupied. ' + readyCount + ' of ' + humans.length + ' human players ready and connected.';
-        if (roomStatus.textContent !== announcement) roomStatus.textContent = announcement;
+        if (roomStatus.textContent !== announcement) {
+            roomStatus.textContent = announcement;
+            announce(announcement);
+        }
         const isOwner = snapshot.owner === seat.color && !snapshot.started;
         const player = snapshot.players.find(p => p.color === seat.color);
         // Preserve an unsaved draft while readiness/presence updates arrive.
@@ -448,10 +480,13 @@ export function mountLobby(root, api, onJoined, options = {}) {
         if (!alive() || handedOff || !snapshot?.started || !ownsSeat()) return;
         handedOff = true;
         stopPoll();
+        stopFeedback();
         try { onJoined({...seat, room: snapshot}); }
         catch {
             handedOff = false;
             snapshot = null;
+            if (!alive()) return;
+            applyAccess();
             showEntry();
             say('Unable to open the game. Reconnect to the saved seat.');
         }
@@ -569,6 +604,8 @@ export function mountLobby(root, api, onJoined, options = {}) {
                 stopPoll();
                 clearSeat();
                 seat = snapshot = lastRoom = null;
+                stopFeedback();
+                applyAccess();
                 showEntry();
                 say('You left the room.');
             } else {
@@ -623,8 +660,12 @@ export function mountLobby(root, api, onJoined, options = {}) {
         else if (action === 'copy' && snapshot) {
             const link = shareLink(snapshot.code);
             if (globalThis.navigator?.clipboard?.writeText) {
-                void globalThis.navigator.clipboard.writeText(link).then(() => say('Invite link copied.'),
-                    () => say('Select and copy the invite link above.'));
+                const scope = sessionRequests, owner = seat;
+                const report = text => {
+                    if (scope === sessionRequests && owner === seat) say(text);
+                };
+                void globalThis.navigator.clipboard.writeText(link).then(() => report('Invite link copied.'),
+                    () => report('Select and copy the invite link above.'));
             } else say('Select and copy the invite link above.');
         } else if (action === 'ready' && snapshot) {
             void roomAction('ready', {ready: !snapshot.ready.includes(seat.color)});
@@ -641,19 +682,34 @@ export function mountLobby(root, api, onJoined, options = {}) {
             const changed = value?.profile?.profileId !== profileSession?.profile?.profileId
                 || value?.token !== profileSession?.token;
             if (changed) {
+                stopPoll();
+                stopFeedback();
+                message.textContent = '';
+                roomStatus.textContent = '';
                 sessionRequests.abort();
                 sessionRequests = new AbortController();
                 busy = false;
             } else if (busy) return false;
             profileSession = value;
+            if (changed) {
+                access = loadAccessProfile(value?.profile?.profileId ?? null);
+                applyAccess();
+            }
             if (seat && !ownsSeat()) {
                 stopPoll();
                 clearSeat();
                 seat = snapshot = lastRoom = null;
             }
-            if (snapshot) showRoom();
-            else showEntry();
+            if (snapshot) {
+                showRoom();
+                if (changed) beginPoll();
+            } else showEntry();
             return true;
+        },
+        setAccessProfile(value) {
+            if (!alive() || handedOff) return;
+            access = value;
+            applyAccess();
         },
         reconnect,
         // The same entry point can later receive a tournament join receipt.
@@ -666,6 +722,11 @@ export function mountLobby(root, api, onJoined, options = {}) {
             lifecycle.abort();
             sessionRequests.abort();
             stopPoll();
+            if (!handedOff) stopFeedback();
+            if (root.contains(frame)) {
+                for (const selector of ['[data-access-live]', '[data-access-availability]', '[data-access-key-hints]'])
+                    root.querySelector(selector)?.remove();
+            }
             frame.remove();
         }
     };

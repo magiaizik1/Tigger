@@ -47,6 +47,29 @@ class OnlineRoomServiceTest {
         assertEquals(engine.snapshot().version(), session.journal().entries().size());
     }
 
+    @Test void activeSaveCannotReportSuccessForConflictingDurableHistory() throws Exception {
+        try (var fixture = new OnlineServerTest.Fixture(directory)) {
+            var owner = human(UUID.randomUUID(), PlayerColor.RED);
+            var guest = human(UUID.randomUUID(), PlayerColor.BLUE);
+            var receipt = fixture.rooms.createRoom(new OnlineRoomService.LobbySpec(Difficulty.EASY, 2, List.of()), owner);
+            var joined = fixture.rooms.join(receipt.code(), guest);
+            fixture.rooms.setReady(receipt.code(), receipt.token(), true);
+            fixture.rooms.setReady(receipt.code(), joined.token(), true);
+            var room = fixture.registry.find(receipt.code()).orElseThrow();
+            var engine = fixture.factory.create(room.sessionSpecForStart(owner.profileId()), 71L);
+            room.start(owner.profileId(), engine, java.time.Instant.now());
+            var fork = fixture.factory.restore(engine.journal().copyThrough(0));
+            assertTrue(engine.dispatch(new Command(UUID.randomUUID(), 0, null, CommandType.PAUSE, null, null)).accepted());
+            assertEquals(SaveState.SUCCESS, fixture.rooms.save(receipt.code(), receipt.token()).game().saveStatus().state());
+            assertTrue(fork.dispatch(new Command(UUID.randomUUID(), 0, fork.snapshot().activePlayer(),
+                    CommandType.ROLL, null, null)).accepted());
+            new SavedGameRepository(directory.resolve("checkpoints")).save(fork.journal());
+            var failed = fixture.rooms.get(receipt.code(), receipt.token()).game();
+            assertEquals(new SaveStatusDto(engine.snapshot().gameId(), 1, SaveState.ERROR), failed.saveStatus());
+            assertThrows(StorageException.class, () -> fixture.rooms.save(receipt.code(), receipt.token()));
+        }
+    }
+
     @Test void lobbyRejectsImpossibleSeatCountAndNonBotEntries() {
         PlayerSpec human=new PlayerSpec(UUID.randomUUID(),"Player",PlayerColor.RED,PlayerKind.HUMAN,null,List.of(),"default","default");
         assertThrows(IllegalArgumentException.class,()->new OnlineRoomService.LobbySpec(Difficulty.EASY,1,List.of()));

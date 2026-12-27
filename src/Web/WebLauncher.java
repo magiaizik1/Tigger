@@ -64,9 +64,8 @@ public final class WebLauncher implements AutoCloseable {
                 new CsvGameHistoryRepository(Path.of("Game.csv"),ZoneOffset.UTC),checkpoints,tournamentResults(tournaments),io);
         OnlineRoomService rooms=new OnlineRoomService(registry,factory,auth,coordinator,tournaments,persistence,checkpoints);
         try{
-            // Terminal rooms do not reattach a live engine. Recover their
-            // unfinished effects from the durable coordinator checkpoints.
-            coordinator.recoverPending();
+            // Import terminal manifests before scheduling coordinator recovery.
+            // Starting recovery earlier could schedule only an older checkpoint.
             rooms.restoreSavedRooms();
             RoomEventStream stream=new RoomEventStream(rooms);rooms.setEventStream(stream);
             WebProfileSessionService profiles=new WebProfileSessionService(

@@ -14,7 +14,7 @@ public final class OnlineJsonCodec {
     private static final int MAX_TEXT = 1_048_576, MAX_DEPTH = 48, MAX_ITEMS = 10_000;
     private static final Set<Class<?>> RECORDS = Set.of(
             PlayerSpec.class, SessionSpec.class, Command.class, Result.class,
-            CellDto.class, TokenDto.class, PlayerDto.class, RollDto.class, MoveDto.class,
+            CellDto.class, TokenDto.class, PlayerDto.class, RollDto.class, LastRollDto.class, SaveStatusDto.class, MoveDto.class,
             QuestionDto.class, AnswerDto.class, PendingDto.class, GameEvent.class, GameSnapshot.class,
             BoardPosition.class, OnlineRoomService.LobbySpec.class, OnlineRoomService.JoinReceipt.class,
             OnlineRoomService.RoomSnapshot.class, OnlineRoomService.ReplayPage.class, WebProfileSessionService.ProfileReceipt.class,
@@ -166,11 +166,17 @@ public final class OnlineJsonCodec {
         }
         if (allowed(type) && value instanceof Map<?,?> map) {
             RecordComponent[] fields=type.getRecordComponents();
-            if (map.size()!=fields.length) throw invalid();
+            // Only the exact pre-presentation GameSnapshot schema is a supported
+            // legacy shape. Partial new schemas and unknown fields remain invalid.
+            boolean legacySnapshot = type == GameSnapshot.class
+                    && !map.containsKey("lastRoll") && !map.containsKey("saveStatus");
+            if (map.size() != fields.length - (legacySnapshot ? 2 : 0)) throw invalid();
             Object[] args=new Object[fields.length]; Class<?>[] signature=new Class<?>[fields.length];
             for(int i=0;i<fields.length;i++) {
                 RecordComponent field=fields[i];
-                if(!map.containsKey(field.getName())) throw invalid();
+                if (!map.containsKey(field.getName()) && !(legacySnapshot
+                        && (field.getName().equals("lastRoll") || field.getName().equals("saveStatus"))))
+                    throw invalid();
                 args[i]=convert(map.get(field.getName()),field.getGenericType(),level+1);
                 signature[i]=field.getType();
             }
