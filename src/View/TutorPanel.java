@@ -75,6 +75,8 @@ public final class TutorPanel extends JPanel {
         send.setName("tutorSend");
         retry.setName("tutorRetry");
         close.setName("tutorClose");
+        NavigationButtonStyle.apply(send);
+        NavigationButtonStyle.apply(retry);
         NavigationButtonStyle.apply(close);
         send.addActionListener(event -> submit(prompt.getText(), false));
         prompt.addActionListener(event -> submit(prompt.getText(), false));

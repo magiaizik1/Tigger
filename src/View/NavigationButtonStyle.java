@@ -14,7 +14,7 @@ public final class NavigationButtonStyle {
 
     /** Styles an existing button without changing its text, actions or enabled state. */
     public static void apply(JButton button) {
-        button.setFont(button.getFont().deriveFont(Font.BOLD, 15f));
+        button.setFont(button.getFont().deriveFont(Font.BOLD, (float) UiTheme.BUTTON));
         button.setBackground(GameGuidePanel.SURFACE);
         button.setForeground(GameGuidePanel.TEXT);
         button.setContentAreaFilled(false);
@@ -27,7 +27,9 @@ public final class NavigationButtonStyle {
     private static final class NavigationBorder extends AbstractBorder {
         @Override
         public Insets getBorderInsets(Component component, Insets insets) {
-            insets.set(11, 18, 11, 18);
+            int padding = Math.max(12, (UiTheme.ACTION_HEIGHT + 1
+                    - component.getFontMetrics(component.getFont()).getHeight()) / 2);
+            insets.set(padding, 16, padding, 16);
             return insets;
         }
 
@@ -41,11 +43,11 @@ public final class NavigationButtonStyle {
                 Color color = !component.isEnabled() ? GameGuidePanel.BORDER
                         : focused || button.getModel().isPressed() ? GameGuidePanel.GOLD
                         : button.getModel().isRollover() ? GameGuidePanel.MUTED
-                        : new Color(116, 135, 166);
-                g.setColor(color);
-                g.drawRect(x, y, width - 1, height - 1);
+                        : UiTheme.FIELD_BORDER;
+                g.setColor(Color.BLACK.equals(button.getBackground()) ? Color.WHITE : color);
+                g.drawRoundRect(x, y, width - 1, height - 1, 16, 16);
                 if (focused && width > 2 && height > 2) {
-                    g.drawRect(x + 1, y + 1, width - 3, height - 3);
+                    g.drawRoundRect(x + 1, y + 1, width - 3, height - 3, 14, 14);
                 }
             } finally {
                 g.dispose();

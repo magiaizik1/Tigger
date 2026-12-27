@@ -554,7 +554,7 @@ test('live and replay use recorded dice difficulty without animating replay',asy
 });
 
 test('podium follows recorded rank, retains fourth place and never celebrates incomplete or abandoned games',async()=>{
-    const players=['RED','BLUE','GREEN','YELLOW'].map((color,i)=>({...RED,color,name:'Alex',kind:i?'BOT':'HUMAN'}));
+    const players=['RED','BLUE','GREEN','YELLOW'].map((color,i)=>({...RED,color,name:'Alex',avatarId:['owl','tiger','fox','cat'][i],kind:i?'BOT':'HUMAN'}));
     const ranking=['GREEN','BLUE','YELLOW','RED'];
     for(const count of [2,3,4]){
         const seats=players.slice(0,count),order=ranking.filter(c=>seats.some(p=>p.color===c));
@@ -562,6 +562,8 @@ test('podium follows recorded rank, retains fourth place and never celebrates in
         const podium=descendants(root).find(n=>n.className==='victory-podium');
         assert.ok(podium);assert.equal(podium.children.length,Math.min(count,3));
         assert.match(podium.children[0].textContent,new RegExp(order[0]));
+        assert.deepEqual(podium.children.map(step=>step.children[0].src),
+            order.slice(0,3).map(rank=>'/avatars/'+seats.find(p=>p.color===rank).avatarId+'.png'));
         assert.equal(podium.dataset.celebrate,'false');
         assert.match(root.textContent,/Winner: Alex/);
         const list=descendants(root).find(n=>n.tagName==='OL');

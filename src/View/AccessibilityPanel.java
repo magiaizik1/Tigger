@@ -19,10 +19,10 @@ import java.util.concurrent.CompletionException;
 
 /** Edits a personal accessibility profile without changing the game until Apply. */
 public final class AccessibilityPanel extends JPanel {
-    private static final Color BACKGROUND = new Color(17, 23, 39);
-    private static final Color SURFACE = new Color(37, 48, 71);
-    private static final Color TEXT = new Color(247, 246, 248);
-    private static final Color GOLD = new Color(255, 205, 119);
+    private static final Color BACKGROUND = UiTheme.BACKGROUND;
+    private static final Color SURFACE = UiTheme.SURFACE;
+    private static final Color TEXT = UiTheme.TEXT;
+    private static final Color GOLD = UiTheme.GOLD;
 
     private final JComboBox<Integer> textSize = new JComboBox<>(new Integer[]{100, 125, 150, 175, 200});
     private final JComboBox<Integer> boardSize = new JComboBox<>(new Integer[]{100, 125, 150, 200});

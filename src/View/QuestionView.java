@@ -43,14 +43,14 @@ public final class QuestionView extends JPanel {
     private static final long serialVersionUID = 1L;
 
     // Match the existing GameView card and action button colors.
-    private static final Color BACKGROUND = new Color(22, 28, 46);
-    private static final Color CARD = new Color(35, 44, 65);
-    private static final Color TEXT = new Color(250, 245, 232);
-    private static final Color MUTED = new Color(185, 195, 213);
-    private static final Color GOLD = new Color(238, 185, 94);
-    private static final Color BORDER = new Color(139, 111, 66);
-    private static final Color BUTTON_TEXT = new Color(55, 32, 17);
-    private static final Color DISABLED_BUTTON = new Color(65, 74, 94);
+    private static final Color BACKGROUND = UiTheme.BACKGROUND;
+    private static final Color CARD = UiTheme.CARD;
+    private static final Color TEXT = UiTheme.TEXT;
+    private static final Color MUTED = UiTheme.MUTED;
+    private static final Color GOLD = UiTheme.GOLD;
+    private static final Color BORDER = UiTheme.BORDER;
+    private static final Color BUTTON_TEXT = UiTheme.BACKGROUND;
+    private static final Color DISABLED_BUTTON = UiTheme.SURFACE;
 
     private static final int ROW_GAP = 4;
     private static final int DEFAULT_CONTENT_WIDTH = 460;
@@ -59,9 +59,9 @@ public final class QuestionView extends JPanel {
 
     private final JTextArea prompt = new JTextArea();
     private static final Color CORRECT_BACKGROUND = new Color(26, 82, 64);
-    private static final Color CORRECT_TEXT = new Color(209, 255, 226);
+    private static final Color CORRECT_TEXT = UiTheme.SUCCESS;
     private static final Color INCORRECT_BACKGROUND = new Color(107, 45, 58);
-    private static final Color INCORRECT_TEXT = new Color(255, 224, 227);
+    private static final Color INCORRECT_TEXT = UiTheme.ERROR;
 
     private final JTextArea context = new JTextArea();
     private final JTextArea topicLabel = new JTextArea();

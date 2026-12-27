@@ -1,3 +1,4 @@
+import {avatarImage} from './avatar.js';
 // Lobby view only, using the authoritative RoomSnapshot/JoinReceipt contracts.
 // The profile screen supplies a ProfileReceipt; it owns profile identity and asset IDs.
 import {isNewerRoomSnapshot, validSnapshotPresentation} from './api.js';
@@ -202,11 +203,11 @@ export function renderLobby(root, roomSnapshot, myColor, {busy = false} = {}) {
                 player.color === myColor ? 'You' : '',
                 player.color === roomSnapshot.owner ? 'Host' : '',
                 player.kind === 'BOT' ? 'Bot: ' + player.botLevel
-                    : roomSnapshot.connected.includes(player.color) ? 'Connected' : 'Disconnected',
+                    : roomSnapshot.connected.includes(player.color) ? 'Human · Connected' : 'Human · Disconnected',
                 player.kind === 'BOT' || roomSnapshot.ready.includes(player.color) ? 'Ready' : 'Not ready',
                 'Avatar: ' + player.avatarId, 'Token: ' + player.tokenStyle
             ].filter(Boolean);
-            item.append(title, element(doc, 'p', details.join(' · ')));
+            item.append(avatarImage(doc, player.avatarId), title, element(doc, 'p', details.join(' · ')));
             roster.append(item);
         }
         const explanation = element(doc, 'p', roomSnapshot.started ? 'Game started.'

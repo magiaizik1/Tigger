@@ -25,6 +25,15 @@ public final class OnlineServer implements AutoCloseable {
             Map.entry("/lobby.js", "text/javascript; charset=utf-8"), Map.entry("/game.js", "text/javascript; charset=utf-8"),
             Map.entry("/accessibility.js", "text/javascript; charset=utf-8"),
             Map.entry("/board.js", "text/javascript; charset=utf-8"), Map.entry("/learning.js", "text/javascript; charset=utf-8"),
+            Map.entry("/avatar.js", "text/javascript; charset=utf-8"),
+            Map.entry("/avatars/default.png", "image/png"),
+            Map.entry("/avatars/tiger.png", "image/png"),
+            Map.entry("/avatars/fox.png", "image/png"),
+            Map.entry("/avatars/owl.png", "image/png"),
+            Map.entry("/avatars/panda.png", "image/png"),
+            Map.entry("/avatars/rabbit.png", "image/png"),
+            Map.entry("/avatars/koala.png", "image/png"),
+            Map.entry("/avatars/cat.png", "image/png"),
             Map.entry("/extras.js", "text/javascript; charset=utf-8"));
     private final OnlineRoomService rooms;
     private final RoomEventStream stream;

@@ -253,3 +253,27 @@ for(const [difficulty,kind,label] of [['MEDIUM','NORMAL','Boost'],['HARD','NORMA
         assert.equal(descendants(host).filter(n=>n.className==='bonus-die').length,1);
     });
 }
+
+test('a single ordered roster shows authoritative progress and pending actor',()=>{
+    const host=root();
+    for (const count of [0,1,2,3,4,undefined,-1,5]) {
+        const players=[{name:'Alex',color:'RED',kind:'BOT',avatarId:'fox',finishedTokens:count},
+            {name:'Alex',color:'BLUE',kind:'HUMAN',avatarId:'owl',finishedTokens:2}];
+        renderBoard(host,frame({players,pending:{actor:'BLUE'}}),{});
+        const cards=descendants(host).filter(n=>n.className==='bonus-board-player');
+        assert.equal(cards.length,2);
+        assert.equal(cards[0].children[0].src,'/avatars/fox.png');
+        assert.match(cards[0].textContent,/RED · Bot/);
+        assert.match(cards[1].textContent,/BLUE · Human.*current turn/);
+        assert.equal(cards[1].getAttribute('aria-current'),'true');
+        assert.equal(cards[0].dataset.active,'false');
+        if (count>=0 && count<=4) {
+            assert.ok(cards[0].textContent.includes('●'.repeat(count)+'○'.repeat(4-count)));
+            assert.ok(cards[0].textContent.includes(count+'/4 finished'));
+        } else assert.match(cards[0].textContent,/unavailable/);
+    }
+    for (const status of [{paused:true},{abandoned:true},{phase:'GAME_FINISHED'}]) {
+        renderBoard(host,frame(status),{});
+        assert.doesNotMatch(host.textContent,/current turn/);
+    }
+});

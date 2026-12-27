@@ -3,7 +3,7 @@
 // without browser layout or a live HTTP server. A real browser smoke test is still required.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {mountPractice, mountTournament, mountTutorial} from '../../src/Web/static/extras.js';
+import {mountPractice, mountTournament, mountTutorial, renderAchievements} from '../../src/Web/static/extras.js';
 
 const uuid = n => '00000000-0000-4000-8000-' + String(n).padStart(12,'0');
 class Element {
@@ -423,6 +423,7 @@ test('profile avatar and token style preview, save and remount use the server re
         const style=f.root.querySelectorAll('select').find(n=>n.name==='tokenStyle');
         avatar.value='fox';style.value='ring';await avatar.fire('change');await style.fire('change');
         assert.match(f.root.textContent,/Fox.*Ring/i);
+        assert.equal(f.root.querySelector('.extras-preview').querySelector('img').src,'/avatars/fox.png');
         await f.click('Save changes');assert.equal(writes,1);assert.equal(received.profile.avatarId,'fox');
         handle.destroy();handle=mountProfile(f.root,api);await f.settle();
         assert.equal(f.root.querySelectorAll('select').find(n=>n.name==='tokenStyle').value,'ring');
@@ -481,4 +482,17 @@ test('tutorial displays the recorded Boost rather than guessing from the multipl
     }});
     try{await f.settle();await f.click('Start tutorial');assert.match(f.root.textContent,/Boost: 2/);}
     finally{handle.destroy();}
+});
+
+test('earned cards reflect only supplied records, including empty and repeated renders',()=>{
+    const {root}=fixture();
+    for (const n of [0,1,5,0]) {
+        const awards=Array.from({length:n},(_,i)=>({name:'Award '+i,
+            description:'A long description '.repeat(20),earnedAt:'2026-12-21T00:00:00Z'}));
+        renderAchievements(root,awards);
+        assert.equal(root.querySelectorAll('.extras-card').length,n);
+        assert.equal(root.querySelectorAll('.award-mark').length,n);
+        assert.equal(root.querySelectorAll('time').length,n);
+        assert.equal(root.textContent.includes('No achievements earned yet.'),n===0);
+    }
 });

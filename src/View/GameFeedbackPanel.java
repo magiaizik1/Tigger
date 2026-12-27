@@ -135,6 +135,11 @@ public final class GameFeedbackPanel extends JPanel {
         for (int i = 0; i < Math.min(3, places.size()); i++) {
             String text = "Place " + (i + 1) + " · " + playerName(places.get(i));
             JLabel step = label(text, i == 0 ? 19 : 16, Font.BOLD);
+            PlayerColor color = places.get(i);
+            current.players().stream().filter(p -> p.color() == color).findFirst().ifPresent(player ->
+                    step.setIcon(AvatarAssets.icon(player.avatarId(), 56 * profile.textPercent() / 100,
+                            profile.highContrast())));
+            step.setIconTextGap(12);
             step.setFont(step.getFont().deriveFont(step.getFont().getSize2D() * profile.textPercent() / 100f));
             step.setForeground(profile.highContrast() ? Color.WHITE : i == 0 ? GameGuidePanel.GOLD : GameGuidePanel.TEXT);
             step.setBackground(profile.highContrast() ? Color.BLACK : GameGuidePanel.SURFACE);

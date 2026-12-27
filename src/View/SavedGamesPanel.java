@@ -154,6 +154,21 @@ public final class SavedGamesPanel extends JPanel {
         ChangeListener sliderChanged = event -> { if (!updating && !frames.isEmpty()) displayFrame(position.getValue()); };
         position.addChangeListener(sliderChanged);
         addHierarchyListener(event -> { if (!isShowing()) stopPlayback(); });
+        setBackground(UiTheme.BACKGROUND);
+        for (JPanel panel : List.of(left, commands, transport, controls, bottom, diceArea, replayBoard))
+            panel.setBackground(UiTheme.CARD);
+        for (JButton action : List.of(resume, replay, delete, back, previous, play, next))
+            NavigationButtonStyle.apply(action);
+        title.setFont(title.getFont().deriveFont(Font.BOLD, (float) UiTheme.HEADING));
+        title.setForeground(UiTheme.GOLD);
+        frameLabel.setForeground(UiTheme.TEXT);
+        recordedDiceLabel.setForeground(UiTheme.TEXT);
+        saves.setBackground(UiTheme.INPUT);
+        saves.setForeground(UiTheme.TEXT);
+        saves.setSelectionBackground(UiTheme.GOLD);
+        saves.setSelectionForeground(UiTheme.BACKGROUND);
+        details.setBackground(UiTheme.SURFACE);
+        details.setForeground(UiTheme.TEXT);
         for (Component component : List.of(title, saves, resume, replay, delete, back, previous, next, play,
                 frameLabel, details, position, recordedDiceLabel)) {
             scalable.add(component);

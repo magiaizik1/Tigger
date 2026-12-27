@@ -29,7 +29,8 @@ public final class LearningReportPanel extends JPanel {
         getAccessibleContext().setAccessibleName("Personal learning report");
 
         JLabel heading = new JLabel("Learning report");
-        heading.setFont(heading.getFont().deriveFont(Font.BOLD, 20f));
+        heading.setFont(heading.getFont().deriveFont(Font.BOLD, (float) UiTheme.HEADING));
+        NavigationButtonStyle.apply(practice);
         heading.setForeground(GameGuidePanel.GOLD);
         add(heading, BorderLayout.NORTH);
 

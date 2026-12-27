@@ -49,7 +49,7 @@ public class StartView extends JPanel {
     private static final int OUTER_MARGIN = 18;
     private static final int SECTION_GAP = 14;
     private static final int STACK_THRESHOLD = 600;
-    private static final int BUTTON_HEIGHT = 44;
+    private static final int BUTTON_HEIGHT = UiTheme.ACTION_HEIGHT;
 
     private final JButton newGameButton;
     private final JButton onlineButton;
@@ -152,7 +152,7 @@ public class StartView extends JPanel {
                 return new Dimension(Math.max(160, preferred.width), Math.max(BUTTON_HEIGHT, preferred.height));
             }
         };
-        button.setFont(button.getFont().deriveFont(Font.BOLD, 14f));
+        button.setFont(button.getFont().deriveFont(Font.BOLD, (float) UiTheme.BUTTON));
         button.setHorizontalAlignment(SwingConstants.LEADING);
         button.setMnemonic(mnemonic);
         button.setOpaque(true);
@@ -160,7 +160,7 @@ public class StartView extends JPanel {
         button.setForeground(primary ? BACKGROUND : TEXT);
         button.setFocusPainted(true);
         button.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(primary ? new Color(255, 226, 169) : BORDER),
+                BorderFactory.createLineBorder(primary ? new Color(255, 226, 169) : UiTheme.FIELD_BORDER),
                 BorderFactory.createEmptyBorder(8, 12, 8, 12)));
         button.putClientProperty("actionDescription", description);
         button.getAccessibleContext().setAccessibleName(text);

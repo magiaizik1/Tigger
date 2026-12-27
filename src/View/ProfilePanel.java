@@ -101,7 +101,7 @@ public final class ProfilePanel extends JPanel {
                 label.putClientProperty("html.disable", Boolean.TRUE);
                 if (value instanceof String id) {
                     label.setText(displayName(id));
-                    label.setIcon(choiceIcon(id, false));
+                    label.setIcon(choiceIcon(id));
                 }
                 styleComboLabel(label, tokenStyle, selected);
                 return label;
@@ -112,8 +112,15 @@ public final class ProfilePanel extends JPanel {
 
         ButtonGroup avatarsGroup = new ButtonGroup();
         for (String id : allowedAvatars) {
-            JToggleButton button = new JToggleButton(displayName(id), choiceIcon(id, true));
+            JToggleButton button = new JToggleButton(displayName(id), AvatarAssets.icon(id, 32, false));
             button.setName("avatar:" + id);
+            button.setContentAreaFilled(false);
+            button.setOpaque(true);
+            button.setBackground(UiTheme.SURFACE);
+            button.setForeground(UiTheme.TEXT);
+            button.setFont(button.getFont().deriveFont((float) UiTheme.BODY));
+            button.setDisabledIcon(button.getIcon());
+            button.setBorder(new AvatarBorder());
             button.getAccessibleContext().setAccessibleName(displayName(id) + " avatar");
             avatarsGroup.add(button);
             avatarButtons.put(id, button);
@@ -196,6 +203,25 @@ public final class ProfilePanel extends JPanel {
             throw new IllegalArgumentException("Unique " + label + " including default are required.");
         }
         return copy;
+    }
+
+    private static final class AvatarBorder extends javax.swing.border.AbstractBorder {
+        @Override public Insets getBorderInsets(Component c, Insets insets) {
+            insets.set(8, 12, 8, 12);
+            return insets;
+        }
+        @Override public void paintBorder(Component c, Graphics g, int x, int y, int w, int h) {
+            boolean selected = ((AbstractButton) c).isSelected();
+            Graphics2D copy = (Graphics2D) g.create();
+            try {
+                copy.setColor(Color.BLACK.equals(c.getBackground()) ? Color.WHITE
+                        : selected || c.isFocusOwner() ? UiTheme.GOLD : UiTheme.FIELD_BORDER);
+                copy.setStroke(new BasicStroke(selected ? 3 : 1));
+                copy.drawRoundRect(x+2, y+2, w-5, h-5, 16, 16);
+                if (selected) copy.fillOval(x+8, y+8, 8, 8);
+                if (c.isFocusOwner()) copy.drawRect(x+5, y+5, w-11, h-11);
+            } finally { copy.dispose(); }
+        }
     }
 
     private static JPanel labeled(String title, JComponent input) {
@@ -320,7 +346,7 @@ public final class ProfilePanel extends JPanel {
         } else {
             for (Achievement award : earned) {
                 JPanel card = new JPanel(new BorderLayout(8, 4));
-                JLabel title = new JLabel(award.name(), choiceIcon("star", false), JLabel.LEADING);
+                JLabel title = new JLabel("", choiceIcon("star"), JLabel.LEADING);
                 // Plain text areas avoid interpreting imported names/descriptions as HTML.
                 title.putClientProperty("html.disable", Boolean.TRUE);
                 title.setText(award.name());
@@ -334,7 +360,8 @@ public final class ProfilePanel extends JPanel {
                 card.add(title, BorderLayout.NORTH);
                 card.add(description, BorderLayout.CENTER);
                 card.add(new JLabel("Earned: " + award.earnedAt().toString().substring(0, 10)), BorderLayout.SOUTH);
-                card.setBorder(BorderFactory.createEmptyBorder(5, 5, 8, 5));
+                card.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(UiTheme.BORDER),
+                        BorderFactory.createEmptyBorder(12, 12, 12, 12)));
                 card.setAlignmentX(Component.LEFT_ALIGNMENT);
                 achievements.add(card);
             }
@@ -446,10 +473,28 @@ public final class ProfilePanel extends JPanel {
         if (component == topicEditor) return;
         if (component instanceof JComponent control) {
             if (control.getClientProperty("profile.baseStyle") == null) {
+                if (control instanceof JButton action) {
+                    NavigationButtonStyle.apply(action);
+                    if (action == save) {
+                        action.setBackground(UiTheme.GOLD);
+                        action.setForeground(UiTheme.BACKGROUND);
+                    }
+                } else if (control instanceof JPanel || control instanceof JViewport
+                        || control instanceof JLabel || control instanceof JTextArea) {
+                    control.setBackground(control.getParent() == achievements ? UiTheme.SURFACE : UiTheme.CARD);
+                    control.setForeground(UiTheme.TEXT);
+                    control.setFont(control.getFont().deriveFont((float) UiTheme.BODY));
+                } else if (control instanceof JTextField field) {
+                    field.setForeground(UiTheme.TEXT);
+                    field.setBackground(UiTheme.INPUT);
+                    field.setCaretColor(UiTheme.TEXT);
+                    field.setDisabledTextColor(UiTheme.DISABLED);
+                    field.setFont(field.getFont().deriveFont((float) UiTheme.BODY));
+                }
                 TitledBorder title = control.getBorder() instanceof TitledBorder t ? t : null;
                 control.putClientProperty("profile.baseStyle", new BaseStyle(control.getFont(),
                         title, title == null ? null : title.getTitleFont(),
-                        title == null ? null : title.getTitleColor()));
+                        title == null ? null : UiTheme.GOLD));
             }
             BaseStyle base = (BaseStyle) control.getClientProperty("profile.baseStyle");
             float factor = accessProfile.textPercent() / 100f;
@@ -464,11 +509,14 @@ public final class ProfilePanel extends JPanel {
                         font == null ? null : font.deriveFont(font.getSize2D() * factor),
                         accessProfile.highContrast() ? Color.WHITE : base.titleColor()));
             }
-            if (control instanceof AbstractButton button && button.getIcon() instanceof ChoiceIcon icon) {
-                button.setIcon(choiceIcon(icon.id(), icon.avatar()));
+            if (control instanceof JToggleButton button && button.getName() != null
+                    && button.getName().startsWith("avatar:")) {
+                button.setIcon(AvatarAssets.icon(button.getName().substring(7), Math.round(32 * factor),
+                        accessProfile.highContrast()));
+                button.setDisabledIcon(button.getIcon());
             }
             if (control instanceof JLabel label && label.getIcon() instanceof ChoiceIcon icon) {
-                label.setIcon(choiceIcon(icon.id(), icon.avatar()));
+                label.setIcon(choiceIcon(icon.id()));
             }
         }
         // The look-and-feel owns the combo's internal arrow, scrollbar and button components.
@@ -534,8 +582,8 @@ public final class ProfilePanel extends JPanel {
         }
     }
 
-    private ChoiceIcon choiceIcon(String id, boolean avatar) {
-        return new ChoiceIcon(id, avatar, 32 * accessProfile.textPercent() / 100,
+    private ChoiceIcon choiceIcon(String id) {
+        return new ChoiceIcon(id, 32 * accessProfile.textPercent() / 100,
                 accessProfile.highContrast());
     }
 
@@ -557,7 +605,7 @@ public final class ProfilePanel extends JPanel {
     }
 
     /** Original geometric icons; no external character artwork or dependencies. */
-    private record ChoiceIcon(String id, boolean avatar, int size, boolean highContrast) implements Icon {
+    private record ChoiceIcon(String id, int size, boolean highContrast) implements Icon {
         @Override public int getIconWidth() { return size; }
         @Override public int getIconHeight() { return size; }
 
@@ -571,21 +619,7 @@ public final class ProfilePanel extends JPanel {
                         : c.isEnabled() ? new Color(47, 105, 145) : Color.GRAY;
                 Color inset = highContrast ? c.getBackground() : Color.WHITE;
                 g.setColor(color);
-                if (avatar) {
-                    if (highContrast && c instanceof AbstractButton button && button.isSelected()) {
-                        g.setStroke(new BasicStroke(2));
-                        g.drawRect(1, 1, 29, 29);
-                        g.fillOval(5, 5, 22, 22);
-                    } else {
-                        g.fillOval(1, 1, 30, 30);
-                    }
-                    g.setColor(inset);
-                    g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 15));
-                    String initials = id.equals("default") ? "?" : id.substring(0, 1).toUpperCase(Locale.ROOT);
-                    FontMetrics metrics = g.getFontMetrics();
-                    g.drawString(initials, (32 - metrics.stringWidth(initials)) / 2,
-                            (32 + metrics.getAscent() - metrics.getDescent()) / 2);
-                } else {
+                {
                     switch (id) {
                         case "star" -> {
                             Path2D path = new Path2D.Double();

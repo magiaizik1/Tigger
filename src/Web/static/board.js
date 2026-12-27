@@ -1,3 +1,4 @@
+import {avatarImage, avatarId} from './avatar.js';
 // Board and dice presentation: the server owns every position and legal action.
 const boards = new WeakMap();
 const diceEvents = new WeakMap();
@@ -11,9 +12,8 @@ const palette = {
 const colors = ['RED','BLUE','GREEN','YELLOW'];
 const marks = {RED:'●',BLUE:'■',GREEN:'▲',YELLOW:'◆'};
 const symbols = {SAFE:'★',SURPRISE:'!'};
-const avatars = new Set(['tiger','fox','owl','panda','rabbit','koala','cat']);
 const tokenStyles = new Set(['star','diamond','ring','stripe','shield']);
-const avatar = player => avatars.has(player?.avatarId) ? player.avatarId : 'default';
+const avatar = player => avatarId(player?.avatarId);
 const tokenStyle = player => tokenStyles.has(player?.tokenStyle) ? player.tokenStyle : 'default';
 const styleMarks = {star:'★',diamond:'◇',ring:'○',stripe:'≋',shield:'⬟'};
 const gridSize = difficulty => ({EASY:15,MEDIUM:17,HARD:19}[difficulty] ?? 15);
@@ -71,10 +71,17 @@ function installStyle(doc) {
 .bonus-token-shape[data-token-style]:not([data-token-style="default"]) {font-weight:900}
 .bonus-board[data-high-contrast="true"] .bonus-token-shape {outline:2px solid white}
 .bonus-board-player-list {display:flex;gap:.6em;flex-wrap:wrap;margin:.35em 0}
-.bonus-board-player {border:1px solid currentColor;border-radius:.45em;padding:.3em .5em}
-.bonus-board-player[data-active="true"] {outline:2px solid #f7cd6a;outline-offset:1px;font-weight:bold}
+.bonus-board-player {display:flex;align-items:center;flex:1 1 13rem;min-width:0;flex-wrap:wrap;
+  background:var(--card);border:2px solid currentColor;border-radius:10px;padding:12px;gap:12px}
+.player-details {display:grid;min-width:0;flex:1 1 7em;gap:4px;overflow-wrap:anywhere}
+.player-role {color:var(--muted)}
+.turn-label,.player-pips {color:var(--gold)}
+.turn-label::first-letter {text-transform:uppercase}
+.player-progress {display:flex;flex-wrap:wrap;gap:8px}
+.player-pips {letter-spacing:.1em}
+.bonus-board-player[data-active="true"] {outline:2px solid var(--gold,#ffcd77);outline-offset:1px;font-weight:bold}
 .bonus-board-player[data-active="true"][data-motion="true"] {animation:bonus-turn 2s ease-in-out infinite}
-@keyframes bonus-turn {50% {box-shadow:0 0 9px #f7cd6a}}
+@keyframes bonus-turn {50% {box-shadow:0 0 9px var(--gold,#ffcd77)}}
 .bonus-dice {display:flex;gap:.75em;flex-wrap:wrap;align-items:center}
 .bonus-die {display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(3,1fr);
   background:#fffaf0;border:1px solid #857257;border-radius:.6em;box-shadow:0 3px 0 #8f806f;
@@ -243,13 +250,22 @@ export function renderBoard(container, snapshot, accessProfile = {}, onToken) {
     const list = element(container,'div','bonus-board-player-list');
     for (const player of snapshot.players ?? []) {
         const current = !closed && player.color === (snapshot.pending?.actor ?? snapshot.activePlayer);
-        const label = element(list,'span','bonus-board-player',
-            (marks[player.color] ?? '') + ' ' + player.name + ' (' + player.color + ')'
-            + (current ? ' — current turn' : '') + ' · ' + player.finishedTokens + '/4'
-            + (avatar(player)==='default'?'':' · '+avatar(player)));
+        const label = element(list,'div','bonus-board-player');
+        label.append(avatarImage(container.ownerDocument, player.avatarId));
+        const details = element(label,'div','player-details');
+        element(details,'strong','player-name',player.name);
+        const role = player.kind === 'BOT' ? ' · Bot' : player.kind === 'HUMAN' ? ' · Human' : '';
+        element(details,'span','player-role',(marks[player.color] ?? '') + ' ' + player.color + role);
+        if (current) element(details,'strong','turn-label','current turn');
+        const count = player.finishedTokens;
+        const known = Number.isInteger(count) && count >= 0 && count <= 4;
+        const progress = element(details,'span','player-progress');
+        if (known) element(progress,'span','player-pips','●'.repeat(count)+'○'.repeat(4-count))
+            .setAttribute('aria-hidden','true');
+        element(progress,'span',null,known ? count+'/4 finished' : 'Finished count unavailable');
         label.dataset.active = String(current);
         label.dataset.motion = String(motion);
-        label.style.borderColor = playerColor(player.color,mode);
+        label.style.borderColor = profile.highContrast ? '#fff' : current ? 'var(--gold)' : playerColor(player.color,mode);
         if (current) label.setAttribute('aria-current','true');
     }
     if (focusedToken != null && tokens.has(focusedToken) && !tokens.get(focusedToken).disabled)

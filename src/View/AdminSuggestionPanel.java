@@ -41,6 +41,10 @@ public final class AdminSuggestionPanel extends JPanel {
         var controls = new JPanel(new GridLayout(1, 3, 8, 0));
         controls.add(topic);
         controls.add(difficulty);
+        setBackground(UiTheme.CARD);
+        controls.setBackground(UiTheme.CARD);
+        NavigationButtonStyle.apply(suggest);
+        NavigationButtonStyle.apply(use);
         controls.add(suggest);
         topic.getAccessibleContext().setAccessibleName("Suggestion topic");
         difficulty.getAccessibleContext().setAccessibleName("Question difficulty");
@@ -51,6 +55,9 @@ public final class AdminSuggestionPanel extends JPanel {
         preview.add(new JScrollPane(detail), BorderLayout.CENTER);
         preview.add(use, BorderLayout.SOUTH);
         for (var area : List.of(detail, coverage)) {
+            area.setBackground(UiTheme.INPUT);
+            area.setForeground(UiTheme.TEXT);
+            area.setFont(area.getFont().deriveFont((float) UiTheme.BODY));
             area.setEditable(false);
             area.setLineWrap(true);
             area.setWrapStyleWord(true);

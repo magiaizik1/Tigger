@@ -26,7 +26,8 @@ public final class StudyTopicsPanel extends JPanel {
     public StudyTopicsPanel(TopicCatalog catalog) {
         super(new GridBagLayout());
         this.catalog = Objects.requireNonNull(catalog, "Topic catalog is required.");
-        setOpaque(false);
+        setBackground(UiTheme.CARD);
+        NavigationButtonStyle.apply(clear);
         getAccessibleContext().setAccessibleName("Study topic preferences");
 
         GridBagConstraints constraints = new GridBagConstraints();
@@ -36,7 +37,8 @@ public final class StudyTopicsPanel extends JPanel {
         constraints.gridy = 0;
         constraints.gridwidth = 2;
         JLabel heading = new JLabel("Study topics (optional)");
-        heading.setFont(heading.getFont().deriveFont(Font.BOLD));
+        heading.setForeground(UiTheme.GOLD);
+        heading.setFont(heading.getFont().deriveFont(Font.BOLD, (float) UiTheme.SUBHEADING));
         add(heading, constraints);
 
         for (int i = 0; i < MAX_TOPICS; i++) {
@@ -59,6 +61,7 @@ public final class StudyTopicsPanel extends JPanel {
                     return this;
                 }
             });
+            label.setForeground(UiTheme.TEXT);
             label.setLabelFor(choice);
             choices.add(choice);
             choice.addActionListener(event -> changeSelection(index));

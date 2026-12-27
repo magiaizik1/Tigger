@@ -1,3 +1,4 @@
+import {avatarImage} from './avatar.js';
 // Authoritative browser game and application navigation. No game rules are duplicated here.
 import * as apiDefault from './api.js';
 import {mountLobby} from './lobby.js';
@@ -337,7 +338,7 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
                 for (const [index,rank] of game.ranking.slice(0,3).entries()) {
                     const player = game.players.find(p=>p.color===rank);
                     const step = element(doc,'div',undefined,'victory-step');
-                    step.append(element(doc,'strong','Place '+(index+1)),
+                    step.append(avatarImage(doc,player.avatarId,56),element(doc,'strong','Place '+(index+1)),
                         element(doc,'span',(index===0?'Winner: ':'')+player.name+' ('+rank+')'));
                     podium.append(step);
                 }
