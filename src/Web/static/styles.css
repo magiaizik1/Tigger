@@ -114,3 +114,24 @@ textarea { resize: vertical; width: 100%; }
     .replay-controls button { flex: 1 1 40%; }
     .game-sidebar,.game-replay { padding:.65rem; }
 }
+
+/* Ranking order stays identical in the DOM, on narrow screens and for speech. */
+.victory-heading,.victory-podium,.game-actions ol { flex: 1 1 100%; min-width: 0; overflow-wrap: anywhere; }
+.victory-heading { margin: 0; color: var(--gold); }
+.victory-podium { display: flex; flex-wrap: wrap; align-items: end; gap: .45em; }
+.victory-step {
+    flex: 1 1 6em; min-width: 0; display: grid; gap: .35em;
+    padding: .7em; background: #25354f; border-radius: .55em .55em 0 0;
+    border-top: .22em solid var(--edge);
+}
+.victory-step:first-child { padding-top: 1.7em; border-color: var(--gold); }
+.victory-step:nth-child(2) { padding-top: 1.2em; }
+.victory-step strong { font-size: 1.05em; }
+[data-high-contrast=true] .victory-heading { color: white; }
+[data-high-contrast=true] .victory-step { color: white; background: black; border: 2px solid white; }
+@media (prefers-reduced-motion: no-preference) {
+    [data-reduced-motion=false] .victory-podium[data-celebrate=true] .victory-step:first-child {
+        animation: victory-rise .48s ease-out;
+    }
+}
+@keyframes victory-rise { from { transform: translateY(.45em); } to { transform: translateY(0); } }

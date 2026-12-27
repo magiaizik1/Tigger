@@ -468,3 +468,17 @@ for(const count of [5,8])test('tournament renders authoritative entrants and bye
         else assert.doesNotMatch(f.root.textContent,/Bye/);
     }finally{handle?.destroy();clock.restore();}
 });
+
+test('tutorial displays the recorded Boost rather than guessing from the multiplier',async()=>{
+    const f=fixture();
+    const frame={gameId:uuid(101),version:1,difficulty:'MEDIUM',players:[],cells:[],tokens:[],
+        legalMoves:[],allowedCommands:[],ranking:[],lastRoll:{eventId:uuid(90),diceDifficulty:'MEDIUM',
+        roll:{regular:3,multiplier:2,kind:'NORMAL',commonSteps:6,homeSteps:3}}};
+    const handle=mountTutorial(f.root,{async request(path){
+        if(path==='/api/profile')return player(1);
+        if(path==='/api/tutorial/start')return {tutorialId:uuid(99),state:{step:'ROLL',instruction:'Demo',completed:false},demoSnapshot:frame};
+        throw Error(path);
+    }});
+    try{await f.settle();await f.click('Start tutorial');assert.match(f.root.textContent,/Boost: 2/);}
+    finally{handle.destroy();}
+});

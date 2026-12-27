@@ -463,3 +463,156 @@ test('authenticated reconnect can revoke a stale success receipt at the same gam
     assert.equal(findButton('Replay').disabled,true);
     assert.match(root.textContent,/Save failed/);
 });
+
+const finalRoom=(rv,state,version=3,more={})=>room(rv,{game:game(version,{
+    phase:'GAME_FINISHED',ranking:['RED','BLUE'],allowedCommands:[],
+    saveStatus:state ? status(version,state) : null,...more
+})});
+
+test('unconfirmed final save preserves the seat and gates even stale leave/report clicks until retry',async t=>{
+    const removed=[];
+    const previous=Object.getOwnPropertyDescriptor(globalThis,'sessionStorage');
+    Object.defineProperty(globalThis,'sessionStorage',{configurable:true,value:{removeItem:key=>removed.push(key)}});
+    t.after(()=>{if(previous)Object.defineProperty(globalThis,'sessionStorage',previous);else delete globalThis.sessionStorage;});
+    mount(finalRoom(1,null)); await modulesReady();
+    for (const [i,state] of [null,'PENDING','ERROR'].entries()) {
+        assert.equal(poll.callback(finalRoom(i+2,state)),true);
+        for (const name of ['Leave game','View learning report','Replay']) {
+            const control=findButton(name);
+            assert.equal(control.disabled,true,name);
+            control.disabled=false;control.emit('click');
+        }
+        assert.equal(findButton('Save game').disabled,false);
+        assert.equal(calls.length,0);
+    }
+    assert.equal(poll.callback(finalRoom(5,'SUCCESS',3,{saveStatus:status(2,'SUCCESS')})),false);
+    assert.equal(poll.callback(finalRoom(5,'SUCCESS',3,{saveStatus:{...status(3,'SUCCESS'),gameId:'other'}})),false);
+    assert.deepEqual(removed,[]);
+    response=()=>finalRoom(6,'SUCCESS');
+    findButton('Save game').emit('click');findButton('Save game').emit('click');await tick();
+    assert.equal(calls.length,1);
+    assert.equal(findButton('Replay').disabled,false);
+    response=()=>({profileId:'p1',attempts:0});
+    findButton('View learning report').emit('click');await tick();
+    assert.match(root.textContent,/No answers recorded/);
+    findButton('Leave game').emit('click');await tick();
+    assert.deepEqual(removed,['tigger.roomSeat.v1']);
+});
+
+test('late learning reports are discarded after revocation, version changes, replay or destroy',async()=>{
+    for(const action of ['revoke','version','replay','destroy']){
+        mount(finalRoom(3,'SUCCESS'),{},{replayFrame:()=>new Promise(()=>{})});await modulesReady();
+        let resolve;response=()=>new Promise(r=>{resolve=r;});
+        findButton('View learning report').emit('click');
+        if(action==='destroy')handle.destroy();
+        else if(action==='replay')findButton('Replay').emit('click');
+        else poll.callback(finalRoom(4,action==='revoke'?'ERROR':'SUCCESS',action==='version'?4:3));
+        resolve({profileId:'p1',attempts:0});await tick();
+        assert.doesNotMatch(root.textContent,/No answers recorded/);
+    }
+});
+
+test('disconnect freezes the clock, blocks commands and restores only accepted server state',async()=>{
+    let now=0,timer,notify,receive;
+    mount(room(2),{now:()=>now,setInterval:fn=>{timer=fn;return 1;},clearInterval:()=>{}},{
+        pollRoom(code,token,rv,gv,callback,signal,onConnection){
+            notify=onConnection;receive=callback;return new Promise(()=>{});
+        }
+    });
+    await modulesReady();now=4000;timer();notify(false);now=30000;timer();
+    assert.match(root.textContent,/Reconnecting/);
+    assert.equal(descendants(root).find(n=>n.className==='game-timer').textContent,'0:04');
+    assert.equal(await dispatchCommand('ROLL'),false);
+    for(const name of ['Save game','Vote to pause','Roll the dice'])assert.equal(findButton(name).disabled,true);
+    assert.equal(receive(room(1)),false);
+    assert.equal(receive(room(3,{game:game(3,{players:null})})),false);
+    assert.equal(await dispatchCommand('ROLL'),false);
+    assert.equal(receive(room(2,{game:game(2,{elapsedMillis:12000})})),true);notify(true);
+    now+=1000;timer();
+    assert.equal(descendants(root).find(n=>n.className==='game-timer').textContent,'0:13');
+    assert.equal(findButton('Roll the dice').disabled,false);
+    notify(false);assert.equal(receive(room(3,{game:game(3,{paused:true,elapsedMillis:15000})})),true);notify(true);
+    assert.equal(await dispatchCommand('ROLL'),false);
+    notify(false);assert.equal(receive(room(4,{game:game(4,{activePlayer:'BLUE'})})),true);notify(true);
+    assert.equal(await dispatchCommand('ROLL'),false);assert.equal(calls.length,0);
+    handle.destroy();const afterClose=root.textContent;notify(false);assert.equal(root.textContent,afterClose);
+});
+
+test('live and replay use recorded dice difficulty without animating replay',async()=>{
+    const last={...lastRoll(2),diceDifficulty:'HARD',roll:{...rollDto,multiplier:3}};
+    const data={difficulty:'HARD',lastRoll:last};
+    mount(finalRoom(3,'SUCCESS',3,data),{},{replayFrame:async(code,token,i)=>({
+        gameId:'game-1',version:3,frameCount:4,index:i,frames:[game(i,i===3?data:{})]
+    })});await modulesReady();
+    assert.match(root.textContent,/UltraBoost: 3/);
+    findButton('Replay').emit('click');await tick();
+    findButton('Last').emit('click');await tick();
+    const host=descendants(root).find(n=>n.className==='game-replay');
+    assert.match(host.textContent,/UltraBoost: 3/);
+    assert.ok(descendants(host).filter(n=>n.className==='bonus-die').every(d=>d.dataset.motion==='false'));
+    findButton('First').emit('click');await tick();assert.doesNotMatch(host.textContent,/UltraBoost/);
+});
+
+test('podium follows recorded rank, retains fourth place and never celebrates incomplete or abandoned games',async()=>{
+    const players=['RED','BLUE','GREEN','YELLOW'].map((color,i)=>({...RED,color,name:'Alex',kind:i?'BOT':'HUMAN'}));
+    const ranking=['GREEN','BLUE','YELLOW','RED'];
+    for(const count of [2,3,4]){
+        const seats=players.slice(0,count),order=ranking.filter(c=>seats.some(p=>p.color===c));
+        mount(finalRoom(4,'ERROR',4,{players:seats,ranking:order}));await modulesReady();
+        const podium=descendants(root).find(n=>n.className==='victory-podium');
+        assert.ok(podium);assert.equal(podium.children.length,Math.min(count,3));
+        assert.match(podium.children[0].textContent,new RegExp(order[0]));
+        assert.equal(podium.dataset.celebrate,'false');
+        assert.match(root.textContent,/Winner: Alex/);
+        const list=descendants(root).find(n=>n.tagName==='OL');
+        assert.deepEqual(list.children.map(n=>n.textContent),order.map(c=>'Alex ('+c+')'));
+        assert.equal(findButton('Leave game').disabled,true);
+    }
+    for(const fields of [{ranking:['RED']},{abandoned:true},{ranking:['RED','RED']}]){
+        mount(finalRoom(5,'SUCCESS',5,fields));await modulesReady();
+        assert.doesNotMatch(root.textContent,/Winner:/);
+        assert.ok(!descendants(root).some(n=>n.className==='victory-podium'));
+    }
+});
+
+test('reject another profile’s learning report and clear the visible report on save revocation',async()=>{
+    mount(finalRoom(3,'SUCCESS'));await modulesReady();
+    response=()=>({profileId:'p2',attempts:0});
+    findButton('View learning report').emit('click');await tick();
+    assert.doesNotMatch(root.textContent,/No answers recorded/);
+    assert.match(root.textContent,/does not match/);
+    response=()=>({profileId:'p1',attempts:0});
+    findButton('View learning report').emit('click');await tick();
+    assert.match(root.textContent,/No answers recorded/);
+    poll.callback(finalRoom(4,'ERROR'));
+    assert.doesNotMatch(root.textContent,/No answers recorded/);
+});
+
+test('revocation during leave retains the seat and allows a retry',async()=>{
+    let resolve,left=false;
+    mount(finalRoom(3,'SUCCESS'),{onLeave:()=>{left=true;}});await modulesReady();
+    response=()=>new Promise(r=>{resolve=r;});
+    findButton('Leave game').emit('click');
+    poll.callback(finalRoom(4,'ERROR'));
+    resolve(null);await tick();
+    assert.equal(left,false);assert.equal(findButton('Save game').disabled,false);
+    assert.equal(findButton('Leave game').disabled,true);
+});
+
+test('opponent roll in a hard game uses only its easy die, legacy multipliers stay neutral',async()=>{
+    mount(room(2,{game:game(2,{difficulty:'HARD',lastRoll:{...lastRoll(2),commandType:'OPPONENT_ROLL'}})}));
+    await modulesReady();assert.match(root.textContent,/Regular die: 5/);
+    assert.doesNotMatch(root.textContent,/Boost|Multiplier/);
+    mount(room(3,{game:game(3,{difficulty:'HARD',roll:{...rollDto,multiplier:4}})}));
+    await modulesReady();assert.match(root.textContent,/Multiplier: 4/);
+});
+
+test('resynchronization and accessibility changes do not repeat the victory animation',async()=>{
+    mount(finalRoom(3,'SUCCESS'));await modulesReady();
+    const podium=()=>descendants(root).find(n=>n.className==='victory-podium');
+    handle.setAccessProfile({...access,reducedMotion:false});
+    assert.equal(podium().dataset.celebrate,'false');
+    poll.callback(finalRoom(4,'SUCCESS'));
+    assert.equal(podium().dataset.celebrate,'false');
+    assert.equal(handle.mayLeave(),true);
+});

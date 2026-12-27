@@ -20,6 +20,10 @@ public final class GameFeedbackPanel extends JPanel {
     private final JLabel duration = label("Active time: 00:00", 14, Font.PLAIN);
     private final JLabel saveStatus = label(" ", 13, Font.PLAIN);
     private final JPanel ranking = new JPanel();
+    private final JPanel content = new JPanel(new BorderLayout(8, 8));
+    private final JScrollPane scroll = new JScrollPane(content);
+    private Timer celebration;
+    private UUID celebratedGame;
     private final JButton replay = new JButton("Replay");
     private final JButton report = new JButton("Learning report");
     private final JButton back = new JButton("Return");
@@ -43,23 +47,32 @@ public final class GameFeedbackPanel extends JPanel {
         header.add(status);
         header.add(duration);
         header.add(saveStatus);
-        add(header, BorderLayout.NORTH);
+        content.setOpaque(false);
+        content.add(header, BorderLayout.NORTH);
         ranking.setOpaque(false);
         ranking.setLayout(new BoxLayout(ranking, BoxLayout.Y_AXIS));
-        JScrollPane scroll = new JScrollPane(ranking);
+        content.add(ranking, BorderLayout.CENTER);
+        scroll.getVerticalScrollBar().setUnitIncrement(24);
+        scroll.getHorizontalScrollBar().setUnitIncrement(24);
         scroll.setBorder(BorderFactory.createEmptyBorder());
         scroll.getViewport().setBackground(GameGuidePanel.BACKGROUND);
         add(scroll, BorderLayout.CENTER);
-        JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEADING, 6, 4));
+        JPanel actions = new JPanel(new GridLayout(0, 1, 0, 4));
         actions.setOpaque(false);
         for (JButton button : List.of(replay, report, back)) {
             NavigationButtonStyle.apply(button);
+            button.addFocusListener(new java.awt.event.FocusAdapter() {
+                @Override public void focusGained(java.awt.event.FocusEvent event) {
+                    content.scrollRectToVisible(SwingUtilities.convertRectangle(button.getParent(),
+                            button.getBounds(), content));
+                }
+            });
             actions.add(button);
         }
         replay.addActionListener(e -> { if (replay.isEnabled() && replayAction != null) replayAction.run(); });
         report.addActionListener(e -> { if (report.isEnabled() && reportAction != null) reportAction.run(); });
         back.addActionListener(e -> { if (back.isEnabled() && returnAction != null) returnAction.run(); });
-        add(actions, BorderLayout.SOUTH);
+        content.add(actions, BorderLayout.SOUTH);
         updateActions();
     }
 
@@ -82,10 +95,12 @@ public final class GameFeedbackPanel extends JPanel {
         if (newGame || snapshot.version() != current.version()) clearSaveStatus();
         current = snapshot;
         duration.setText("Active time: " + time(snapshot.elapsedMillis()) + "  •  " + snapshot.difficulty());
-        if (snapshot.phase() == TurnPhase.GAME_FINISHED && !snapshot.ranking().isEmpty()) {
+        if (hasPodium()) {
             status.setText("Congratulations! Winner: " + playerName(snapshot.ranking().getFirst()));
         } else if (snapshot.abandoned()) {
             status.setText("Game ended — replay only");
+        } else if (snapshot.phase() == TurnPhase.GAME_FINISHED) {
+            status.setText("Game finished");
         } else if (snapshot.paused()) {
             status.setText("Game paused");
         } else {
@@ -102,13 +117,70 @@ public final class GameFeedbackPanel extends JPanel {
         revalidate(); repaint();
     }
 
+    private boolean hasPodium() {
+        if (current == null || current.abandoned() || current.phase() != TurnPhase.GAME_FINISHED) return false;
+        List<PlayerColor> places = current.ranking();
+        return places.size() >= 2 && places.size() == current.players().size()
+                && new HashSet<>(places).size() == places.size()
+                && current.players().stream().allMatch(player -> places.contains(player.color()));
+    }
+
+    private void renderPodium(List<PlayerColor> places) {
+        JPanel podium = new JPanel();
+        podium.setName("Victory podium");
+        podium.getAccessibleContext().setAccessibleName(podium.getName());
+        podium.setLayout(new BoxLayout(podium, BoxLayout.Y_AXIS));
+        podium.setOpaque(false);
+        podium.setAlignmentX(LEFT_ALIGNMENT);
+        for (int i = 0; i < Math.min(3, places.size()); i++) {
+            String text = "Place " + (i + 1) + " · " + playerName(places.get(i));
+            JLabel step = label(text, i == 0 ? 19 : 16, Font.BOLD);
+            step.setFont(step.getFont().deriveFont(step.getFont().getSize2D() * profile.textPercent() / 100f));
+            step.setForeground(profile.highContrast() ? Color.WHITE : i == 0 ? GameGuidePanel.GOLD : GameGuidePanel.TEXT);
+            step.setBackground(profile.highContrast() ? Color.BLACK : GameGuidePanel.SURFACE);
+            step.setOpaque(true);
+            step.setToolTipText(text);
+            step.setBorder(BorderFactory.createCompoundBorder(
+                    BorderFactory.createMatteBorder(0, 4, 0, 0, step.getForeground()),
+                    BorderFactory.createEmptyBorder(8, 12, 8, 12)));
+            podium.add(step);
+        }
+        ranking.add(podium);
+        if (current.gameId().equals(celebratedGame)) return;
+        celebratedGame = current.gameId();
+        if (profile.reducedMotion() || profile.highContrast()) return;
+        // A single soft highlight, independent of the save callback and controls.
+        JLabel first = (JLabel) podium.getComponent(0);
+        long started = System.nanoTime();
+        celebration = new Timer(32, event -> {
+            double progress = Math.min(1.0, (System.nanoTime() - started) / 550_000_000.0);
+            Color base = GameGuidePanel.SURFACE;
+            int lift = (int) (24 * Math.sin(Math.PI * progress));
+            first.setBackground(new Color(base.getRed() + lift, base.getGreen() + lift, base.getBlue()));
+            if (progress >= 1) stopCelebration();
+        });
+        celebration.start();
+    }
+
+    private void stopCelebration() {
+        if (celebration != null) { celebration.stop(); celebration = null; }
+    }
+
+    @Override public void removeNotify() {
+        stopCelebration();
+        super.removeNotify();
+    }
+
     private void renderRanking() {
+        stopCelebration();
         ranking.removeAll();
         if (current == null) return;
         List<PlayerColor> places = current.ranking();
+        boolean victory = hasPodium();
+        if (victory) renderPodium(places);
         for (PlayerColor color : places) {
             int place = places.indexOf(color) + 1;
-            addRow(place + ". " + playerName(color), place == 1 && terminal());
+            addRow(place + ". " + playerName(color), place == 1 && victory);
         }
         for (PlayerDto player : current.players()) {
             if (!places.contains(player.color())) {
@@ -120,7 +192,7 @@ public final class GameFeedbackPanel extends JPanel {
     private void addRow(String text, boolean winner) {
         JLabel row = label(text, winner ? 20 : 15, winner ? Font.BOLD : Font.PLAIN);
         row.setFont(row.getFont().deriveFont(row.getFont().getSize2D() * profile.textPercent() / 100f));
-        row.setForeground(winner ? GameGuidePanel.GOLD : GameGuidePanel.TEXT);
+        row.setForeground(profile.highContrast() ? Color.WHITE : winner ? GameGuidePanel.GOLD : GameGuidePanel.TEXT);
         row.setBorder(BorderFactory.createEmptyBorder(7, 8, 7, 8));
         row.setToolTipText(text);
         ranking.add(row);
@@ -143,7 +215,9 @@ public final class GameFeedbackPanel extends JPanel {
         saveStatus.setFont(saveStatus.getFont().deriveFont(13f * value.textPercent() / 100));
         for (JButton button : List.of(replay, report, back))
             button.setFont(button.getFont().deriveFont(14f * value.textPercent() / 100));
-        // Feedback and the winner celebration are deliberately static, including reduced motion.
+        scroll.getViewport().setBackground(value.highContrast() ? Color.BLACK : GameGuidePanel.BACKGROUND);
+        duration.setForeground(value.highContrast() ? Color.WHITE : GameGuidePanel.TEXT);
+        saveStatus.setForeground(value.highContrast() ? Color.WHITE : GameGuidePanel.TEXT);
         status.setForeground(value.highContrast() ? Color.WHITE : GameGuidePanel.GOLD);
         renderRanking();
         revalidate(); repaint();

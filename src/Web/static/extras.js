@@ -799,7 +799,7 @@ export function mountTutorial(root, api, onFinish) {
                 const last = frame.lastRoll;
                 const roll = last?.roll ?? (Object.hasOwn(frame,'lastRoll') ? null : frame.roll);
                 if (roll) renderDice(element(section,'div'),roll,ctx.access.reducedMotion,
-                    {gameId:frame.gameId,eventId:last?.eventId,settled:true});
+                    {gameId:frame.gameId,eventId:last?.eventId,diceDifficulty:last?.diceDifficulty,settled:true});
                 if (textValue(frame.notice)) element(section,'p',frame.notice);
                 if (state.step === 'QUESTION' && lastQuestion) {
                     const questionHost = element(section,'div');

@@ -519,3 +519,42 @@ test('room polling and direct requests reject stale or conflicting save receipts
     assert.equal(isNewerRoomSnapshot(recovered,3,2),true);
     assert.equal(isNewerRoomSnapshot(recovered,4,2),false);
 });
+
+test('transient poll recovery requires a validated and accepted frame, including unchanged versions',async()=>{
+    const controller=new AbortController(), events=[];
+    let count=0;
+    handler=(_req,res)=>{
+        switch(++count){
+            case 1:case 2:return json(res,503,{errorCode:'INTERNAL_ERROR'});
+            case 3:res.writeHead(204);return res.end();
+            case 4:return json(res,200,room(2,1));
+            default:return json(res,200,room(3,1));
+        }
+    };
+    await withDeadline(pollRoom(CODE,TOKEN,3,1,next=>{
+        events.push(next.roomVersion);return count>=6;
+    },controller.signal,online=>{events.push(online);if(online)controller.abort();}),6000);
+    assert.deepEqual(events,[false,3,3,true]);
+});
+
+test('aborting during a transient outage cancels retries without recovery',async()=>{
+    const controller=new AbortController(), states=[];
+    handler=(_req,res)=>res.destroy();
+    await withDeadline(pollRoom(CODE,TOKEN,1,0,()=>assert.fail(),controller.signal,
+        online=>{states.push(online);controller.abort();}));
+    assert.deepEqual(states,[false]);assert.equal(requests.length,1);
+});
+
+test('poll timeouts report disconnection and recover once without resending a mutation',async t=>{
+    const timer=globalThis.setTimeout;
+    t.mock.method(globalThis,'setTimeout',(fn,ms,...args)=>timer(fn,ms===25000?120:ms,...args));
+    const controller=new AbortController(),states=[];
+    handler=(req,res)=>{if(requests.length>1)json(res,200,room(5,2));};
+    try{
+        await withDeadline(pollRoom(CODE,TOKEN,4,2,()=>true,controller.signal,online=>{
+            states.push(online);if(online)controller.abort();
+        }));
+        assert.deepEqual(states,[false,true]);assert.equal(requests.length,2);
+        assert.ok(requests.every(req=>req.method==='GET'));
+    }finally{controller.abort();}
+});

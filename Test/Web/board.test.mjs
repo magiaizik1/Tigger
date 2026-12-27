@@ -233,3 +233,23 @@ test('dice animation distinguishes stable events even when consecutive values ma
     renderDice(host,roll,false,{gameId:'other',eventId:2,settled:true});assert.equal(motion(),'false');
     renderDice(host,roll,true,{gameId:'other',eventId:3});assert.equal(motion(),'false');
 });
+
+for(const [difficulty,kind,label] of [['MEDIUM','NORMAL','Boost'],['HARD','NORMAL','UltraBoost'],
+    ['MEDIUM','SPECIAL','UltraBoost'],[undefined,'NORMAL','Multiplier']]){
+    test('dice label and accessible pips: '+difficulty+' '+kind,()=>{
+        const host=root();
+        for(let value=1;value<=6;value++){
+            renderDice(host,{regular:value,multiplier:value,kind,commonSteps:20,homeSteps:4},true,
+                {diceDifficulty:difficulty,eventId:value});
+            const faces=descendants(host).filter(n=>n.className==='bonus-die');
+            assert.equal(faces.length,2);
+            for(const face of faces)assert.equal(face.children.filter(n=>n.dataset.visible==='true').length,value);
+            assert.equal(faces[1].getAttribute('aria-label'),label+': '+value);
+            assert.ok(host.textContent.includes(label+': '+value));
+            assert.match(host.textContent,/Common steps: 20 · Home steps: 4/);
+        }
+        renderDice(host,{regular:3,multiplier:null,kind:'NORMAL',commonSteps:3,homeSteps:3},true,
+            {diceDifficulty:'EASY'});
+        assert.equal(descendants(host).filter(n=>n.className==='bonus-die').length,1);
+    });
+}

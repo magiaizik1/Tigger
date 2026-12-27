@@ -299,7 +299,10 @@ export function renderDice(container, roll, reducedMotion = false, identity = nu
     if(key!==null) diceEvents.set(container,key); else diceEvents.delete(container);
     const row = element(container,'div','bonus-dice');
     die(row,roll.regular,'Regular die',motion);
-    if (roll.multiplier != null)
-        die(row,roll.multiplier,roll.kind === 'SPECIAL' ? 'UltraBoost' : 'Multiplier',motion);
+    if (roll.multiplier != null) {
+        const title = roll.kind === 'SPECIAL' || identity?.diceDifficulty === 'HARD' ? 'UltraBoost'
+            : identity?.diceDifficulty === 'MEDIUM' ? 'Boost' : 'Multiplier';
+        die(row,roll.multiplier,title,motion);
+    }
     element(container,'p',null,'Common steps: ' + roll.commonSteps + ' · Home steps: ' + roll.homeSteps);
 }

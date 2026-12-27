@@ -24,6 +24,34 @@ import static org.junit.jupiter.api.Assertions.*;
 class GameFeedbackPanelTest {
     private static final UUID GAME = new UUID(0, 10);
     private static final List<PlayerColor> COLORS = List.of(PlayerColor.RED, PlayerColor.BLUE, PlayerColor.GREEN, PlayerColor.YELLOW);
+    @Test void podiumRespectsRecordedOrderAndSkipsIncompleteOrAbandonedResults() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            for (int count = 2; count <= 4; count++) {
+                var panel = new GameFeedbackPanel();
+                var frame = snapshot(GAME, VERSION, count, TurnPhase.GAME_FINISHED, false, false);
+                var order = frame.ranking().reversed();
+                panel.render(presentation(frame, order, null, 12000, null), List.of());
+                panel.setAccessProfile(new AccessProfile(200, 100, AccessProfile.ColorMode.MONOCHROME,
+                        true, false, false, true, true, AccessProfile.TimingMode.STANDARD));
+                var podium = all(panel).stream().filter(c -> "Victory podium".equals(c.getName()))
+                        .map(Container.class::cast).findFirst().orElseThrow();
+                assertEquals(Math.min(count, 3), podium.getComponentCount());
+                for (int i = 0; i < count; i++) {
+                    String name = "Alex (" + order.get(i) + ")";
+                    assertTrue(labels(panel).contains((i + 1) + ". " + name));
+                    if (i < 3) assertTrue(labels(podium).contains("Place " + (i + 1) + " · " + name));
+                }
+                panel.clearSession();
+                panel.render(presentation(frame, List.of(PlayerColor.BLUE), null, 0, null), List.of());
+                assertFalse(labels(panel).stream().anyMatch(t -> t.contains("Winner:")));
+                assertFalse(all(panel).stream().anyMatch(c -> "Victory podium".equals(c.getName())));
+                panel.clearSession();
+                panel.render(snapshot(GAME, VERSION, count, TurnPhase.GAME_FINISHED, false, true), List.of());
+                assertFalse(labels(panel).stream().anyMatch(t -> t.contains("Winner:")));
+            }
+        });
+    }
+
     @Test void rankingsForTwoThroughFourKeepDuplicateNamesDistinct() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             for (int count = 2; count <= 4; count++) {
