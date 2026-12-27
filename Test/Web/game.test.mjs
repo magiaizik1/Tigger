@@ -499,6 +499,47 @@ test('unconfirmed final save preserves the seat and gates even stale leave/repor
     assert.deepEqual(removed,['tigger.roomSeat.v1']);
 });
 
+test('abandoned games allow departure but require the matching save before exposing a learning report',async()=>{
+    const abandoned={abandoned:true,phase:'RESOLVING',ranking:[]};
+    let left=false;
+    mount(finalRoom(1,null,3,abandoned),{onLeave:()=>{left=true;}});await modulesReady();
+    for (const [i,state] of [null,'PENDING','ERROR'].entries()) {
+        assert.equal(poll.callback(finalRoom(i+2,state,3,abandoned)),true);
+        assert.equal(findButton('Leave game').disabled,false,'departure remains independent');
+        const report=findButton('View learning report');
+        assert.equal(report.disabled,true,state);
+        report.disabled=false;report.emit('click');await tick();
+        assert.equal(calls.length,0,'stale click must not request an unconfirmed report');
+        report.disabled=true; // Restore the deliberately bypassed DOM flag.
+    }
+    assert.equal(poll.callback(finalRoom(5,'SUCCESS',3,{...abandoned,saveStatus:status(2,'SUCCESS')})),false);
+    assert.equal(poll.callback(finalRoom(5,'SUCCESS',3,{...abandoned,saveStatus:{...status(3,'SUCCESS'),gameId:'other'}})),false);
+    assert.equal(findButton('View learning report').disabled,true);
+    assert.equal(poll.callback(finalRoom(5,'SUCCESS',3,abandoned)),true);
+    assert.equal(findButton('View learning report').disabled,false);
+    response=()=>({profileId:'p1',attempts:0});
+    findButton('View learning report').emit('click');await tick();
+    assert.match(root.textContent,/No answers recorded/);
+    assert.equal(poll.callback(finalRoom(6,'ERROR',3,abandoned)),true);
+    assert.doesNotMatch(root.textContent,/No answers recorded/);
+    assert.equal(findButton('View learning report').disabled,true);
+    response=()=>null;
+    findButton('Leave game').emit('click');await tick();
+    assert.equal(left,true,'an abandoned game can still be left without a confirmed save');
+});
+
+test('late abandoned-game report is discarded when matching save confirmation is revoked',async()=>{
+    const abandoned={abandoned:true,phase:'RESOLVING',ranking:[]};
+    mount(finalRoom(3,'SUCCESS',3,abandoned));await modulesReady();
+    let resolve;response=()=>new Promise(r=>{resolve=r;});
+    findButton('View learning report').emit('click');
+    assert.equal(poll.callback(finalRoom(4,'PENDING',3,abandoned)),true);
+    resolve({profileId:'p1',attempts:0});await tick();
+    assert.doesNotMatch(root.textContent,/No answers recorded/);
+    assert.equal(findButton('View learning report').disabled,true);
+    assert.equal(findButton('Leave game').disabled,false);
+});
+
 test('late learning reports are discarded after revocation, version changes, replay or destroy',async()=>{
     for(const action of ['revoke','version','replay','destroy']){
         mount(finalRoom(3,'SUCCESS'),{},{replayFrame:()=>new Promise(()=>{})});await modulesReady();

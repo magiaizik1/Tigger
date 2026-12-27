@@ -194,7 +194,8 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
         return !terminal(game) || game.abandoned || confirmed(game);
     }
     function mayReport() {
-        return alive() && connected && !replay && terminal(game) && mayLeave() && nonempty(seatProfile)
+        // Abandonment permits departure, not access to unconfirmed learning data.
+        return alive() && connected && !replay && terminal(game) && confirmed(game) && nonempty(seatProfile)
             && game.players.some(p=>p.color===color && p.profileId===seatProfile && p.kind==='HUMAN');
     }
     function can(type) {
