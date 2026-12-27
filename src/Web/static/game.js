@@ -149,6 +149,10 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
     const life = new AbortController();
     let room = roomReceipt.room, game = room.game, profile = accessProfile;
     let waiting = false, connected = true, modules = null, moduleError = false;
+    let inFlight = null, consistencyBlocked = false;
+    // Retain the last durable confirmation even after advancing to an unsaved turn.
+    let confirmedThrough = confirmed(game) ? game.version : -1;
+    let confirmedDice = confirmed(game) ? rollEvidence(game) : null;
     let questionPanelId = null;
     let tutorLife, reportRequest, reportVersion;
     let celebrated = false;
@@ -219,22 +223,64 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
     }
     function mayReport() {
         // Abandonment permits departure, not access to unconfirmed learning data.
-        return alive() && connected && !replay && terminal(game) && confirmed(game) && nonempty(seatProfile)
+        return alive() && connected && !consistencyBlocked && !replay && terminal(game) && confirmed(game) && nonempty(seatProfile)
             && game.players.some(p=>p.color===color && p.profileId===seatProfile && p.kind==='HUMAN');
     }
-    function can(type) {
+    function seatConnected() {
+        return connected && !consistencyBlocked && (room.connected == null || Array.isArray(room.connected) && room.connected.includes(color));
+    }
+    function announceSnapshot(events = [], announcement) {
+        if (!replay) accessible(() => onAccessibleSnapshot(game, events, {announcement, online: {
+            seatColor:color, profileId:seatProfile, connected:seatConnected(), canCommand:can
+        }}));
+    }
+    function can(type) { return !waiting && permitted(type); }
+    function permitted(type) {
         const actor = game.pending?.actor ?? game.activePlayer;
-        return alive() && connected && !waiting && !replay && !terminal(game) && !game.paused
-            && actor === color && game.players.some(p => p.color === color && p.kind === 'HUMAN') && game.allowedCommands.includes(type);
+        return alive() && seatConnected() && !replay && !terminal(game) && !game.paused
+            && actor === color && ownsSeat(game) && game.allowedCommands.includes(type);
     }
     // Speech, audio and live-region failures must not reject a valid snapshot.
     function accessible(action) {
         try { action(); } catch { /* Accessibility devices are optional. */ }
     }
+    function ownsSeat(snapshot) {
+        return nonempty(seatProfile) && snapshot.players.some(p =>
+            p.color === color && p.profileId === seatProfile && p.kind === 'HUMAN');
+    }
+    // Keep a copy of the last roll (or explicit absence of a roll) at the
+    // confirmed checkpoint. Legacy DTOs without lastRoll have no dice evidence.
+    function rollEvidence(snapshot) {
+        if (!Object.hasOwn(snapshot,'lastRoll')) return null;
+        const last = snapshot.lastRoll;
+        return {through:snapshot.version, last:last == null ? null : {...last,roll:{...last.roll}}};
+    }
+    function contradictsConfirmedRoll(snapshot, evidence = confirmedDice) {
+        if (!evidence) return false;
+        const expected = evidence.last, actual = snapshot.lastRoll;
+        if (!actual) return expected != null;
+        // A genuinely subsequent roll may supersede the confirmed roll, but
+        // it cannot reuse the immutable event identity at a different version.
+        if (actual.version > evidence.through) return actual.eventId === expected?.eventId;
+        // At or before the checkpoint the last roll must be exactly the
+        // confirmed one; an older, invented, or changed roll is a contradiction.
+        return !expected || ['eventId','version','actor','commandType','diceDifficulty']
+            .some(key => actual[key] !== expected[key])
+            || ['regular','multiplier','kind','commonSteps','homeSteps']
+                .some(key => actual.roll[key] !== expected.roll[key]);
+    }
+    function olderRoll(next) {
+        return !!game.lastRoll && (!next.lastRoll || next.lastRoll.version < game.lastRoll.version
+            || next.lastRoll.version === game.lastRoll.version && next.lastRoll.eventId !== game.lastRoll.eventId);
+    }
     function acceptGame(next, events = [], recovery = false, nextRoom = null) {
-        if (!validGame(next) || !validEvents(events) || next.gameId !== game.gameId || next.version < game.version) return false;
-        if (game.lastRoll && (!next.lastRoll || next.lastRoll.version < game.lastRoll.version
-                || next.lastRoll.version === game.lastRoll.version && next.lastRoll.eventId !== game.lastRoll.eventId)) return false;
+        if (!validGame(next) || !validEvents(events) || next.gameId !== game.gameId
+                || (!recovery && (consistencyBlocked || next.version < game.version))) return false;
+        const rollback = recovery && next.version < game.version;
+        // Dice evidence can rewind even when a recovered game has already
+        // reached the same or a higher version. Only authenticated recovery
+        // may replace it; ordinary polls and command replies stay monotonic.
+        if (contradictsConfirmedRoll(next) || (!recovery && olderRoll(next))) return false;
         const previous = {game, room, clockBase, clockAt, clockRunning};
         // Only an ordered room snapshot (or an authenticated reconnect) can
         // replace same-game-version save evidence. Command responses do not carry
@@ -243,7 +289,7 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
             || nextRoom.game.version > room.game.version);
         if (next.version === game.version && !newerReceipt)
             next = {...next,saveStatus:game.saveStatus};
-        const revokedReplay = replay && (!confirmed(next) || next.version !== replay.version
+        const revokedReplay = replay && (recovery || !confirmed(next) || next.version !== replay.version
             || !terminal(next) || next.abandoned) ? replay : null;
         if (revokedReplay) replay = null;
         game = next; room = nextRoom ?? room;
@@ -259,6 +305,13 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
             // controls, question tracking, focus and Tutor session remain intact.
             return false;
         }
+        if (confirmed(next) && next.version >= confirmedThrough) {
+            confirmedThrough = next.version;
+            // A missing legacy field must not erase previously confirmed evidence.
+            confirmedDice = rollEvidence(next) ?? confirmedDice;
+        }
+        if (rollback) celebrated = false;
+        if (recovery) closeTutor();
         if (reportVersion != null && (reportVersion !== game.version || !mayReport() || recovery)) cancelReport();
         if (revokedReplay) {
             clearReplayView(revokedReplay);
@@ -267,25 +320,69 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
                 && saveMessage(previous.game) !== saveMessage(game)) {
             say(saveMessage(game));
         }
-        if (!recovery && !replay) accessible(() => onAccessibleSnapshot(game, events));
+        if (!recovery && !replay) {
+            if (inFlight && !nextRoom) inFlight.events = events;
+            else announceSnapshot(events);
+        }
         return true;
     }
-    function acceptRoom(next, events = next?.recentEvents ?? [], recovery = false) {
-        // A restored server can restart its room counter. Only the response to
-        // the authenticated reconnect request may reset it; game versions and
-        // game identity are still checked by acceptGame.
+    function acceptRoom(next, events = next?.recentEvents ?? [], recovery = false, request = null) {
+        // Only the private authenticated reconnect path can reset either cursor.
+        // Ordinary polls and command responses must always remain monotonic.
         if (!validRoom(next, code) || !validEvents(events)
                 || (!recovery && next.roomVersion < room.roomVersion) || next.game.gameId !== game.gameId) return false;
+        if (recovery && (!ownsSeat(next.game)
+                || (next.players != null && (!Array.isArray(next.players) || !next.players.some(p =>
+                    p?.color === color && p.profileId === seatProfile && p.kind === 'HUMAN')))
+                || (next.connected != null && (!Array.isArray(next.connected) || !next.connected.includes(color))))) return false;
+        // A successfully accepted poll may advance while reconnect is in
+        // flight. Never apply an older response over that newer receipt, or
+        // mistake a confirmation received after dispatch for lost storage.
+        // Confirmations known before dispatch still protect real rollbacks.
+        if (recovery && request && next.game.version >= request.confirmedThrough
+                && !contradictsConfirmedRoll(next.game, request.confirmedDice)
+                && (room.roomVersion > request.roomVersion || game.version > request.gameVersion)
+                && next.roomVersion <= room.roomVersion && next.game.version <= game.version
+                && (next.roomVersion < room.roomVersion || next.game.version < game.version)) {
+            request.superseded = true;
+            return true;
+        }
+        const lostVersion = recovery && next.game.version < confirmedThrough;
+        const lostRoll = recovery && (contradictsConfirmedRoll(next.game)
+            || request && contradictsConfirmedRoll(next.game, request.confirmedDice));
+        if (lostVersion || lostRoll) {
+            consistencyBlocked = true;
+            connected = false;
+            stopClock();
+            cancelReport(); closeTutor();
+            if (replay) { const current = replay; replay = null; clearReplayView(current); }
+            throw new Error(lostVersion
+                ? 'Game consistency error: the server recovered an older version than a confirmed save. Resynchronize to verify the saved game.'
+                : 'Game consistency error: the server recovered contradictory confirmed roll evidence. Resynchronize to verify the saved game.');
+        }
         return acceptGame(next.game, events, recovery, next);
     }
-    async function roomAction(action, data = {}, close = false) {
-        if (waiting || !alive() || (close && !mayLeave())
-                || (!connected && !close && action !== 'reconnect')) return;
+    function beginRequest(kind) {
+        inFlight?.controller.abort();
+        const request = {kind, controller: new AbortController(), roomVersion:room.roomVersion,
+            gameVersion:game.version, confirmedThrough, confirmedDice};
+        inFlight = request;
         waiting = true;
+        return request;
+    }
+    function currentRequest(request) {
+        return alive() && inFlight === request && !request.controller.signal.aborted;
+    }
+    async function roomAction(action, data = {}, close = false) {
+        if (!alive() || (waiting && !(action === 'reconnect' && inFlight?.kind === 'command'))
+                || (close && !mayLeave()) || (consistencyBlocked && action !== 'reconnect')
+                || (!connected && !close && action !== 'reconnect')) return;
+        const request = beginRequest(action);
         try {
             draw();
-            const response = await api.request(base + '/' + action, 'POST', data, token, {signal:life.signal});
-            if (!alive()) return;
+            announceSnapshot();
+            const response = await api.request(base + '/' + action, 'POST', data, token, {signal:request.controller.signal});
+            if (!currentRequest(request)) return;
             if (close) {
                 if (!mayLeave()) { say(saveMessage(game)); return; }
                 if (terminal(game)) {
@@ -297,45 +394,66 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
             if (action === 'reconnect') {
                 // Keep the existing poll alive until a fresh authenticated snapshot
                 // has been accepted. startPoll replaces it only after recovery succeeds.
-                if (!acceptRoom(response, response?.recentEvents, true)) throw new Error('Invalid reconnection response.');
-                connected = true; anchorClock(game,!game.paused && !terminal(game)); startPoll(); say('Reconnected.');
+                const restored = validGame(response?.game)
+                    && (response.game.version < game.version || olderRoll(response.game));
+                if (!acceptRoom(response, response?.recentEvents, true, request)) throw new Error('Invalid reconnection response.');
+                if (request.superseded) {
+                    if (seatConnected()) say('Current game state is up to date.');
+                    return;
+                }
+                const announcement = restored ? 'The server restored an earlier saved state. Unsaved actions may have been lost.' : 'Reconnected.';
+                consistencyBlocked = false;
+                connected = true; anchorClock(game,!game.paused && !terminal(game)); startPoll(); say(announcement);
                 accessible(() => stopAccessibleFeedback());
                 accessible(() => applyAccessProfile(root, profile, game.gameId));
-                accessible(() => onAccessibleSnapshot(game, room.recentEvents));
+                request.events = room.recentEvents;
+                request.announcement = announcement;
             } else {
                 if (!response || !acceptRoom(response)) throw new Error('Invalid or stale room response.');
                 if (action === 'save') say(saveMessage(game));
             }
-        } catch(error) { if (alive()) say(error.message || 'Request failed.'); }
-        finally { finishRequest(); }
+        } catch(error) {
+            if (currentRequest(request)) {
+                say(error.message || 'Request failed.');
+                if (consistencyBlocked) request.announcement = error.message;
+            }
+        }
+        finally { finishRequest(request); }
     }
     async function dispatch(type, value = null, targetColor = null) {
         if (!can(type)) return false;
-        waiting = true;
+        const request = beginRequest('command');
+        const answerOccurrence = type === 'ANSWER' ? game.pending?.eventId : null;
         try {
             draw();
+            announceSnapshot();
             const result = await api.request(base + '/commands','POST',{
                 commandId:uuid(), expectedVersion:game.version, actor:color, type, value, targetColor
-            },token,{signal:life.signal});
-            if (alive() && result?.snapshot) acceptGame(result.snapshot,result.events);
+            },token,{signal:request.controller.signal});
+            if (!currentRequest(request)) return false;
+            if (result?.snapshot) acceptGame(result.snapshot,result.events);
             return result?.accepted === true;
         } catch(error) {
-            if (alive()) {
+            if (currentRequest(request)) {
                 if (error.snapshot) acceptGame(error.snapshot);
-                say(error.message || 'Action failed.');
+                if (type !== 'ANSWER' || (permitted('ANSWER') && game.pending?.eventId === answerOccurrence))
+                    say(error.message || 'Action failed.');
             }
             return false;
-        } finally { finishRequest(); }
+        } finally { finishRequest(request); }
     }
-    function finishRequest() {
+    function finishRequest(request) {
+        if (inFlight !== request) return;
+        inFlight = null;
         waiting = false;
         if (!alive()) return;
         try { draw(); }
         catch {
             // Even a failed redraw must leave the recovery/exit controls usable.
-            reconnect.disabled = false; leave.disabled = !mayLeave();
+            reconnect.disabled = false; leave.disabled = consistencyBlocked || !mayLeave();
             say('Unable to refresh the screen. Resynchronize to retry.');
         }
+        announceSnapshot(request.events, request.announcement);
     }
     function draw(recovery = false) {
         if (!alive()) return;
@@ -382,7 +500,7 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
             }
         } else if (game.paused) {
             nextActions.append(element(doc,'p','Waiting for the players to resume.'));
-        } else if (actorColor !== color) {
+        } else if (actorColor !== color || !ownsSeat(game)) {
             nextActions.append(element(doc,'p','Waiting for '+(player?.name??'the active player')+'.'));
         } else {
             for (const [type,label] of [['ROLL','Roll the dice'],['SPECIAL_ROLL','Roll the special dice'],
@@ -390,7 +508,7 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
                 if (game.allowedCommands.includes(type)) nextActions.append(button(doc,label,()=>dispatch(type),!can(type),type));
             }
             if (game.allowedCommands.includes('SELECT_TOKEN')) {
-                nextActions.append(element(doc,'p','Choose a highlighted token or its numbered button.'));
+                if (can('SELECT_TOKEN')) nextActions.append(element(doc,'p','Choose a highlighted token or its numbered button.'));
                 for (const move of game.legalMoves) nextActions.append(button(doc,'Token '+move.tokenId,
                     ()=>dispatch('SELECT_TOKEN',move.tokenId),!can('SELECT_TOKEN'),'token-'+move.tokenId));
             }
@@ -449,11 +567,11 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
             set(state,'textContent',statusText);
             set(timer,'textContent',clock);
             set(save,'disabled',waiting || !connected || !!replay);
-            set(leave,'disabled',waiting || !mayLeave());
+            set(leave,'disabled',waiting || consistencyBlocked || !mayLeave());
             set(pause,'disabled',waiting || !connected || terminal(game));
             set(pause,'textContent',room.pauseVotes?.includes(color) ? 'Vote to resume' : game.paused ? 'Ready to resume' : 'Vote to pause');
             set(reconnect,'textContent',connected ? 'Resynchronize' : 'Reconnect');
-            set(reconnect,'disabled',waiting);
+            set(reconnect,'disabled',waiting && inFlight?.kind !== 'command');
             swap(sidebar,nextActions,actions);
             if (nextBoard) {
                 swap(boardWrap,nextBoard,board);
@@ -512,7 +630,7 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
         draw(); accessible(() => [...frame.querySelectorAll('[data-focus-key]')].find(n=>n.dataset.focusKey==='replay'&&!n.disabled)?.focus());
     }
     function openReplay() {
-        if (!alive() || !connected || waiting || !modules || !terminal(game) || game.abandoned || !confirmed(game)) return;
+        if (!alive() || !connected || consistencyBlocked || waiting || !modules || !terminal(game) || game.abandoned || !confirmed(game)) return;
         replay = {gameId:game.gameId,version:game.version,index:0,controller:null,frame:null};
         cancelReport(); closeTutor(); accessible(() => stopAccessibleFeedback());
         body.hidden=true; setup.hidden=true; replayHost.hidden=false;
@@ -575,9 +693,10 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
         let actor = recovery ? null : activeQuestionActor;
         let dto = recovery ? null : activeQuestionDto;
         let previousAnswer = recovery ? null : previousAnswerEvent;
-        if (question && !game.pending.requiresAck && occurrence !== game.pending.eventId) {
+        if (question && (!game.pending.requiresAck || recovery && game.pending.type === 'QUESTION'
+                && answered?.questionId === question.id) && occurrence !== game.pending.eventId) {
             occurrence = game.pending.eventId; id = question.id; actor = game.pending.actor;
-            dto = question; previousAnswer = game.lastAnswerEventId;
+            dto = question; previousAnswer = game.pending.requiresAck ? null : game.lastAnswerEventId;
         }
         const matchingAnswer = game.pending?.requiresAck && answered && game.lastAnswerEventId
             && game.pending.eventId === occurrence && game.pending.actor === actor
@@ -595,8 +714,9 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
                 modules.learning.renderAnswerFeedback(panel,answered,
                     actor === color ? ()=>showTutor(feedbackId) : undefined);
             } else if (question) {
+                const mayAnswer = () => learning === panel && questionPanelId === key && can('ANSWER');
                 modules.learning.renderQuestion(panel,question,index =>
-                    learning === panel && questionPanelId === key ? dispatch('ANSWER',index) : false,profile);
+                    mayAnswer() ? dispatch('ANSWER',index) : false,profile,{mayAnswer});
             }
             [...panel.querySelectorAll('button')].forEach((control,i) => {
                 control.dataset.focusKey = 'question-'+key+'-'+i;
@@ -606,7 +726,7 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
     }
     function closeTutor(){if(tutorLife){tutorLife.abort();tutorLife=undefined;report.replaceChildren();}}
     function showTutor(eventId) {
-        if (!game.lastAnswer || game.lastAnswerEventId!==eventId || !game.pending?.requiresAck || feedbackEventId!==eventId
+        if (!alive() || !connected || consistencyBlocked || !ownsSeat(game) || !game.lastAnswer || game.lastAnswerEventId!==eventId || !game.pending?.requiresAck || feedbackEventId!==eventId
             || game.pending.eventId!==activeQuestionOccurrence || game.pending.actor!==color) return;
         closeTutor();
         const current=new AbortController(); tutorLife=current;
@@ -646,32 +766,32 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
         const current=polling;
         const active = () => alive() && !current.signal.aborted && polling === current;
         function connection(online, message) {
-            if (!active()) return;
+            if (!active() || consistencyBlocked) return;
             connected = online;
             if (online) {
                 anchorClock(game,!game.paused && !terminal(game));
                 say('Reconnected.');
             } else {
                 stopClock();
-                cancelReport();
+                cancelReport(); closeTutor();
                 say(message || 'Reconnecting… Waiting for current game state.');
             }
-            draw();
+            try { draw(); } finally { announceSnapshot(); }
         }
         api.pollRoom(code,token,room.roomVersion,game.version,next=>active() && acceptRoom(next),
             current.signal,connection).catch(error=>connection(false,error.message || 'Connection lost.'));
     }
     function destroy() {
-        cancelReport();closeTutor();replay?.controller?.abort();replay=null;unschedule(ticker);stopClock();life.abort();polling?.abort();accessible(() => stopAccessibleFeedback());
+        inFlight?.controller.abort();inFlight=null;cancelReport();closeTutor();replay?.controller?.abort();replay=null;unschedule(ticker);stopClock();life.abort();polling?.abort();accessible(() => stopAccessibleFeedback());
         if(activeGame===handle)activeGame=undefined;frame.remove();
     }
-    const handle={root,dispatch,acceptRoom,destroy,mayLeave,setAccessProfile(next){profile=next;lastBoardVersion=-1;
+    const handle={root,dispatch,acceptRoom:(next,events)=>acceptRoom(next,events),destroy,mayLeave,setAccessProfile(next){profile=next;lastBoardVersion=-1;
         accessible(() => applyAccessProfile(root,profile,game.gameId));draw();if(replay)drawReplay();}};
     activeGame=handle;
     Promise.all([import('./board.js'),import('./learning.js')]).then(([board,learning])=>{
         if(alive()){modules={board,learning};draw();}
     }).catch(()=>{if(alive()){moduleError=true;draw();}});
-    accessible(() => onAccessibleSnapshot(game,room.recentEvents));draw();startPoll();
+    announceSnapshot(room.recentEvents);draw();startPoll();
     return handle;
 }
 
