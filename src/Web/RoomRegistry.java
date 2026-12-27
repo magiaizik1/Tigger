@@ -169,12 +169,12 @@ public final class RoomRegistry {
         Optional<OnlineRoom> existing = find(code);
         if (existing.isPresent()) return existing.get();
         if (persistence == null || normalizedCode(code) == null) throw new java.util.NoSuchElementException("Room not found.");
-        OnlineRoom restored = persistence.loadRoom(normalizedCode(code))
-                .orElseThrow(() -> new java.util.NoSuchElementException("Room not found."));
+        OnlineRoom restored = persistence.loadForReconnect(normalizedCode(code), token, auth, owner -> {
+            if (rooms.size() >= MAX_ACTIVE_ROOMS) throw new IllegalStateException("Room capacity reached.");
+            if (listOwned(owner).size() >= MAX_OWNED_ROOMS)
+                throw new IllegalStateException("Profile room capacity reached.");
+        }).orElseThrow(() -> new java.util.NoSuchElementException("Room not found."));
         UUID member = auth.requireRoomMember(restored, token);
-        if (rooms.size() >= MAX_ACTIVE_ROOMS) throw new IllegalStateException("Room capacity reached.");
-        if (listOwned(restored.ownerProfile()).size() >= MAX_OWNED_ROOMS)
-            throw new IllegalStateException("Profile room capacity reached.");
         // Mark the authenticated requester present before publishing. Otherwise
         // an expiry sweep could immediately archive the still-idle restored room.
         restored.setConnected(member, true, clock.instant());
