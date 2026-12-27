@@ -333,6 +333,39 @@ test('polling a locked lobby removes a draft and detached submit cannot send set
     assert.equal(descendants(root).some(n => n.className === 'lobby-config'), false);
 });
 
+test('leaving an editable room and joining a locked tournament removes the previous editor', async () => {
+    setup();
+    controller.acceptReceipt(receipt(room({lobbyLocked: false})));
+    const previousEditor = form(root, 'lobby-config');
+    const previousSave = action(previousEditor, 'save-settings');
+    assert.equal(previousSave.disabled, false);
+    control(previousEditor, 'difficulty').value = 'HARD';
+
+    handler = () => null;
+    click(root, 'leave');
+    await flush();
+    assert.equal(storage.has('tigger.roomSeat.v1'), false);
+    const lockedCode = 'DEF456';
+    const locked = room({code: lockedCode, lobbyLocked: true,
+        lobby: {difficulty: 'MEDIUM', seatCount: 2, bots: []}});
+    assert.equal(controller.acceptReceipt({...SEAT, code: lockedCode,
+        token: 'tournament-seat-token', room: locked}), true);
+    assert.match(root.textContent, /settings were fixed when the tournament was created/);
+    assert.match(root.textContent, /MEDIUM/);
+    assert.equal(root.contains(previousEditor), false);
+    assert.equal(root.contains(previousSave), false);
+    assert.equal(descendants(root).some(n => n.className === 'lobby-config'), false);
+    assert.equal(descendants(root).some(n => n.dataset.action === 'save-settings'), false);
+    assert.equal(action(root, 'ready').disabled, false);
+    assert.equal(action(root, 'leave').disabled, false);
+
+    // Even a delayed event from the old form must not update the new room.
+    const beforeSubmit = requests.length;
+    previousEditor.emit('submit');
+    await flush();
+    assert.equal(requests.length, beforeSubmit);
+});
+
 test('reconnect respects a locked room; leaving allows ordinary room settings again', async () => {
     saveSeat();
     handler = () => room({roomVersion: 8, lobbyLocked: true});

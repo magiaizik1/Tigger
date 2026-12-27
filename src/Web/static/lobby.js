@@ -453,6 +453,7 @@ export function mountLobby(root, api, onJoined, options = {}) {
         if (!alive() || !snapshot || handedOff) return;
         if (!content.contains(roomView)) {
             content.replaceChildren(roomView, settings);
+            settings.replaceChildren();
             editorKey = '';
         }
         renderLobby(roomView, snapshot, seat.color, {busy});
