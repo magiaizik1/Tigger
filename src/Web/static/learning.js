@@ -78,7 +78,7 @@ export function mountTopicPicker(root, topics, ranked, onChange) {
     return () => panel.remove();
 }
 
-export function renderQuestion(root, questionDto, onAnswer, accessProfile = {}) {
+export function renderQuestion(root, questionDto, onAnswer, accessProfile = {}, {mayAnswer = () => true} = {}) {
     const {id, topic, difficulty, text, options} = questionDto;
     if (!Array.isArray(options) || options.length !== 4) throw new TypeError('Expected four options.');
     const panel = section(root, label(topic) + ' · ' + label(difficulty));
@@ -90,7 +90,7 @@ export function renderQuestion(root, questionDto, onAnswer, accessProfile = {}) 
     questions.set(root, state);
     const buttons = options.map((option, index) => {
         const choice = button(panel, 'ABCD'[index] + '. ' + option, async () => {
-            if (state.busy || questions.get(root) !== state || !root.contains(panel)) return;
+            if (state.busy || questions.get(root) !== state || !root.contains(panel) || !mayAnswer()) return;
             state.busy = true;
             buttons.forEach(b => { b.disabled = true; });
             status.textContent = 'Submitting answer…';
@@ -99,10 +99,14 @@ export function renderQuestion(root, questionDto, onAnswer, accessProfile = {}) 
                 if (result === false || result?.accepted === false) throw new Error();
                 if (questions.get(root) === state) status.textContent = 'Waiting for feedback…';
             } catch {
-                if (questions.get(root) !== state) return;
-                status.textContent = 'Answer was not accepted. Please try again.';
+                if (questions.get(root) !== state || !root.contains(panel)) return;
+                // The game may have disconnected, paused, or changed actor
+                // while the request was pending. Let its current permissions
+                // determine whether the original answer can be retried.
+                const allowed = mayAnswer();
+                status.textContent = allowed ? 'Answer was not accepted. Please try again.' : '';
                 state.busy = false;
-                buttons.forEach(b => { b.disabled = false; });
+                buttons.forEach(b => { b.disabled = !allowed; });
             }
         });
         Object.assign(choice.style, {display:'block', whiteSpace:'normal', maxWidth:'100%', font:'inherit'});

@@ -795,3 +795,116 @@ test('a poll changing the actor during an outstanding command updates the waitin
     await request;
     assert.match(live(),/Waiting for Roni/);
 });
+
+test('authenticated recovery can replace earlier dice evidence at equal or higher game versions',async()=>{
+    for(const [version,recoveredRoll] of [[6,lastRoll(2,'saved-dice')],[7,lastRoll(2,'saved-dice')],
+        [6,null],[7,lastRoll(5,'replacement-dice')]]) {
+        mount(room(10,{game:game(1,{saveStatus:status(1,'SUCCESS')})}));
+        await modulesReady();
+        assert.equal(poll.callback(room(11,{game:game(6,{lastRoll:lastRoll(5,'unsaved-dice')})})),true);
+        const original=poll;
+        const recovered=room(12,{game:game(version,{lastRoll:recoveredRoll})});
+        assert.equal(original.callback(recovered),false,'Ordinary polling must remain monotonic');
+        response=()=>recovered;
+        findButton('Resynchronize').emit('click');await tick();
+        assert.equal(original.signal.aborted,true);
+        assert.equal(poll.gv,version);
+        assert.doesNotMatch(root.textContent,/Invalid reconnection response|consistency error/i);
+        assert.match(root.textContent,/restored an earlier saved state/i);
+        assert.equal(findButton('Roll the dice').disabled,false);
+        if(recoveredRoll===null)assert.doesNotMatch(root.textContent,/Last roll:/);
+        else assert.match(root.textContent,/Last roll: RED/);
+    }
+});
+
+test('delayed reconnect cannot discard a newer poll or mistake its new confirmation for lost data',async()=>{
+    for(const newerStatus of ['SUCCESS','PENDING']) {
+        mount(room(10,{game:game(3,{saveStatus:status(3,'SUCCESS')})}));await modulesReady();
+        const original=poll;
+        let resolve;response=()=>new Promise(r=>resolve=r);
+        findButton('Resynchronize').emit('click');
+        assert.equal(original.callback(room(12,{game:game(5,{lastRoll:lastRoll(4,'latest'),saveStatus:status(5,newerStatus)})})),true);
+        resolve(room(11,{game:game(4,{activePlayer:'BLUE',saveStatus:status(4,'PENDING')})}));await tick();
+        assert.equal(original.signal.aborted,false);
+        assert.equal(poll,original);
+        assert.doesNotMatch(root.textContent,/consistency error|restored an earlier saved state/i);
+        assert.match(root.textContent,/Last roll: RED/);
+        assert.equal(findButton('Roll the dice').disabled,false);
+        response=()=>({accepted:true,snapshot:game(6,{lastRoll:lastRoll(4,'latest')}),events:[]});
+        assert.equal(await dispatchCommand('ROLL'),true);
+        assert.equal(calls.at(-1).body.expectedVersion,5);
+    }
+});
+
+test('delayed reconnect preserves same-game-version newer room presence and save evidence',async()=>{
+    mount(room(10,{game:game(5,{saveStatus:status(5,'PENDING')})}));await modulesReady();
+    const original=poll;
+    let resolve;response=()=>new Promise(r=>resolve=r);
+    findButton('Resynchronize').emit('click');
+    assert.equal(original.callback(room(12,{game:game(5,{saveStatus:status(5,'SUCCESS')}),connected:['RED','BLUE']})),true);
+    resolve(room(11,{game:game(5,{saveStatus:status(5,'PENDING')}),connected:['RED']}));await tick();
+    assert.equal(poll,original);
+    assert.equal(original.signal.aborted,false);
+    assert.doesNotMatch(root.textContent,/consistency error/i);
+    // The accepted confirmation must remain protected if a later genuine recovery loses it.
+    response=()=>room(13,{game:game(4)});
+    findButton('Resynchronize').emit('click');await tick();
+    assert.match(root.textContent,/consistency error/i);
+    assert.equal(await dispatchCommand('ROLL'),false);
+});
+
+test('failed answer respects transport disconnect, seat presence and actor changes during submission',async()=>{
+    for(const revoke of ['transport','presence','actor','paused','allowed']) {
+        let notify, reject;
+        mount(room(3,{game:game(3,{pending:pendingQuestion('q1'),allowedCommands:['ANSWER']}),connected:['RED','BLUE']}),{},{
+            pollRoom(code,token,rv,gv,callback,signal,onConnection) {
+                poll={code,token,rv,gv,callback,signal};notify=onConnection;
+                return new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}));
+            }
+        });
+        await modulesReady();
+        const callsBefore=calls.length;
+        const choices=()=>['A. One','B. Two','C. Three','D. Four'].map(findButton);
+        response=()=>new Promise((_,r)=>reject=r);
+        choices()[0].emit('click');
+        assert.ok(choices().every(b=>b.disabled));
+        if(revoke==='transport')notify(false);
+        else {
+            const next=game(3,{pending:pendingQuestion('q1'),allowedCommands:['ANSWER']});
+            if(revoke==='actor')next.pending.actor='BLUE';
+            if(revoke==='paused')next.paused=true;
+            if(revoke==='allowed')next.allowedCommands=[];
+            assert.equal(poll.callback(room(4,{game:next,connected:revoke==='presence'?['BLUE']:['RED','BLUE']})),true);
+        }
+        reject(Error('Please try again.'));await tick();
+        assert.ok(choices().every(b=>b.disabled),revoke);
+        assert.doesNotMatch(root.textContent,/Please try again|Choose an answer/i,revoke);
+        assert.equal(await dispatchCommand('ANSWER',0),false);
+        assert.equal(calls.length,callsBefore+1);
+        if(revoke==='transport')notify(true);
+        else assert.equal(poll.callback(room(5,{game:game(3,{pending:pendingQuestion('q1'),allowedCommands:['ANSWER']}),connected:['RED','BLUE']})),true);
+        assert.ok(choices().every(b=>!b.disabled),revoke);
+        assert.match(root.querySelector('[data-access-live]').textContent,/Choose an answer/);
+    }
+});
+
+test('a failed answer remains retryable if the same question is still authorized',async()=>{
+    mount(room(3,{game:game(3,{pending:pendingQuestion('q1'),allowedCommands:['ANSWER']})}));
+    await modulesReady();
+    response=()=>Promise.reject(Error('Temporary failure'));
+    findButton('A. One').emit('click');await tick();
+    assert.match(root.textContent,/Answer was not accepted. Please try again/);
+    assert.equal(findButton('A. One').disabled,false);
+});
+
+test('a newer authenticated recovery below a checkpoint still blocks even if a poll advanced in flight',async()=>{
+    mount(room(10,{game:game(3,{saveStatus:status(3,'SUCCESS')})}));await modulesReady();
+    const original=poll;
+    let resolve;response=()=>new Promise(r=>resolve=r);
+    findButton('Resynchronize').emit('click');
+    assert.equal(original.callback(room(12,{game:game(5,{saveStatus:status(5,'SUCCESS')})})),true);
+    resolve(room(13,{game:game(4)}));await tick();
+    assert.equal(original.signal.aborted,false);
+    assert.match(root.textContent,/consistency error/i);
+    assert.equal(await dispatchCommand('ROLL'),false);
+});
