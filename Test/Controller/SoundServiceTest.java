@@ -183,6 +183,134 @@ class SoundServiceTest {
         }
     }
 
+    @Test void soundCanBeRetriedWhileFailedPlaybackIsStillDraining()
+            throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        CountDownLatch releasing = new CountDownLatch(1);
+        CountDownLatch finishRelease = new CountDownLatch(1);
+        BlockingQueue<FakePlayback> opened = new LinkedBlockingQueue<>();
+
+        try (SoundService service = new SoundService((cue, samples) -> {
+            if (calls.incrementAndGet() == 1) {
+                return new SoundService.Playback() {
+                    @Override public void start() {
+                        throw new IllegalStateException("No device");
+                    }
+
+                    @Override public void close() {
+                        releasing.countDown();
+                        try {
+                            if (!finishRelease.await(10, TimeUnit.SECONDS)) {
+                                throw new IllegalStateException("Test timeout");
+                            }
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new IllegalStateException(e);
+                        }
+                    }
+                };
+            }
+
+            FakePlayback playback = new FakePlayback(cue);
+            opened.add(playback);
+            return playback;
+        })) {
+            service.setEnabled(true);
+            service.play(EventKind.CAPTURE);
+
+            assertTrue(releasing.await(TIMEOUT, TimeUnit.SECONDS));
+            assertFalse(service.isAvailable());
+
+            service.setEnabled(false);
+            service.setEnabled(true);
+            assertTrue(service.isAvailable());
+
+            service.play(EventKind.TURN_CHANGED);
+            finishRelease.countDown();
+
+            FakePlayback retried = next(opened);
+            assertEquals(SoundService.Cue.TURN, retried.cue);
+            assertTrue(retried.started.await(TIMEOUT, TimeUnit.SECONDS));
+            assertEquals(2, calls.get());
+            service.whenIdle().toCompletableFuture()
+                    .get(TIMEOUT, TimeUnit.SECONDS);
+        } finally {
+            finishRelease.countDown();
+        }
+    }
+
+    @Test void soundRetryIsPreservedUntilTimedOutWorkerReturns()
+            throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        CountDownLatch releasing = new CountDownLatch(1);
+        CountDownLatch finishRelease = new CountDownLatch(1);
+        BlockingQueue<FakePlayback> opened = new LinkedBlockingQueue<>();
+
+        try (SoundService service = new SoundService((cue, samples) -> {
+            if (calls.incrementAndGet() == 1) {
+                return new SoundService.Playback() {
+                    @Override public void start() {
+                    }
+
+                    @Override public void close() {
+                        releasing.countDown();
+                        try {
+                            if (!finishRelease.await(10, TimeUnit.SECONDS)) {
+                                throw new IllegalStateException("Test timeout");
+                            }
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new IllegalStateException(e);
+                        }
+                    }
+                };
+            }
+
+            FakePlayback playback = new FakePlayback(cue);
+            opened.add(playback);
+            return playback;
+        })) {
+            service.setEnabled(true);
+            service.play(EventKind.CAPTURE);
+
+            assertTrue(releasing.await(TIMEOUT, TimeUnit.SECONDS));
+            var completion = service.whenIdle().toCompletableFuture();
+            var failure = assertThrows(
+                    java.util.concurrent.ExecutionException.class,
+                    () -> completion.get(TIMEOUT, TimeUnit.SECONDS)
+            );
+            assertTrue(failure.getCause()
+                    instanceof java.util.concurrent.TimeoutException);
+            assertFalse(service.isAvailable());
+
+            service.setEnabled(false);
+            service.setEnabled(true);
+            assertFalse(service.isAvailable());
+
+            service.play(EventKind.TURN_CHANGED);
+            assertEquals(1, calls.get());
+            finishRelease.countDown();
+
+            long deadline = System.nanoTime()
+                    + TimeUnit.SECONDS.toNanos(TIMEOUT);
+            while (!service.isAvailable() && System.nanoTime() < deadline) {
+                Thread.sleep(5);
+            }
+
+            assertTrue(service.isAvailable());
+            service.play(EventKind.TURN_CHANGED);
+
+            FakePlayback retried = next(opened);
+            assertEquals(SoundService.Cue.TURN, retried.cue);
+            assertTrue(retried.started.await(TIMEOUT, TimeUnit.SECONDS));
+            assertEquals(2, calls.get());
+            service.whenIdle().toCompletableFuture()
+                    .get(TIMEOUT, TimeUnit.SECONDS);
+        } finally {
+            finishRelease.countDown();
+        }
+    }
+
     @Test void originalPcmIsBoundedQuietAndHasFadeAtEveryNoteBoundary() {
         for (SoundService.Cue cue : SoundService.Cue.values()) {
             byte[] pcm = SoundService.samples(cue);
