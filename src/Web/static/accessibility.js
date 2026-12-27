@@ -646,7 +646,7 @@ function eventText(snapshot, event) {
 // Initial/reconnected snapshots announce current state, not the entire replay.
 // Each subsequent authoritative event is consumed at most once; timer-only updates
 // never enter the state signature. Gap recovery uses the latest state and last answer.
-export function onAccessibleSnapshot(snapshot, events = []) {
+export function onAccessibleSnapshot(snapshot, events = [], {announcement} = {}) {
     if (!activeRoot || !snapshot?.gameId || !Number.isSafeInteger(snapshot.version)) return;
     if (boundGameId !== undefined && snapshot.gameId !== boundGameId) return;
     if (retiredGames.has(snapshot.gameId)) return;
@@ -669,7 +669,7 @@ export function onAccessibleSnapshot(snapshot, events = []) {
     const answerAllowed = !unanswered && (!snapshot.pending?.requiresAck || answerFeedback);
     const state = stateText(snapshot, answerFeedback);
     const stateChanged = state !== lastState;
-    const messages = [];
+    const messages = typeof announcement === 'string' && announcement.trim() ? [announcement] : [];
     let cue;
     let correct;
     for (const event of received) {
