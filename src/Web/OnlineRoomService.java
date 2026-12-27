@@ -29,12 +29,20 @@ public final class OnlineRoomService implements AutoCloseable {
     public record RoomSnapshot(String code, long roomVersion, boolean started, LobbySpec lobby,
                                List<PlayerSpec> players, Set<PlayerColor> connected, Set<PlayerColor> ready,
                                Set<PlayerColor> pauseVotes, PlayerColor owner, GameSnapshot game,
-                               List<GameEvent> recentEvents, String notice) {
+                               List<GameEvent> recentEvents, String notice, boolean lobbyLocked) {
         public RoomSnapshot {
             Objects.requireNonNull(code); Objects.requireNonNull(lobby); Objects.requireNonNull(owner);
             if (roomVersion < 0 || started != (game != null)) throw new IllegalArgumentException("Invalid room snapshot.");
             players = List.copyOf(players); connected = Set.copyOf(connected); ready = Set.copyOf(ready);
             pauseVotes = Set.copyOf(pauseVotes); recentEvents = List.copyOf(recentEvents);
+        }
+        /** Existing ordinary-room callers need not supply tournament metadata. */
+        public RoomSnapshot(String code, long roomVersion, boolean started, LobbySpec lobby,
+                            List<PlayerSpec> players, Set<PlayerColor> connected, Set<PlayerColor> ready,
+                            Set<PlayerColor> pauseVotes, PlayerColor owner, GameSnapshot game,
+                            List<GameEvent> recentEvents, String notice) {
+            this(code, roomVersion, started, lobby, players, connected, ready, pauseVotes, owner,
+                    game, recentEvents, notice, false);
         }
     }
     private record MatchBinding(UUID tournamentId, UUID matchId) {}
@@ -394,7 +402,7 @@ public final class OnlineRoomService implements AutoCloseable {
     }
 
     private RoomSnapshot snapshotFor(OnlineRoom room, UUID id) {
-        RoomSnapshot raw = room.snapshotFor(id);
+        RoomSnapshot raw = room.snapshotFor(id, matches.containsKey(room));
         if (raw.game() == null) return raw;
         GameSnapshot game = raw.game();
         trackStorage(room, game.gameId());
@@ -411,7 +419,7 @@ public final class OnlineRoomService implements AutoCloseable {
         if (room.roomVersion() != before) changed(room);
         return new RoomSnapshot(raw.code(), room.roomVersion(), raw.started(), raw.lobby(), raw.players(),
                 raw.connected(), raw.ready(), raw.pauseVotes(), raw.owner(),
-                game.withSaveStatus(status), raw.recentEvents(), notice);
+                game.withSaveStatus(status), raw.recentEvents(), notice, raw.lobbyLocked());
     }
 
     /** A bounded replay response; index 0 is the initial frame. */
@@ -488,7 +496,7 @@ public final class OnlineRoomService implements AutoCloseable {
         OnlineRoom room = registry.create(owner, new LobbySpec(spec.difficulty(), 2, List.of()),
                 auth.hash(token), candidate -> {
                     if (!hostPlays) candidate.setConnected(owner.profileId(), false, now());
-                    initial[0] = candidate.snapshotFor(owner.profileId());
+                    initial[0] = candidate.snapshotFor(owner.profileId(), true);
                     tournaments.bindOnlineRoom(tournamentId, matchId, candidate.code());
                     matches.put(candidate, new MatchBinding(tournamentId, matchId));
                     if (!hostPlays) reservedOwners.add(candidate);
@@ -506,7 +514,11 @@ public final class OnlineRoomService implements AutoCloseable {
         if (checkpoints != null) persistence.recoverTerminalCheckpoints(checkpoints);
         registry.restoreSavedRooms();
         for (OnlineRoom room : registry.roomsSnapshot()) {
-            if (room.started()) trackStorage(room, engine(room).snapshot().gameId());
+            if (room.started()) {
+                // Publish the same tournament metadata on GET/poll before the first reconnect.
+                restoreMatchBinding(room);
+                trackStorage(room, engine(room).snapshot().gameId());
+            }
         }
         releaseMissingTournamentLobbies();
         coordinator.recoverPending();
