@@ -5,6 +5,7 @@ import {mountLobby} from './lobby.js';
 import {loadAccessProfile, saveAccessProfile, applyAccessProfile, mountAccessibility,
     onAccessibleSnapshot, stopAccessibleFeedback} from './accessibility.js';
 
+const archiveKey='tigger.otherSessions.v1';
 const SEAT_KEY = 'tigger.roomSeat.v1';
 const PROFILE_KEY = 'tigger.profileSession.v1';
 const terminal = snapshot => snapshot.abandoned || snapshot.phase === 'GAME_FINISHED';
@@ -106,7 +107,30 @@ function uuid() {
     return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
 }
 function storageGet(key) { try { return JSON.parse(sessionStorage.getItem(key)); } catch { return null; } }
-function storageSet(key, value) { try { sessionStorage.setItem(key, JSON.stringify(value)); } catch { /* Session remains in memory. */ } }
+function storageSet(key, value) {
+    try {
+        const encoded=JSON.stringify(value);
+        sessionStorage.setItem(key,encoded);
+        return sessionStorage.getItem(key)===encoded;
+    } catch { return false; }
+}
+
+// Keep the archived copy authoritative until both active records are durable.
+export function restoreProfileSession(receipt, others) {
+    const id=receipt.profile.profileId;
+    const backupKey=SEAT_KEY+'.'+id;
+    const seat=others.get(id)?.seat??storageGet(backupKey);
+    if(seat && seat.profileId!==id)return false;
+    if(!storageSet(PROFILE_KEY,receipt) || (seat && !storageSet(SEAT_KEY,seat)))return false;
+    if(others.has(id)){
+        const remaining=new Map(others);
+        remaining.delete(id);
+        if(!storageSet(archiveKey,[...remaining.values()]))return false;
+        others.delete(id);
+    }
+    if(seat)storageRemove(backupKey);
+    return true;
+}
 function storageRemove(key) { try { sessionStorage.removeItem(key); } catch { /* Storage unavailable. */ } }
 
 export function dispatchCommand(type, value = null, targetColor = null) {
@@ -672,7 +696,6 @@ async function startApp(shell) {
     const accessHost=shell.querySelector('#access-settings');
     const api=apiDefault;
     const initial=storageGet(PROFILE_KEY);
-    const archiveKey='tigger.otherSessions.v1';
     const saved=storageGet(archiveKey);
     const others=new Map((Array.isArray(saved)?saved:[]).filter(item=>item?.receipt?.profile?.profileId)
         .map(item=>[item.receipt.profile.profileId,item]));
@@ -736,12 +759,18 @@ async function startApp(shell) {
         stop();
         root.replaceChildren();
         say('Verifying profile…');
-        storageSet(PROFILE_KEY,receipt);
+        if(!others.has(receipt.profile?.profileId))storageSet(PROFILE_KEY,receipt);
         const result=await verifyProfile(api,receipt,verification.signal);
         if(selection!==profileEpoch)return;
         verification=null;
-        if(result.state==='pending'){
-            say('Profile verification is temporarily unavailable. Your saved seat has been kept.');
+        const id=receipt.profile?.profileId;
+        const restoring=others.has(id) || storageGet(SEAT_KEY+'.'+id);
+        const restoreFailed=result.receipt && restoring
+            && !restoreProfileSession(result.receipt,others);
+        if(result.state==='pending' || restoreFailed){
+            say(restoreFailed
+                ? 'Could not restore your session. Your saved seat is safe. Free up browser storage and retry.'
+                : 'Profile verification is temporarily unavailable. Your saved seat has been kept.');
             const retry=button(doc,'Retry verification',()=>selectProfile(receipt));
             root.replaceChildren(retry);
             retry.focus();
@@ -749,16 +778,12 @@ async function startApp(shell) {
         }
         pending=null;
         profile=result.receipt??null;
-        const id=receipt.profile?.profileId;
         if(profile){
-            const seat=others.get(id)?.seat??storageGet(SEAT_KEY+'.'+id);
-            if(seat?.profileId===id){
-                storageSet(SEAT_KEY,seat);
-                if(storageGet(SEAT_KEY)?.token===seat.token)storageRemove(SEAT_KEY+'.'+id);
-            }
-            storageSet(PROFILE_KEY,profile);
-        } else storageRemove(PROFILE_KEY);
-        if(others.delete(id))saveOthers();
+            if(!restoring)storageSet(PROFILE_KEY,profile);
+        } else {
+            storageRemove(PROFILE_KEY);
+            if(others.delete(id))saveOthers();
+        }
         access=loadAccessProfile(profile?.profile.profileId??null);
         refreshAccess();
         await show('lobby');

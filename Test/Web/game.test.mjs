@@ -680,3 +680,36 @@ test('resynchronization and accessibility changes do not repeat the victory anim
     assert.equal(podium().dataset.celebrate,'false');
     assert.equal(handle.mayLeave(),true);
 });
+
+test('archived profiles survive failed writes, refresh and isolated retries',async t=>{
+    const {restoreProfileSession}=await import('../../src/Web/static/game.js');
+    const previous=Object.getOwnPropertyDescriptor(globalThis,'sessionStorage');
+    t.after(()=>{if(previous)Object.defineProperty(globalThis,'sessionStorage',previous);else delete globalThis.sessionStorage;});
+    const profileKey='tigger.profileSession.v1',seatKey='tigger.roomSeat.v1',archiveKey='tigger.otherSessions.v1';
+    const entry=id=>({receipt:{profile:{profileId:id},token:'profile-'+id},seat:{profileId:id,token:'seat-'+id,code:'ROOM'+id}});
+    const a=entry('A'),b=entry('B');
+    for(const failed of [profileKey,seatKey,archiveKey]){
+        const data=new Map([[archiveKey,JSON.stringify([a,b])]]);
+        let blocked=failed;
+        Object.defineProperty(globalThis,'sessionStorage',{configurable:true,value:{
+            getItem:key=>data.get(key)??null,
+            setItem(key,value){if(key===blocked)throw Error('Quota exceeded');data.set(key,value);},
+            removeItem:key=>data.delete(key)
+        }});
+        const reload=()=>new Map(JSON.parse(data.get(archiveKey)).map(item=>[item.receipt.profile.profileId,item]));
+        const sessions=reload();
+        assert.equal(restoreProfileSession(a.receipt,sessions),false);
+        assert.deepEqual([...sessions.values()],[a,b]);
+        assert.deepEqual([...reload().values()],[a,b]);
+        blocked=null;
+        assert.equal(restoreProfileSession(a.receipt,reload()),true);
+        assert.deepEqual(JSON.parse(data.get(profileKey)),a.receipt);
+        assert.deepEqual(JSON.parse(data.get(seatKey)),a.seat);
+        assert.deepEqual([...reload().values()],[b]);
+        data.delete(seatKey);data.delete(profileKey);
+        assert.equal(restoreProfileSession(b.receipt,reload()),true);
+        assert.deepEqual(JSON.parse(data.get(seatKey)),b.seat);
+        assert.deepEqual(JSON.parse(data.get(profileKey)),b.receipt);
+        assert.equal(reload().size,0);
+    }
+});
