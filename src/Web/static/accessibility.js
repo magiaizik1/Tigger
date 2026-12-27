@@ -596,18 +596,54 @@ function currentAnswerFeedback(snapshot, events) {
     return !!(sameOccurrence && !prior.requiresAck && prior.question?.id === answer.questionId);
 }
 
-function stateText(snapshot, answerFeedback = false) {
+// Online instructions come from the same permissions as the game controls,
+// never from remote notice text or the nominal turn owner alone.
+function onlinePermissions(snapshot, online) {
+    if (!online) return null;
+    const actor = snapshot.pending?.actor ?? snapshot.activePlayer;
+    const authorized = online.connected === true && actor === online.seatColor
+        && !!online.profileId && snapshot.players?.some(person => person.color === actor
+            && person.kind === 'HUMAN' && person.profileId === online.profileId)
+        && !snapshot.paused && !snapshot.abandoned && snapshot.phase !== 'GAME_FINISHED';
+    return {actor, authorized, connected: online.connected === true,
+        can: type => !!authorized && (snapshot.allowedCommands || []).includes(type)
+            && online.canCommand?.(type) === true};
+}
+
+// Notices mix outcomes and imperatives. Only explicitly understood outcome
+// sentences are replayed online; unknown server text is not a trusted instruction.
+function onlineNotice(message) {
+    const outcomes = [
+        'Third consecutive six: turn cancelled.', 'The special roll has no legal moves.',
+        'No opponent has an eligible token.', 'The surprise ends without movement.',
+        'The selected opponent has no eligible tokens.', 'The question bank is unavailable.',
+        'No question is available at this level.',
+        'The movement effect could not be applied.', 'The token remains in its current position.',
+        'Surprise: the token goes directly to finish.', 'Surprise: the token returns to its castle.',
+        'Surprise: an immediate UltraBoost turn is queued.'
+    ];
+    const text = typeof message === 'string' ? message : '';
+    const result = outcomes.filter(sentence => text.includes(sentence));
+    if (text.includes('Surprise: choose an opponent to move backward.')) result.push('Surprise: an opponent may move backward.');
+    if (text.includes('Surprise: move backward up to three steps.')) result.push('Surprise: a backward movement effect.');
+    if (text.includes('Surprise: your next turn will be skipped.')) result.push('Surprise: the affected player will skip their next turn.');
+    return result.join(' ');
+}
+function stateText(snapshot, answerFeedback = false, permissions = null) {
     if (snapshot.abandoned) return 'Game abandoned.';
     if (snapshot.phase === 'GAME_FINISHED' || snapshot.ranking?.length === snapshot.players?.length && snapshot.ranking?.length) {
         return 'Game finished. ' + (snapshot.ranking || []).map((color, i) => `Place ${i + 1}: ${player(snapshot, color)}`).join('. ');
     }
     if (snapshot.paused) return 'Game paused.';
-    const active = player(snapshot, snapshot.activePlayer);
-    const parts = active ? [`Current player: ${active}.`] : [];
+    if (permissions && !permissions.connected) return 'Connection unavailable. Waiting for current game state.';
+    const active = player(snapshot, permissions?.actor ?? snapshot.activePlayer);
+    const parts = active ? [permissions && !permissions.authorized
+        ? `Waiting for ${active}.` : `Current player: ${active}.`] : [];
+    const can = type => !permissions || permissions.can(type);
     if (snapshot.roll) {
         parts.push(`Dice: ${snapshot.roll.regular}` + (snapshot.roll.multiplier != null ? `, multiplier ${snapshot.roll.multiplier}` : '') + '.');
     }
-    if (snapshot.pending?.question) parts.push(questionText(snapshot.pending.question));
+    if (snapshot.pending?.question && can('ANSWER')) parts.push(questionText(snapshot.pending.question));
     if (answerFeedback && typeof snapshot.lastAnswer?.correct === 'boolean') {
         parts.push(answerText(snapshot.lastAnswer));
     }
@@ -617,36 +653,57 @@ function stateText(snapshot, answerFeedback = false) {
         SELECT_OPPONENT: 'Choose an opponent.', OPPONENT_ROLL: 'Roll for the opponent.',
         SELECT_OPPONENT_TOKEN: 'Choose an opponent token.', ACK: 'Continue.'
     };
-    const instructions = (snapshot.allowedCommands || []).filter(command => Object.hasOwn(commands, command)).map(command => commands[command]);
+    const instructions = (snapshot.allowedCommands || []).filter(command => Object.hasOwn(commands, command) && can(command)).map(command => commands[command]);
     if (instructions.length) parts.push(instructions.join(' '));
-    else if (!snapshot.pending?.question && snapshot.phase) {
+    else if (permissions?.authorized) parts.push('Waiting for the current action to finish.');
+    else if (!permissions && !snapshot.pending?.question && snapshot.phase) {
         parts.push('Phase: ' + snapshot.phase.replaceAll('_', ' ').toLowerCase() + '.');
     }
-    if (snapshot.legalMoves?.length) {
+    if (snapshot.legalMoves?.length && can('SELECT_TOKEN')) {
         parts.push('Available tokens: ' + [...new Set(snapshot.legalMoves.map(move => move.tokenId))].join(', ') + '.');
     }
-    if (snapshot.notice) parts.push(snapshot.notice);
+    if (permissions?.can('SELECT_OPPONENT_TOKEN') && snapshot.pending?.eligibleTokenIds?.length)
+        parts.push('Available opponent tokens: ' + snapshot.pending.eligibleTokenIds.join(', ') + '.');
+    if (permissions?.can('SELECT_OPPONENT') && snapshot.pending?.opponents?.length)
+        parts.push('Available opponents: ' + snapshot.pending.opponents.map(color => player(snapshot, color)).join(', ') + '.');
+    if (snapshot.notice) parts.push(permissions ? onlineNotice(snapshot.notice) : snapshot.notice);
     return parts.filter(Boolean).join(' ');
 }
-function eventText(snapshot, event) {
+function eventText(snapshot, event, permissions) {
     switch (event.kind) {
         case 'TURN_CHANGED': return `Turn: ${player(snapshot, event.actor)}.`;
         case 'QUESTION_SHOWN':
             return snapshot.pending?.question?.id === event.questionId
-                ? questionText(snapshot.pending.question) : 'A question was presented.';
+                && (!permissions || (permissions.can('ANSWER') && event.actor === permissions.actor
+                    && event.eventId === snapshot.pending.eventId))
+                ? questionText(snapshot.pending.question)
+                : event.actor ? `A question was presented to ${player(snapshot, event.actor)}.` : 'A question was presented.';
         case 'ANSWERED': return answerText(event.answer);
         case 'PAUSED': return 'Game paused.';
         case 'RESUMED': return 'Game resumed.';
         case 'GAME_FINISHED': return stateText(snapshot);
         case 'ABANDONED': return 'Game abandoned.';
-        default: return typeof event.message === 'string' ? event.message : '';
+        default:
+            if (!permissions) return typeof event.message === 'string' ? event.message : '';
+            switch (event.kind) {
+                case 'DICE': {
+                    const result = snapshot.lastRoll?.eventId === event.eventId ? snapshot.lastRoll.roll?.regular : null;
+                    return `${player(snapshot, event.actor) || 'A player'} rolled the dice${result != null ? ': ' + result : ''}.`;
+                }
+                case 'MOVE': return event.tokenId == null ? 'A token moved.' : `Token ${event.tokenId} moved.`;
+                case 'CAPTURE': return event.tokenId == null ? 'A token was captured.' : `Token ${event.tokenId} captured.`;
+                case 'FINISH_TOKEN': return 'Token finished.';
+                case 'SURPRISE': return onlineNotice(event.message) || 'A surprise was triggered.';
+                case 'NOTICE': return onlineNotice(event.message) || 'Game status updated.';
+                default: return '';
+            }
     }
 }
 
 // Initial/reconnected snapshots announce current state, not the entire replay.
 // Each subsequent authoritative event is consumed at most once; timer-only updates
 // never enter the state signature. Gap recovery uses the latest state and last answer.
-export function onAccessibleSnapshot(snapshot, events = []) {
+export function onAccessibleSnapshot(snapshot, events = [], {announcement, online} = {}) {
     if (!activeRoot || !snapshot?.gameId || !Number.isSafeInteger(snapshot.version)) return;
     if (boundGameId !== undefined && snapshot.gameId !== boundGameId) return;
     if (retiredGames.has(snapshot.gameId)) return;
@@ -667,9 +724,10 @@ export function onAccessibleSnapshot(snapshot, events = []) {
     const answerFeedback = currentAnswerFeedback(snapshot, received);
     const unanswered = snapshot.pending?.question && !snapshot.pending.requiresAck;
     const answerAllowed = !unanswered && (!snapshot.pending?.requiresAck || answerFeedback);
-    const state = stateText(snapshot, answerFeedback);
+    const permissions = onlinePermissions(snapshot, online);
+    const state = stateText(snapshot, answerFeedback, permissions);
     const stateChanged = state !== lastState;
-    const messages = [];
+    const messages = typeof announcement === 'string' && announcement.trim() ? [announcement] : [];
     let cue;
     let correct;
     for (const event of received) {
@@ -679,7 +737,7 @@ export function onAccessibleSnapshot(snapshot, events = []) {
         if (event.kind === 'ANSWERED' && (!answerAllowed
             || event.eventId !== snapshot.lastAnswerEventId
             || !sameAnswer(event.answer, snapshot.lastAnswer))) continue;
-        const message = eventText(snapshot, event);
+        const message = eventText(snapshot, event, permissions);
         if (message) messages.push(message);
         if (event.kind === 'ANSWERED' && typeof event.answer?.correct === 'boolean') {
             correct = event.answer.correct;
