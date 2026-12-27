@@ -29,6 +29,11 @@ java -version
 java -jar TIGGER.jar
 ```
 
+On desktops with a Java 21 JAR file association, double-click the JAR in the extracted
+folder to open the application. If nothing opens, use the terminal commands above
+to see the startup error; verify the Java version and that all three dependency
+JARs remain in the adjacent `lib/` folder. Do not launch from inside the ZIP.
+
 Use the actual JAR filename if the release uses a different name. Launch from the
 same working directory each time so the game history is read from the same file.
 The application entry point is `Controller.Main`.
@@ -59,7 +64,10 @@ Open the address printed by the launcher. **Play Online** in the desktop menu
 starts the localhost server and opens that address. For two devices on the same
 trusted private LAN, start the server with `--host` set to the host computer's
 private LAN address; open the printed address on each device and join a room
-using its code. Do not expose the development HTTP listener directly to the
+using its code or the invitation link generated in the lobby. Keep the host process
+running while the other players connect. Each player registers/selects their own
+profile and chooses an unused seat. If a connection drops, use Reconnect rather
+than creating another seat. Do not expose the development HTTP listener directly to the
 public internet; external deployments require a secure HTTPS proxy.
 
 The desktop stores its bonus profiles, preferences, learning history,
@@ -93,6 +101,36 @@ restore the same identity and state paused; use **Replay** for read-only frames
 without changing history, analytics or achievements. A completed game cannot
 be resumed. Tutor explanations are available only after the confirmed answer,
 and learning reports and practice operate on a selected profile.
+
+### Accessibility and learning
+
+Open **Accessibility** from the start screen, profile or game menu. Select text
+size (100–200%), board size (100–200%), Standard/Protan/Deutan/Tritan/Monochrome
+color mode, high contrast, keyboard hints, reduced motion and optional narration
+or sound. Use Tab/Shift+Tab to move between controls, Enter/Space to activate
+a focused button and the board's arrow keys to choose legal tokens on desktop.
+The Web board provides individually focusable legal token buttons. Zoomed boards
+scroll independently of the action controls. Settings are saved per profile in
+the browser; the desktop saves its accessibility preferences locally.
+
+Narration uses an available English system voice (Windows System.Speech, macOS
+`say`, or eSpeak on Linux) or the browser's speech synthesis. It is optional and
+requires no external speech API. If a voice or sound device is unavailable, use
+the on-screen prompts and accessible labels; gameplay must remain possible.
+Disable narration or navigate away to stop reading. Reduced motion shows settled
+dice faces without animation.
+
+**Practice** uses selected course topics; **Tutorial** uses an isolated demo with
+Back and Skip controls; neither is a real ranked game. Tutor explanations follow
+confirmed answers and cite the bundled course corpus. The default offline tutor
+does not require an API key. Learning reports and achievements belong to the
+selected profile. Admin suggestions are drafts: an authenticated administrator
+must review/edit and explicitly approve them before they enter the question bank.
+
+In browser results, Replay requires a confirmed save for the exact finished game
+version. Navigate First/Previous/Next/Last and Back to results. Replay controls
+never send game commands. An unconfirmed or failed save must be retried; the final
+ranking alone does not establish durable storage.
 
 ### Difficulty and movement
 

@@ -400,3 +400,71 @@ test('room failure discards bracket only after the tournament endpoint confirms 
         assert.equal(clock.count(),0);
     } finally {handle?.destroy();clock.restore();}
 });
+
+test('profile avatar and token style preview, save and remount use the server receipt',async()=>{
+    const f=fixture();let profile=player(1), writes=0, received;
+    const token='a'.repeat(48);
+    const api={getProfileSession:()=>({profile,token}),async request(path,method,body){
+        if(path==='/api/profile'&&method==='PUT'){
+            assert.equal(body.profileId,profile.profileId);
+            assert.equal(body.avatarId,'fox');assert.equal(body.tokenStyle,'ring');
+            profile={...profile,...body};writes++;return profile;
+        }
+        if(path==='/api/profile')return profile;
+        if(path==='/api/topics')return topics;
+        if(path==='/api/profile/achievements')return [];
+        throw Error('unexpected '+path);
+    }};
+    const {mountProfile}=await import('../../src/Web/static/extras.js');
+    let handle=mountProfile(f.root,api,r=>{received=r;});
+    try{
+        await f.settle();
+        const avatar=f.root.querySelectorAll('select').find(n=>n.name==='avatarId');
+        const style=f.root.querySelectorAll('select').find(n=>n.name==='tokenStyle');
+        avatar.value='fox';style.value='ring';await avatar.fire('change');await style.fire('change');
+        assert.match(f.root.textContent,/Fox.*Ring/i);
+        await f.click('Save changes');assert.equal(writes,1);assert.equal(received.profile.avatarId,'fox');
+        handle.destroy();handle=mountProfile(f.root,api);await f.settle();
+        assert.equal(f.root.querySelectorAll('select').find(n=>n.name==='tokenStyle').value,'ring');
+    }finally{handle.destroy();}
+});
+
+test('tutorial back and skip use only the isolated demo endpoints',async()=>{
+    const f=fixture(),profile=player(1),calls=[];let version=0;
+    const receipt=step=>({tutorialId:uuid(99),state:{step,instruction:'Demo only',completed:step==='ACCESSIBILITY'},
+        demoSnapshot:{gameId:uuid(101),version:version++,difficulty:'EASY',players:[],cells:[],tokens:[],legalMoves:[],allowedCommands:[],ranking:[]}});
+    const api={async request(path,method,body){
+        calls.push(path);
+        if(path==='/api/profile')return profile;
+        if(path==='/api/tutorial/start')return receipt('ROLL');
+        if(path==='/api/tutorial/step'){
+            assert.equal(body.tutorialId,uuid(99));assert.equal(body.command,null);
+            return receipt(body.navigation==='BACK'?'SETUP':'ACCESSIBILITY');
+        }
+        throw Error('unexpected '+path);
+    }};
+    const handle=mountTutorial(f.root,api);
+    try{
+        await f.settle();await f.click('Start tutorial');await f.click('Back');
+        assert.match(f.root.textContent,/Step 1 of 9/);
+        await f.click('Skip tutorial');assert.match(f.root.textContent,/Tutorial ended/);
+        assert.deepEqual(calls,['/api/profile','/api/tutorial/start','/api/tutorial/step','/api/tutorial/step']);
+    }finally{handle.destroy();}
+});
+
+for(const count of [5,8])test('tournament renders authoritative entrants and bye for '+count+' players',async()=>{
+    const f=fixture(),clock=fakeTimers(),entrants=Array.from({length:count},(_,i)=>player(i+1));
+    const value=tournament(entrants);
+    value.matches=Array.from({length:Math.floor(count/2)},(_,i)=>({
+        matchId:uuid(30+i),profileIds:[entrants[2*i].profileId,entrants[2*i+1].profileId],
+        gameId:null,roomCode:null,ranking:[],finished:false}));
+    if(count===5)value.matches.push({matchId:uuid(50),profileIds:[entrants[4].profileId],gameId:null,
+        roomCode:null,ranking:[entrants[4].profileId],finished:true});
+    let handle;
+    try{
+        handle=await openTournament(f,{async request(path){return path==='/api/profile'?entrants[0]:value;}});
+        assert.match(f.root.textContent,new RegExp('Entrants \\('+count+'/8\\)'));
+        if(count===5)assert.match(f.root.textContent,/Bye.*Player 5/);
+        else assert.doesNotMatch(f.root.textContent,/Bye/);
+    }finally{handle?.destroy();clock.restore();}
+});

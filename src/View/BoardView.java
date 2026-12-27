@@ -6,6 +6,7 @@ import Model.BonusContracts.CellDto;
 import Model.BonusContracts.CommandType;
 import Model.BonusContracts.GameSnapshot;
 import Model.BonusContracts.MoveDto;
+import Model.BonusContracts.PlayerDto;
 import Model.BonusContracts.TokenDto;
 import Model.Game;
 import Model.GameStateListener;
@@ -39,6 +40,7 @@ import java.awt.event.HierarchyEvent;
 import java.awt.event.ActionEvent;
 import java.awt.event.KeyEvent;
 import java.awt.geom.Path2D;
+import java.awt.geom.Line2D;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 
@@ -1206,7 +1208,25 @@ public class BoardView extends JPanel implements GameStateListener {
                 && dtoSnapshot.pending() != null) {
             ids.addAll(dtoSnapshot.pending().eligibleTokenIds());
         }
+        ids.removeIf(id -> dtoSnapshot.tokens().stream().noneMatch(token ->
+                token.tokenId() == id && token.state() != Model.TokenState.FINISHED));
         return ids;
+    }
+
+    private static String avatar(PlayerDto player) {
+        if (player == null) return "default";
+        return switch (player.avatarId()) {
+            case "tiger", "fox", "owl", "panda", "rabbit", "koala", "cat" -> player.avatarId();
+            default -> "default";
+        };
+    }
+
+    private static String style(PlayerDto player) {
+        if (player == null) return "default";
+        return switch (player.tokenStyle()) {
+            case "star", "diamond", "ring", "stripe", "shield" -> player.tokenStyle();
+            default -> "default";
+        };
     }
 
     private void describeSnapshot() {
@@ -1217,6 +1237,10 @@ public class BoardView extends JPanel implements GameStateListener {
             text += ". Legal token IDs: " + snapshotEligibleIds()
                     + ". Use left/right arrows and Enter to choose.";
             if (previewTokenId != null) text += " Preview token " + previewTokenId;
+        }
+        for (PlayerDto player : dtoSnapshot.players()) {
+            text += ". " + player.name() + " (" + player.color() + "), avatar " + avatar(player)
+                    + ", token style " + style(player);
         }
         getAccessibleContext().setAccessibleDescription(text);
         setToolTipText(text);
@@ -1269,6 +1293,8 @@ public class BoardView extends JPanel implements GameStateListener {
         tokenHitAreas.clear();
         Map<BoardPosition, Point2D> centers = new HashMap<>();
         Set<Integer> eligible = snapshotEligibleIds();
+        Map<PlayerColor, PlayerDto> players = new EnumMap<>(PlayerColor.class);
+        for (PlayerDto player : dtoSnapshot.players()) players.put(player.color(), player);
         for (PlayerColor color : PlayerColor.values()) {
             boolean easy = dtoSnapshot.difficulty() == Difficulty.EASY;
             boolean left = easy ? color == PlayerColor.RED || color == PlayerColor.GREEN
@@ -1277,30 +1303,51 @@ public class BoardView extends JPanel implements GameStateListener {
                     : color == PlayerColor.RED || color == PlayerColor.GREEN;
             double cx = x0 + side / 2 + (left ? -5 : 5) * unit;
             double cy = y0 + side / 2 + (top ? -5 : 5) * unit;
-            Rectangle2D castle = new Rectangle2D.Double(cx - 2.15 * unit, cy - 2.15 * unit, 4.3 * unit, 4.3 * unit);
+            Rectangle2D castle = new Rectangle2D.Double(cx - 2.35 * unit, cy - 2.35 * unit, 4.7 * unit, 4.7 * unit);
             Color seat = accessibleColor(color);
-            g.setColor(new Color(seat.getRed(), seat.getGreen(), seat.getBlue(), 65)); g.fill(castle);
-            boolean active = dtoSnapshot.activePlayer() == color;
-            g.setColor(active ? GOLD : seat);
+            g.setColor(accessProfile.highContrast() ? Color.BLACK : seat); g.fill(castle);
+            boolean active = !readOnly && !dtoSnapshot.paused() && !dtoSnapshot.abandoned()
+                    && dtoSnapshot.phase() != Model.TurnPhase.GAME_FINISHED
+                    && (dtoSnapshot.pending() == null ? dtoSnapshot.activePlayer() : dtoSnapshot.pending().actor()) == color;
+            g.setColor(active ? GOLD : accessProfile.highContrast() ? Color.WHITE : darkColor(color));
             g.setStroke(new BasicStroke(active ? (float)(2.5 + (accessProfile.reducedMotion() ? 0 : .7 * Math.sin(pulsePhase))) : 1.5f));
             g.draw(castle);
             g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, Math.max(10, (int)(unit * .38))));
-            g.setColor(accessProfile.highContrast() ? Color.WHITE : INK);
-            drawCenteredText(g, color.name(), new Point2D.Double(cx, cy - 1.55 * unit));
+            g.setColor(accessProfile.highContrast() ? Color.WHITE : contrast(seat));
+            PlayerDto player = players.get(color);
+            String caption = (active ? "TURN: " : "") + color.name();
+            drawCenteredText(g, caption, new Point2D.Double(cx, cy - 1.79 * unit));
+            String name = player == null ? "Not playing" : player.name();
+            while (g.getFontMetrics().stringWidth(name) > 4.15 * unit && name.length() > 2) {
+                name = name.substring(0, name.offsetByCodePoints(0, name.codePointCount(0, name.length()) - 1));
+            }
+            drawCenteredText(g, name, new Point2D.Double(cx, cy + 1.48 * unit));
+            if (player != null && !avatar(player).equals("default")) {
+                drawCenteredText(g, avatar(player), new Point2D.Double(cx, cy + 1.94 * unit));
+            }
+            for (int slot = 0; slot < 4; slot++) {
+                double sx = cx + (slot % 2 == 0 ? -.8 : .8) * unit;
+                double sy = cy + (slot / 2 == 0 ? -.8 : .8) * unit;
+                g.setColor(accessProfile.highContrast() ? Color.WHITE : contrast(seat));
+                g.setStroke(new BasicStroke(1));
+                g.draw(new Ellipse2D.Double(sx-.36*unit,sy-.36*unit,.72*unit,.72*unit));
+            }
         }
         for (CellDto cell : dtoSnapshot.cells()) {
             Rectangle2D rect = new Rectangle2D.Double(x0 + cell.x() * side, y0 + cell.y() * side,
                     cell.w() * side, cell.h() * side);
             centers.put(new BoardPosition(cell.pathId(), cell.index()), new Point2D.Double(rect.getCenterX(), rect.getCenterY()));
             if (dtoSnapshot.difficulty() == Difficulty.HARD && cell.pathId().startsWith("HOME_") && cell.index() == 5) continue;
-            Color fill = cell.owner() != null ? accessibleColor(cell.owner()) : switch (cell.type()) {
-                case QUESTION -> new Color(255, 224, 138);
-                case SURPRISE -> new Color(201, 181, 245);
+            Color fill = accessProfile.highContrast() ? new Color(32,32,32) : switch (cell.type()) {
+                case QUESTION -> questionColor(cell.questionDifficulty());
+                case SAFE -> SAFE_TILE;
+                case SURPRISE -> SURPRISE_TILE;
+                case START, ARROW, HOME -> cell.owner() == null ? NORMAL_CELL : accessibleColor(cell.owner());
                 default -> NORMAL_CELL;
             };
             g.setColor(fill); g.fill(rect);
             g.setStroke(new BasicStroke(1));
-            g.setColor(accessProfile.highContrast() ? Color.BLACK : CELL_BORDER); g.draw(rect);
+            g.setColor(accessProfile.highContrast() ? Color.WHITE : CELL_BORDER); g.draw(rect);
             String mark = switch (cell.type()) {
                 case QUESTION -> "?" + cell.questionDifficulty().name().charAt(0);
                 case SAFE -> "★";
@@ -1323,7 +1370,11 @@ public class BoardView extends JPanel implements GameStateListener {
             for (int i = 0; i < 4; i++) {
                 Path2D triangle = new Path2D.Double();
                 triangle.moveTo(cx,cy); triangle.lineTo(xs[i],ys[i]); triangle.lineTo(xs[(i+1)%4],ys[(i+1)%4]); triangle.closePath();
-                g.setColor(accessibleColor(order[i])); g.fill(triangle); g.setColor(INK); g.draw(triangle);
+                Color fill = accessProfile.highContrast() ? Color.BLACK : accessibleColor(order[i]);
+                g.setColor(fill); g.fill(triangle); g.setColor(contrast(fill)); g.draw(triangle);
+                g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, Math.max(9, (int)(unit*.4))));
+                drawCenteredText(g, order[i].name().substring(0,1), new Point2D.Double(
+                        (cx+xs[i]+xs[(i+1)%4])/3, (cy+ys[i]+ys[(i+1)%4])/3));
             }
         }
         if (previewTokenId != null && eligible.contains(previewTokenId)) {
@@ -1349,6 +1400,7 @@ public class BoardView extends JPanel implements GameStateListener {
             Shape shape = tokenShape(token.owner(), cx, cy, r);
             Color color = accessibleColor(token.owner());
             g.setColor(color); g.fill(shape);
+            drawSnapshotTokenStyle(g, shape, style(players.get(token.owner())), cx, cy, r, contrast(color));
             g.setStroke(new BasicStroke(eligible.contains(token.tokenId()) && isEnabled() ? 3 : 1.4f));
             g.setColor(eligible.contains(token.tokenId()) && isEnabled() ? GOLD : contrast(color)); g.draw(shape);
             if (Objects.equals(selectedTokenId, token.tokenId()) || Objects.equals(previewTokenId, token.tokenId())) {
@@ -1357,9 +1409,54 @@ public class BoardView extends JPanel implements GameStateListener {
             }
             g.setColor(contrast(color));
             g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, Math.max(8, (int)(unit*.25))));
-            drawCenteredText(g, token.owner().name().substring(0,1) + number, new Point2D.Double(cx,cy));
+            String label = token.owner().name().substring(0,1) + number;
+            if (!style(players.get(token.owner())).equals("default")) {
+                double labelWidth = g.getFontMetrics().stringWidth(label) + 2;
+                Graphics2D labelBackground = (Graphics2D) g.create();
+                try {
+                    labelBackground.clip(shape);
+                    labelBackground.setColor(color);
+                    labelBackground.fill(new Rectangle2D.Double(cx-labelWidth/2,
+                            cy-g.getFontMetrics().getHeight()/2.0,labelWidth,g.getFontMetrics().getHeight()));
+                } finally { labelBackground.dispose(); }
+                g.setColor(contrast(color));
+            }
+            drawCenteredText(g, label, new Point2D.Double(cx,cy));
             if (eligible.contains(token.tokenId()) && isEnabled() && !readOnly) tokenHitAreas.put(token.tokenId(), shape);
         }
+    }
+
+    private static void drawSnapshotTokenStyle(Graphics2D g, Shape shape, String style,
+                                               double x, double y, double r, Color ink) {
+        if (style.equals("default")) return;
+        Graphics2D pattern = (Graphics2D) g.create();
+        try {
+            pattern.clip(shape);
+            pattern.setColor(ink);
+            pattern.setStroke(new BasicStroke(Math.max(1f, (float)(r*.13))));
+            switch (style) {
+                case "ring" -> pattern.draw(new Ellipse2D.Double(x-r*.75,y-r*.75,r*1.5,r*1.5));
+                case "stripe" -> {
+                    for (int i = -2; i <= 2; i++) {
+                        double offset = i*r*.72;
+                        pattern.draw(new Line2D.Double(x-r+offset,y+r,x+r+offset,y-r));
+                    }
+                }
+                case "star", "diamond", "shield" -> {
+                    Path2D mark = new Path2D.Double();
+                    int points = style.equals("star") ? 10 : style.equals("diamond") ? 4 : 5;
+                    for (int i = 0; i < points; i++) {
+                        double angle = -Math.PI/2 + i*2*Math.PI/points;
+                        double radius = r*.83*(style.equals("star") && i%2==1 ? .48 : 1);
+                        double px = x+Math.cos(angle)*radius, py = y+Math.sin(angle)*radius;
+                        if (i==0) mark.moveTo(px,py); else mark.lineTo(px,py);
+                    }
+                    mark.closePath();
+                    pattern.draw(mark);
+                }
+                default -> { }
+            }
+        } finally { pattern.dispose(); }
     }
 
     private Shape tokenShape(PlayerColor color, double x, double y, double r) {

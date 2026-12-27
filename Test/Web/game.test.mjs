@@ -102,15 +102,15 @@ const game=(version=1,more={})=>({gameId:'game-1',version,difficulty:'EASY',play
 const room=(version=1,more={})=>({code:'ABC123',roomVersion:version,started:true,game:game(version),
     pauseVotes:[],recentEvents:[],...more});
 let root, handle, calls, poll, response;
-function mount(snapshot=room()){
+function mount(snapshot=room(), options={}, overrides={}){
     const api={
         async request(path,method,body,token){calls.push({path,method,body,token});return response(path,body);},
         pollRoom(code,token,rv,gv,callback,signal){
             poll={code,token,rv,gv,callback,signal};
             return new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}));
-        }
+        },...overrides
     };
-    handle=mountGame(root,{code:'ABC123',token:'seat-token',color:'RED',room:snapshot},api,access);
+    handle=mountGame(root,{code:'ABC123',token:'seat-token',color:'RED',room:snapshot},api,access,options);
     return handle;
 }
 beforeEach(()=>{
@@ -212,15 +212,15 @@ test('invalid reconnect response keeps the existing poll and valid state', async
 test('valid reconnect replaces the poll and resets its version cursors', async()=>{
     mount(room(5));
     const original=poll;
-    response=()=>room(2,{game:game(2,{activePlayer:'BLUE'})});
+    response=()=>room(6,{game:game(6,{activePlayer:'BLUE'})});
     descendants(root).find(node=>node.dataset.focusKey==='reconnect').emit('click');
     await new Promise(resolve=>setImmediate(resolve));
     assert.equal(original.signal.aborted,true);
     assert.notEqual(poll,original);
-    assert.equal(poll.rv,2);
-    assert.equal(poll.gv,2);
+    assert.equal(poll.rv,6);
+    assert.equal(poll.gv,6);
     assert.equal(original.callback(room(99)),false);
-    assert.equal(poll.callback(room(3)),true);
+    assert.equal(poll.callback(room(7)),true);
     assert.match(root.textContent,/Magi/);
 });
 
@@ -269,10 +269,10 @@ test('accessibility failures do not prevent acceptance or replacing the reconnec
     const query=root.querySelector;
     root.querySelector=function(selector){if(selector==='[data-access-live]')throw new Error('Accessibility unavailable');return query.call(this,selector);};
     try{
-        response=()=>room(1);
+        response=()=>room(3);
         descendants(root).find(node=>node.dataset.focusKey==='reconnect').emit('click');
         await new Promise(resolve=>setImmediate(resolve));
-        assert.equal(old.signal.aborted,true);assert.equal(poll.gv,1);
+        assert.equal(old.signal.aborted,true);assert.equal(poll.gv,3);
         assert.match(root.textContent,/Reconnected/);
     }finally{root.querySelector=query;delete live.textContent;}
 });
@@ -301,7 +301,7 @@ test('final DOM update failure rolls back the live controls and focus and keeps 
     const original=sidebar.replaceChild;
     let injected=false;
     sidebar.replaceChild=function(next,prior){
-        if(!injected && next.className==='dice-panel'){injected=true;throw new Error('DOM commit failed');}
+        if(!injected && next.className==='game-actions'){injected=true;throw new Error('DOM commit failed');}
         return original.call(this,next,prior);
     };
     try{
@@ -314,4 +314,152 @@ test('final DOM update failure rolls back the live controls and focus and keeps 
     assert.match(root.textContent,/Magi/);
     assert.equal(await dispatchCommand('ROLL'),true);
     assert.equal(calls[0].body.expectedVersion,1);
+});
+
+const findButton = label => descendants(root).find(n=>n.tagName==='BUTTON' && n.textContent===label);
+const rollDto={regular:5,multiplier:null,kind:'NORMAL',commonSteps:5,homeSteps:5};
+const lastRoll=(version,eventId='dice-1')=>({version,eventId,actor:'RED',commandType:'ROLL',diceDifficulty:'EASY',roll:rollDto});
+const status=(version,state)=>({gameId:'game-1',version,state});
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+
+test('clock advances without snapshots, freezes on pause and clears on destruction',async()=>{
+    let now=0, interval, cleared=false;
+    mount(room(),{now:()=>now,setInterval:fn=>{interval=fn;return 42;},clearInterval:id=>{assert.equal(id,42);cleared=true;}});
+    now=5300; interval();
+    assert.equal(descendants(root).find(n=>n.className==='game-timer').textContent,'0:05');
+    assert.equal(poll.callback(room(2,{game:game(2,{paused:true,elapsedMillis:5300})})),true);
+    now=11000;interval();
+    assert.equal(descendants(root).find(n=>n.className==='game-timer').textContent,'0:05');
+    handle.destroy();assert.equal(cleared,true);
+});
+test('same-version permissions remove board callbacks and bot seats cannot take a turn',async()=>{
+    const move={tokenId:1,path:[],destination:null,destinationState:'FINISHED'};
+    const tokenDto={tokenId:1,owner:'RED',state:'CASTLE',pathId:null,index:null,x:.2,y:.2};
+    const selecting={phase:'WAITING_FOR_SELECTION',allowedCommands:['SELECT_TOKEN'],legalMoves:[move],tokens:[tokenDto]};
+    mount(room(1,{game:game(1,selecting)}));await modulesReady();
+    const prior=descendants(root).find(n=>n.dataset.tokenId==='1');assert.equal(prior.disabled,false);
+    assert.equal(poll.callback(room(2,{game:game(1,{...selecting,players:[{...RED,kind:'BOT'},BLUE]})})),true);
+    const current=descendants(root).find(n=>n.dataset.tokenId==='1');assert.equal(current.disabled,true);
+    assert.equal(current.dataset.focusKey,undefined);prior.emit('click');current.emit('click');
+    assert.equal(calls.length,0);
+});
+test('dice survives a turn without legal roll and rejects older event evidence',async()=>{
+    mount(room(2,{game:game(2,{lastRoll:lastRoll(1),roll:null})}));await modulesReady();
+    assert.match(root.textContent,/Regular die: 5/);
+    assert.equal(poll.callback(room(3,{game:game(3,{lastRoll:lastRoll(1),roll:null,activePlayer:'BLUE'})})),true);
+    assert.match(root.textContent,/Last roll: RED/);
+    assert.equal(poll.callback(room(4,{game:game(4,{lastRoll:null})})),false);
+});
+test('stale reconnect cannot roll back accepted state',async()=>{
+    mount(room(5,{game:game(5,{activePlayer:'BLUE'})}));
+    const prior=poll; response=()=>room(3);
+    findButton('Resynchronize').emit('click');await tick();
+    assert.equal(poll,prior);assert.equal(await dispatchCommand('ROLL'),false);
+});
+test('replay requires same-version durable success, cancels stale frames and cannot submit commands',async()=>{
+    const finished={phase:'GAME_FINISHED',ranking:['RED','BLUE'],allowedCommands:[]};
+    let requests=[];
+    mount(room(3,{game:game(3,{...finished,saveStatus:status(3,'PENDING')})}),{},
+        {replayFrame(code,token,index,{signal}){return new Promise(resolve=>requests.push({index,signal,resolve}));}});
+    await modulesReady();assert.equal(findButton('Replay').disabled,true);
+    assert.equal(poll.callback(room(4,{game:game(3,{...finished,saveStatus:status(3,'SUCCESS')})})),true);
+    assert.equal(findButton('Replay').disabled,false);
+    findButton('Replay').emit('click');assert.equal(requests.length,1);
+    findButton('Last').emit('click');assert.equal(requests[0].signal.aborted,true);
+    const page=i=>({gameId:'game-1',version:3,frameCount:4,index:i,frames:[game(i)]});
+    requests[1].resolve(page(3));await tick();requests[0].resolve(page(0));await tick();
+    assert.match(root.textContent,/Frame 4 of 4/);
+    assert.equal(await dispatchCommand('ROLL'),false);assert.equal(calls.length,0);
+    findButton('Back to results').emit('click');assert.equal(requests[1].signal.aborted,true);
+    assert.equal(poll.callback(room(5,{game:game(3,{...finished,saveStatus:status(3,'ERROR')})})),true);
+    assert.equal(findButton('Replay').disabled,true);
+    assert.match(root.textContent,/Save failed/);
+});
+
+
+test('authenticated reconnect resets room cursor after restart without regressing game versions',async()=>{
+    mount(room(27,{game:game(0)}));await modulesReady();
+    const original=poll;
+    const restored=room(10,{game:game(1,{activePlayer:'BLUE',saveStatus:status(1,'PENDING')})});
+    assert.equal(original.callback(restored),false,'ordinary polling cannot reset the room cursor');
+    response=()=>restored;
+    findButton('Resynchronize').emit('click');await tick();
+    assert.equal(calls[0].path,'/api/rooms/ABC123/reconnect');
+    assert.equal(calls[0].token,'seat-token');
+    assert.equal(original.signal.aborted,true);
+    assert.notEqual(poll,original);
+    assert.equal(poll.rv,10);assert.equal(poll.gv,1);
+    assert.match(root.textContent,/Roni/);
+    assert.equal(original.callback(room(99,{game:game(99)})),false,'discard previous poll generation');
+    assert.equal(poll.callback(room(11,{game:game(0)})),false,'cannot roll game version backwards');
+    assert.equal(poll.callback(room(11,{game:game(2)})),true);
+    assert.match(root.textContent,/Magi/);
+});
+
+test('reconnect rejecting a lower game version or different game leaves previous poll intact',async()=>{
+    mount(room(27,{game:game(5,{activePlayer:'BLUE'})}));await modulesReady();
+    const original=poll;
+    for (const restored of [room(10,{game:game(4)}),room(10,{game:game(6,{gameId:'another-game'})})]) {
+        response=()=>restored;
+        findButton('Resynchronize').emit('click');await tick();
+        assert.equal(poll,original);assert.equal(original.signal.aborted,false);
+        assert.match(root.textContent,/Invalid reconnection response/);
+        assert.equal(await dispatchCommand('ROLL'),false);
+    }
+});
+
+test('newer save failure revokes open replay, aborts frames and rejects older or duplicate success',async()=>{
+    const finished={phase:'GAME_FINISHED',ranking:['RED','BLUE'],allowedCommands:[]};
+    const saved=(rv,state)=>room(rv,{game:game(3,{...finished,saveStatus:state===null?null:status(3,state)})});
+    let resolveFrame, frameSignal;
+    mount(saved(27,'SUCCESS'),{},{
+        replayFrame(code,token,index,{signal}){
+            frameSignal=signal;return new Promise(resolve=>{resolveFrame=resolve;});
+        }
+    });
+    await modulesReady();
+    findButton('Replay').emit('click');assert.equal(frameSignal.aborted,false);
+    assert.equal(poll.callback(saved(28,'ERROR')),true);
+    assert.equal(frameSignal.aborted,true);
+    assert.equal(descendants(root).find(n=>n.className==='game-replay').hidden,true);
+    assert.equal(findButton('Replay').disabled,true);
+    assert.match(root.textContent,/Save failed/);
+    resolveFrame({gameId:'game-1',version:3,frameCount:4,index:0,frames:[game(0)]});await tick();
+    assert.equal(findButton('Back to results'),undefined);
+    assert.equal(poll.callback(saved(27,'SUCCESS')),false);
+    assert.equal(poll.callback(saved(28,'SUCCESS')),true);
+    assert.equal(findButton('Replay').disabled,true);
+    assert.equal(poll.callback(saved(29,'SUCCESS')),true);
+    assert.equal(findButton('Replay').disabled,false);
+    assert.equal(poll.callback(saved(30,'PENDING')),true);
+    assert.equal(findButton('Replay').disabled,true);
+    assert.equal(poll.callback(saved(31,'SUCCESS')),true);
+    assert.equal(poll.callback(saved(32,null)),true);
+    assert.equal(findButton('Replay').disabled,true);
+    assert.equal(poll.callback(saved(32,'SUCCESS')),true);
+    assert.equal(findButton('Replay').disabled,true);
+});
+
+test('delayed command response without room cursor cannot replace ordered save evidence',async()=>{
+    const finished={phase:'GAME_FINISHED',ranking:['RED','BLUE'],allowedCommands:[]};
+    mount();await modulesReady();
+    let resolve;
+    response=()=>new Promise(r=>{resolve=r;});
+    const command=dispatchCommand('ROLL');
+    assert.equal(poll.callback(room(4,{game:game(2,{...finished,saveStatus:status(2,'ERROR')})})),true);
+    resolve({accepted:true,snapshot:game(2,{...finished,saveStatus:status(2,'SUCCESS')}),events:[]});
+    assert.equal(await command,true);
+    assert.equal(findButton('Replay').disabled,true);
+    assert.match(root.textContent,/Save failed/);
+});
+
+test('authenticated reconnect can revoke a stale success receipt at the same game version',async()=>{
+    const finished={phase:'GAME_FINISHED',ranking:['RED','BLUE'],allowedCommands:[]};
+    mount(room(27,{game:game(3,{...finished,saveStatus:status(3,'SUCCESS')})}));await modulesReady();
+    const original=poll;
+    response=()=>room(10,{game:game(3,{...finished,saveStatus:status(3,'ERROR')})});
+    findButton('Resynchronize').emit('click');await tick();
+    assert.equal(original.signal.aborted,true);assert.equal(poll.rv,10);assert.equal(poll.gv,3);
+    assert.equal(findButton('Replay').disabled,true);
+    assert.match(root.textContent,/Save failed/);
 });
