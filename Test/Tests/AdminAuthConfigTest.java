@@ -22,6 +22,7 @@ import java.io.OutputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.function.UnaryOperator;
+import java.util.concurrent.TimeUnit;
 
 class AdminAuthConfigTest {
 
@@ -448,6 +449,55 @@ class AdminAuthConfigTest {
 
         assertTrue(service.isAuthorized(session));
     }
+    @Test
+    void crashDuringWriteLeavesNoPublishedConfigurationAndAllowsRetry() throws Exception {
+        Path java = Path.of(System.getProperty("java.home"), "bin", "java");
+        // Include actual code locations because JUnit's -jar launcher may load
+        // tests from its own class loader, outside java.class.path.
+        String separator = System.getProperty("path.separator");
+        String classpath = System.getProperty("java.class.path") + separator
+                + Path.of(CrashWriter.class.getProtectionDomain().getCodeSource().getLocation().toURI())
+                + separator + Path.of(AdminAuthConfig.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        Process child = new ProcessBuilder(java.toString(), "-cp",
+                classpath, CrashWriter.class.getName(),
+                configPath.toString()).redirectErrorStream(true).start();
+        try {
+            assertTrue(child.waitFor(30, TimeUnit.SECONDS), "Crash probe timed out");
+            assertEquals(91, child.exitValue(),
+                    new String(child.getInputStream().readAllBytes()));
+            assertFalse(Files.exists(configPath), "A partial file must never be published");
+            assertTrue(AdminAuthConfig.load(configPath).isEmpty());
+            initializeConfig();
+            assertTrue(AdminAuthConfig.load(configPath).isPresent());
+        } finally {
+            if (child.isAlive()) {
+                child.destroyForcibly();
+                child.waitFor(10, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    public static final class CrashWriter {
+        public static void main(String[] args) throws Exception {
+            Method initialize = AdminAuthConfig.class.getDeclaredMethod(
+                    "initialize", Path.class, char[].class, UnaryOperator.class);
+            initialize.setAccessible(true);
+            UnaryOperator<OutputStream> crash = output -> new FilterOutputStream(output) {
+                @Override
+                public void write(int value) throws IOException {
+                    out.write(value);
+                    out.flush();
+                    Runtime.getRuntime().halt(91);
+                }
+                @Override
+                public void write(byte[] data, int offset, int length) throws IOException {
+                    if (length > 0) write(data[offset]);
+                }
+            };
+            initialize.invoke(null, Path.of(args[0]), "CrashProbe".toCharArray(), crash);
+        }
+    }
+
     @Test
     void defaultConfigurationPathUsesUserHome() {
 
