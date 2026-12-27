@@ -672,11 +672,40 @@ async function startApp(shell) {
     const accessHost=shell.querySelector('#access-settings');
     const api=apiDefault;
     const initial=storageGet(PROFILE_KEY);
+    const archiveKey='tigger.otherSessions.v1';
+    const saved=storageGet(archiveKey);
+    const others=new Map((Array.isArray(saved)?saved:[]).filter(item=>item?.receipt?.profile?.profileId)
+        .map(item=>[item.receipt.profile.profileId,item]));
+    function saveOthers(){
+        try {sessionStorage.setItem(archiveKey,JSON.stringify([...others.values()]));return true;}
+        catch {say('Cannot save this session. Stay in this tab and retry.');return false;}
+    }
+    function parkCurrent(){
+        if(!profile){
+            const seat=storageGet(SEAT_KEY);
+            if(!seat)return true;
+            if(!globalThis.confirm('This seat has no active profile. Keep it in this tab and continue?'))return false;
+            try { sessionStorage.setItem(SEAT_KEY+'.'+seat.profileId,JSON.stringify(seat)); }
+            catch {say('Cannot preserve the saved seat. Please retry.');return false;}
+            storageRemove(SEAT_KEY);
+            return true;
+        }
+        const seat=storageGet(SEAT_KEY);
+        if(seat && !globalThis.confirm('Keep your seat in this tab and switch profiles?'))return false;
+        others.set(profile.profile.profileId,{receipt:profile,seat});
+        if(!saveOthers())return false;
+        storageRemove(SEAT_KEY);
+        storageRemove(PROFILE_KEY);
+        profile=null;
+        access=loadAccessProfile(null);
+        refreshAccess();
+        return true;
+    }
     let verification, pending, profile=null, screen, gameReceipt, access, navEpoch=0;
     let settings, extras, profileEpoch=0;
     const say=text=>{message.textContent=text;};
     const stop=()=>{screen?.destroy?.();screen=undefined;stopAccessibleFeedback();};
-    const profileApi={...api,request:(path,method='GET',body=null,token=null,options={})=>
+    const profileApi={...api,getProfileSession:()=>profile,request:(path,method='GET',body=null,token=null,options={})=>
         api.request(path,method,body,token??(path==='/api/profile/register'?null:profile?.token??null),options)};
     access=loadAccessProfile(null);
     function refreshAccess(){
@@ -700,7 +729,7 @@ async function startApp(shell) {
             onPractice:topics=>show('practice', topics)});
     }
     async function selectProfile(receipt){
-        if(!receipt?.token || verification)return;
+        if(!receipt?.token || verification || (pending && pending!==receipt))return;
         const selection=++profileEpoch;
         verification=new AbortController();
         pending=receipt;
@@ -720,12 +749,55 @@ async function startApp(shell) {
         }
         pending=null;
         profile=result.receipt??null;
-        if(profile)storageSet(PROFILE_KEY,profile);
-        else storageRemove(PROFILE_KEY);
+        const id=receipt.profile?.profileId;
+        if(profile){
+            const seat=others.get(id)?.seat??storageGet(SEAT_KEY+'.'+id);
+            if(seat?.profileId===id){
+                storageSet(SEAT_KEY,seat);
+                if(storageGet(SEAT_KEY)?.token===seat.token)storageRemove(SEAT_KEY+'.'+id);
+            }
+            storageSet(PROFILE_KEY,profile);
+        } else storageRemove(PROFILE_KEY);
+        if(others.delete(id))saveOthers();
         access=loadAccessProfile(profile?.profile.profileId??null);
         refreshAccess();
         await show('lobby');
         if(!profile)say('This profile session is no longer valid. Your saved seat has been kept.');
+    }
+    async function signOut(){
+        if(!profile || pending)return;
+        if(!globalThis.confirm('Revoke this profile session? You will lose access to its saved seat and cannot sign back in by name.'))return;
+        pending=profile;
+        try {
+            await api.request('/api/profile/session','DELETE',null,profile.token);
+        } catch(error) {
+            if(!([401,403].includes(error?.status) && error.errorCode==='UNAUTHORIZED')){
+                say('Sign-out was not confirmed. Retry when connected.');return;
+            }
+        } finally {pending=null;}
+        others.delete(profile.profile.profileId);saveOthers();
+        storageRemove(SEAT_KEY);storageRemove(PROFILE_KEY);
+        profile=null;access=loadAccessProfile(null);refreshAccess();
+        show('switch');
+    }
+    function chooser(){
+        root.append(element(doc,'h2','Change profile'));
+        if(profile){
+            root.append(element(doc,'p','Signed in as '+profile.profile.name),
+                button(doc,'Edit profile',()=>show('profile')));
+        }
+        for(const {receipt} of others.values()){
+            if(receipt.profile.profileId===profile?.profile.profileId)continue;
+            root.append(button(doc,'Use '+receipt.profile.name,()=>{
+                if(!pending && parkCurrent())void selectProfile(receipt);
+            }));
+        }
+        root.append(button(doc,'Create a new profile',()=>{
+            if(!pending && parkCurrent())show('create');
+        }));
+        if(profile)root.append(button(doc,'Sign out',signOut));
+        root.append(element(doc,'p','Only sessions in this tab are available. Without a valid session, a name or ID cannot restore access.'),
+            button(doc,'Back to lobby',()=>show('lobby')));
     }
     async function show(name, recommendedTopics = []){
         if(pending)return;
@@ -737,13 +809,18 @@ async function startApp(shell) {
         shell.querySelectorAll('[data-screen]').forEach(node=>{if(node.dataset.screen===name)node.setAttribute('aria-current','page');else node.removeAttribute('aria-current');});
         applyAccessProfile(root,access);
         if(name==='lobby'){
-            screen=mountLobby(root,api,game,{profileSession:profile,onProfileRequired:()=>show('profile')});return;
+            screen=mountLobby(root,api,game,{profileSession:profile,onProfileRequired:()=>show(profile||others.size||storageGet(SEAT_KEY)?'switch':'profile')});return;
         }
-        if(!profile&&name!=='profile'){show('profile');return;}
+        if(name==='switch'){chooser();return;}
+        if(!profile && name!=='create' && (others.size || storageGet(SEAT_KEY))){chooser();return;}
+        if(!profile&&name!=='profile'&&name!=='create'){show('profile');return;}
         try{
             extras??=await import('./extras.js');
             if(epoch!==navEpoch)return;
-            if(name==='profile')screen=extras.mountProfile(root,profileApi,selectProfile);
+            if(name==='profile'||name==='create'){
+                if(profile)root.append(button(doc,'Change profile',()=>show('switch')));
+                screen=extras.mountProfile(root,profileApi,selectProfile,{create:name==='create'});
+            }
             else if(name==='practice') {
                 const topics=Array.isArray(recommendedTopics) ? [...new Set(recommendedTopics)].filter(nonempty).slice(0,3) : [];
                 screen=extras.mountPractice(root,profileApi,

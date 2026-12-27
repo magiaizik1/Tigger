@@ -496,3 +496,16 @@ test('earned cards reflect only supplied records, including empty and repeated r
         assert.equal(root.textContent.includes('No achievements earned yet.'),n===0);
     }
 });
+
+test('explicit creation never loads or edits the active profile',async()=>{
+    const f=fixture(),calls=[];
+    const {mountProfile}=await import('../../src/Web/static/extras.js');
+    const handle=mountProfile(f.root,{request:async path=>{calls.push(path);return player(1);}},
+        ()=>{}, {create:true});
+    try {
+        await f.settle();
+        assert.deepEqual(calls,[]);
+        assert.match(f.root.textContent,/Create profile/);
+        assert.doesNotMatch(f.root.textContent,/Save changes/);
+    } finally {handle.destroy();}
+});
