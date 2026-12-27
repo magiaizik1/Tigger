@@ -314,7 +314,7 @@ function validateProfile(value) {
     }
     return value;
 }
-function validateReceipt(value) {
+export function validateReceipt(value) {
     if (!bearer(value?.token)) throw new TypeError('Invalid profile receipt.');
     validateProfile(value.profile);
     return value;

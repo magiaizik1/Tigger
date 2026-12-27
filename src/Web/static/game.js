@@ -653,22 +653,32 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
 
 // Single-page shell. Profile, tournament, practice and tutorial UI are provided
 // by the respective modules; this file only connects their callbacks.
+export async function verifyProfile(api, receipt, signal) {
+    try {
+        const value=await api.request('/api/profile','GET',null,receipt.token,{signal});
+        const {validateReceipt}=await import('./extras.js');
+        const verified=validateReceipt({token:receipt.token,profile:value});
+        if(value.profileId!==receipt.profile?.profileId) return {state:'pending'};
+        return {state:'authenticated',receipt:verified};
+    } catch(error) {
+        const invalid=[401,403].includes(error?.status) && error.errorCode==='UNAUTHORIZED';
+        return {state:invalid?'invalid':'pending'};
+    }
+}
+
 async function startApp(shell) {
     const doc=shell.ownerDocument;
     const root=shell.querySelector('#screen'), message=shell.querySelector('#app-message');
     const accessHost=shell.querySelector('#access-settings');
     const api=apiDefault;
-    let profile=storageGet(PROFILE_KEY), screen, gameReceipt, access, navEpoch=0;
+    const initial=storageGet(PROFILE_KEY);
+    let verification, pending, profile=null, screen, gameReceipt, access, navEpoch=0;
     let settings, extras, profileEpoch=0;
     const say=text=>{message.textContent=text;};
     const stop=()=>{screen?.destroy?.();screen=undefined;stopAccessibleFeedback();};
     const profileApi={...api,request:(path,method='GET',body=null,token=null,options={})=>
         api.request(path,method,body,token??(path==='/api/profile/register'?null:profile?.token??null),options)};
-    if(profile?.token){
-        try {profile={token:profile.token,profile:await api.request('/api/profile','GET',null,profile.token)};}
-        catch {profile=null;storageRemove(PROFILE_KEY);}
-    } else profile=null;
-    access=loadAccessProfile(profile?.profile?.profileId??null);
+    access=loadAccessProfile(null);
     function refreshAccess(){
         shell.dataset.highContrast=String(access.highContrast);
         shell.style.setProperty('--shell-text-size',String(access.textPercent)+'%');
@@ -690,16 +700,35 @@ async function startApp(shell) {
             onPractice:topics=>show('practice', topics)});
     }
     async function selectProfile(receipt){
-        if(!receipt?.token)return;
-        const selection=++profileEpoch, navigation=navEpoch;
-        try{
-            const verified=await api.request('/api/profile','GET',null,receipt.token);
-            if(selection!==profileEpoch || navigation!==navEpoch)return;
-            profile={profile:verified,token:receipt.token};storageSet(PROFILE_KEY,profile);
-            access=loadAccessProfile(verified.profileId);refreshAccess();show('lobby');
-        }catch(error){if(selection===profileEpoch && navigation===navEpoch)say(error.message);}
+        if(!receipt?.token || verification)return;
+        const selection=++profileEpoch;
+        verification=new AbortController();
+        pending=receipt;
+        stop();
+        root.replaceChildren();
+        say('Verifying profile…');
+        storageSet(PROFILE_KEY,receipt);
+        const result=await verifyProfile(api,receipt,verification.signal);
+        if(selection!==profileEpoch)return;
+        verification=null;
+        if(result.state==='pending'){
+            say('Profile verification is temporarily unavailable. Your saved seat has been kept.');
+            const retry=button(doc,'Retry verification',()=>selectProfile(receipt));
+            root.replaceChildren(retry);
+            retry.focus();
+            return;
+        }
+        pending=null;
+        profile=result.receipt??null;
+        if(profile)storageSet(PROFILE_KEY,profile);
+        else storageRemove(PROFILE_KEY);
+        access=loadAccessProfile(profile?.profile.profileId??null);
+        refreshAccess();
+        await show('lobby');
+        if(!profile)say('This profile session is no longer valid. Your saved seat has been kept.');
     }
     async function show(name, recommendedTopics = []){
+        if(pending)return;
         if(gameReceipt && screen?.mayLeave && !screen.mayLeave()) {
             say('Save the final game before leaving. Retry Save game if needed.');return;
         }
@@ -745,8 +774,10 @@ async function startApp(shell) {
         refreshAccess();accessHost.querySelector('input,select,button')?.focus();
     });
     accessClose.addEventListener('click',closeSettings);
-    globalThis.addEventListener('pagehide',()=>{stop();settings?.();});
-    refreshAccess();show('lobby');
+    globalThis.addEventListener('pagehide',()=>{profileEpoch++;verification?.abort();stop();settings?.();});
+    refreshAccess();
+    if(initial?.token)await selectProfile(initial);
+    else show('lobby');
 }
 if (typeof document !== 'undefined') {
     const shell=document.querySelector('[data-tigger-app]');

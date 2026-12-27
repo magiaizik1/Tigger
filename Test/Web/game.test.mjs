@@ -118,6 +118,27 @@ beforeEach(()=>{
     response=()=>({accepted:true,snapshot:game(2),events:[]});
 });
 afterEach(()=>{handle?.destroy();handle=undefined;});
+test('profile verification distinguishes retryable failures from definitive revocation',async()=>{
+    const {verifyProfile}=await import('../../src/Web/static/game.js');
+    const profile={name:'Roni',profileId:'11111111-1111-1111-1111-111111111111',
+        avatarId:'default',tokenStyle:'default',preferredTopics:[]};
+    const receipt={profile,token:'session-A'};
+    for(const error of [new TypeError('fetch'),{errorCode:'TIMEOUT'},{status:429},{status:503},
+        {status:403,errorCode:'INVALID_RESPONSE'}]){
+        assert.equal((await verifyProfile({request:async()=>{throw error;}},receipt)).state,'pending');
+    }
+    for(const status of [401,403]){
+        const api={request:async()=>{throw {status,errorCode:'UNAUTHORIZED'};}};
+        assert.equal((await verifyProfile(api,receipt)).state,'invalid');
+    }
+    for(const reply of [null,{}, {...profile,name:''},{...profile,profileId:'22222222-2222-2222-2222-222222222222'}])
+        assert.equal((await verifyProfile({request:async()=>reply},receipt)).state,'pending');
+    const verified=await verifyProfile({request:async(path,method,body,token)=>{
+        assert.equal(path,'/api/profile');assert.equal(token,receipt.token);return profile;
+    }},receipt);
+    assert.deepEqual(verified,{state:'authenticated',receipt});
+});
+
 test('only authorized active actor can submit a command with current version and seat bearer',async()=>{
     mount();assert.equal(await dispatchCommand('ROLL'),true);
     assert.equal(calls.length,1);assert.equal(calls[0].token,'seat-token');
