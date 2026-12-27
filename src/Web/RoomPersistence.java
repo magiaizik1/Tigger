@@ -173,12 +173,26 @@ public final class RoomPersistence {
 
     /** Load one archived room, without opening other games. */
     public synchronized Optional<OnlineRoom> loadRoom(String code) {
+        return loadChecked(code, ignored -> {});
+    }
+
+    /** Authorize and reserve capacity against the same manifest used for recovery. */
+    synchronized Optional<OnlineRoom> loadForReconnect(String code, String token, RoomAuthenticator auth,
+                                                       java.util.function.Consumer<UUID> checkCapacity) {
+        return loadChecked(code, data -> {
+            auth.requireRoomMember(data.code(), data.hashes(), token);
+            checkCapacity.accept(data.owner());
+        });
+    }
+
+    private Optional<OnlineRoom> loadChecked(String code, java.util.function.Consumer<Manifest> beforeRestore) {
         Manifest data;
         try { data = read(file(code)); }
         catch (NoSuchFileException missing) { return Optional.empty(); }
         catch (IOException | RuntimeException failure) {
             throw new StorageException("Could not read saved room manifest.", failure);
         }
+        beforeRestore.accept(data);
         // Only a missing manifest means the room does not exist. Failures
         // restoring an existing manifest must remain storage errors.
         try { return Optional.of(restore(data)); }

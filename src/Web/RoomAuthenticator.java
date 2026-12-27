@@ -53,18 +53,24 @@ public final class RoomAuthenticator {
      */
     public UUID requireRoomMember(OnlineRoom room, String token) {
         Objects.requireNonNull(room);
+        Map<UUID,String> humans = new LinkedHashMap<>();
+        for (OnlineRoom.Seat seat : room.seats())
+            if (seat.player().kind() == PlayerKind.HUMAN) humans.put(seat.profileId(), seat.tokenHash());
+        return requireRoomMember(room.code(), humans, token);
+    }
+
+    UUID requireRoomMember(String code, Map<UUID,String> humanHashes, String token) {
         boolean valid = wellFormed(token);
         byte[] candidate = valid ? digest(token) : new byte[TOKEN_BYTES];
         UUID match = null;
         int matches = 0;
         // Compare every human seat, even after a match, so the comparison does
         // not terminate at a particular seat or credential prefix.
-        for (OnlineRoom.Seat seat : room.seats()) {
-            if (seat.player().kind() != PlayerKind.HUMAN) continue;
-            byte[] expected = HexFormat.of().parseHex(seat.tokenHash());
+        for (var seat : humanHashes.entrySet()) {
+            byte[] expected = HexFormat.of().parseHex(seat.getValue());
             boolean equal = MessageDigest.isEqual(expected, candidate);
             if (valid && equal) {
-                match = seat.profileId();
+                match = seat.getKey();
                 matches++;
             }
         }
@@ -72,7 +78,7 @@ public final class RoomAuthenticator {
 
         // Rate-limit failures without locking legitimate members out of their
         // room: the HTTP layer can map RateLimitException to 429.
-        count(failures, room.code());
+        count(failures, code);
         throw new SecurityException("Invalid room credential.");
     }
 
