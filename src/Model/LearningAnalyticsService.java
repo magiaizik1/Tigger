@@ -45,6 +45,11 @@ public final class LearningAnalyticsService {
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(attempt_id) DO NOTHING
             """;
+    private static final String SELECT_ATTEMPT = """
+            SELECT game_id, profile_id, question_id, topic_id, difficulty,
+                   correct, practice, answered_at
+            FROM attempts WHERE attempt_id = ?
+            """;
     private static final String COUNTS = """
             SELECT topic_id, COUNT(*) AS total, SUM(correct) AS successes
             FROM attempts
@@ -72,22 +77,53 @@ public final class LearningAnalyticsService {
         return DriverManager.getConnection("jdbc:sqlite:" + database);
     }
 
-    /** The primary key makes retries safe even across processes and restarts. */
+    /** Identical retries are safe across processes; conflicting IDs are rejected. */
     public void record(AnswerAttempt attempt) {
         Objects.requireNonNull(attempt);
-        try (var connection = open(); var insert = connection.prepareStatement(INSERT_ATTEMPT)) {
-            insert.setString(1, attempt.attemptId().toString());
-            insert.setString(2, attempt.gameId().toString());
-            insert.setString(3, attempt.profileId().toString());
-            insert.setInt(4, attempt.questionId());
-            insert.setString(5, attempt.topic().name());
-            insert.setString(6, attempt.difficulty().name());
-            insert.setBoolean(7, attempt.correct());
-            insert.setBoolean(8, attempt.practice());
-            insert.setString(9, attempt.answeredAt().toString());
-            insert.executeUpdate();
+        try (var connection = open()) {
+            connection.setAutoCommit(false);
+            try (var insert = connection.prepareStatement(INSERT_ATTEMPT)) {
+                insert.setString(1, attempt.attemptId().toString());
+                insert.setString(2, attempt.gameId().toString());
+                insert.setString(3, attempt.profileId().toString());
+                insert.setInt(4, attempt.questionId());
+                insert.setString(5, attempt.topic().name());
+                insert.setString(6, attempt.difficulty().name());
+                insert.setBoolean(7, attempt.correct());
+                insert.setBoolean(8, attempt.practice());
+                insert.setString(9, attempt.answeredAt().toString());
+                if (insert.executeUpdate() == 0 && !matchesStoredAttempt(connection, attempt)) {
+                    throw new StorageException("Conflicting learning attempt ID.");
+                }
+                connection.commit();
+            } catch (SQLException | RuntimeException failure) {
+                try {
+                    connection.rollback();
+                } catch (SQLException rollbackFailure) {
+                    failure.addSuppressed(rollbackFailure);
+                }
+                throw failure;
+            }
         } catch (SQLException e) {
             throw new StorageException("Could not save the learning attempt.", e);
+        }
+    }
+
+    private static boolean matchesStoredAttempt(Connection connection, AnswerAttempt attempt)
+            throws SQLException {
+        try (var query = connection.prepareStatement(SELECT_ATTEMPT)) {
+            query.setString(1, attempt.attemptId().toString());
+            try (var row = query.executeQuery()) {
+                return row.next()
+                        && attempt.gameId().toString().equals(row.getString("game_id"))
+                        && attempt.profileId().toString().equals(row.getString("profile_id"))
+                        && attempt.questionId() == row.getInt("question_id")
+                        && attempt.topic().name().equals(row.getString("topic_id"))
+                        && attempt.difficulty().name().equals(row.getString("difficulty"))
+                        && (attempt.correct() ? 1 : 0) == row.getInt("correct")
+                        && (attempt.practice() ? 1 : 0) == row.getInt("practice")
+                        && attempt.answeredAt().toString().equals(row.getString("answered_at"));
+            }
         }
     }
 

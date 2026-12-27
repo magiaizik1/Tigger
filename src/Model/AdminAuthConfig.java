@@ -109,10 +109,10 @@ public final class AdminAuthConfig {
             char[] password,
             UnaryOperator<OutputStream> outputWrapper) {
 
-    	byte[] salt = new byte[SALT_LENGTH];
-    	byte[] hash = null;
-    	PBEKeySpec specification = null;
-    	boolean created = false;
+        byte[] salt = new byte[SALT_LENGTH];
+        byte[] hash = null;
+        PBEKeySpec specification = null;
+        Path temporary = null;
 
         try {
             if (password == null || password.length == 0) {
@@ -141,37 +141,51 @@ public final class AdminAuthConfig {
             properties.setProperty("iterations",
                     Integer.toString(ITERATIONS));
 
-            Path parent = path.toAbsolutePath().getParent();
+            Path target = path.toAbsolutePath();
+            Path parent = target.getParent();
 
             if (parent != null) {
                 Files.createDirectories(parent);
             }
 
-            try (OutputStream output = Files.newOutputStream(
-                    path, StandardOpenOption.CREATE_NEW,
-                    StandardOpenOption.WRITE)) {
-
-                created = true;
-
-                properties.store(outputWrapper.apply(output), null);
+            // Use a unique file on the same filesystem; never expose partial data
+            // at the real configuration path.
+            temporary = Files.createTempFile(parent, ".admin-", ".tmp");
+            try (OutputStream output = Files.newOutputStream(temporary,
+                    StandardOpenOption.WRITE);
+                 OutputStream wrapped = outputWrapper.apply(output)) {
+                properties.store(wrapped, null);
             }
 
-            } catch (IOException | GeneralSecurityException failure) {
-
-                if (created) {
-                    try {
-                        Files.deleteIfExists(path);
-                    } catch (IOException | SecurityException cleanupFailure) {
-                        failure.addSuppressed(cleanupFailure);
-                    }
+            Properties written = new Properties();
+            try (InputStream input = Files.newInputStream(temporary)) {
+                try {
+                    written.load(input);
+                } catch (IllegalArgumentException malformed) {
+                    throw new IOException("Invalid staged administrator configuration.", malformed);
                 }
+            }
+            if (!properties.equals(written)) {
+                throw new IOException("Staged administrator configuration differs from expected values.");
+            }
 
-                throw new StorageException(
-                        "Unable to initialize administrator configuration.",
-                        failure);
-
+            // A hard link publishes an existing complete file in one create-only
+            // operation. Unlike ATOMIC_MOVE, it must fail if target already exists.
+            // Filesystems without hard-link support fail closed.
+            Files.createLink(target, temporary);
+        } catch (IOException | GeneralSecurityException | UnsupportedOperationException
+                | SecurityException failure) {
+            throw new StorageException(
+                    "Unable to initialize administrator configuration.", failure);
         } finally {
-
+            if (temporary != null) {
+                try {
+                    Files.deleteIfExists(temporary);
+                } catch (IOException | SecurityException ignored) {
+                    // A leftover staging file is never read as administrator config.
+                    // Do not report a failed initialization after successful publication.
+                }
+            }
             if (specification != null) {
                 specification.clearPassword();
             }

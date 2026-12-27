@@ -22,6 +22,9 @@ import java.io.OutputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.function.UnaryOperator;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 
 class AdminAuthConfigTest {
 
@@ -448,6 +451,133 @@ class AdminAuthConfigTest {
 
         assertTrue(service.isAuthorized(session));
     }
+    @Test
+    void silentlyIncompleteStagingFileIsRejectedBeforePublication() throws Exception {
+        Method initialize = AdminAuthConfig.class.getDeclaredMethod(
+                "initialize", Path.class, char[].class, UnaryOperator.class);
+        initialize.setAccessible(true);
+        UnaryOperator<OutputStream> discard = output -> new FilterOutputStream(output) {
+            @Override public void write(int value) { }
+            @Override public void write(byte[] data, int offset, int length) { }
+        };
+        char[] input = password.clone();
+        var failure = assertThrows(InvocationTargetException.class,
+                () -> initialize.invoke(null, configPath, input, discard));
+        assertInstanceOf(StorageException.class, failure.getCause());
+        assertFalse(Files.exists(configPath));
+        assertArrayEquals(new char[input.length], input);
+        try (var files = Files.list(tempDirectory)) {
+            assertEquals(0, files.count(), "Ordinary failures must clean staging files");
+        }
+        initializeConfig();
+        assertTrue(AdminAuthConfig.load(configPath).isPresent());
+    }
+
+    @Test
+    void competingPublicationDoesNotOverwriteExistingInvalidConfiguration() throws Exception {
+        Method initialize = AdminAuthConfig.class.getDeclaredMethod(
+                "initialize", Path.class, char[].class, UnaryOperator.class);
+        initialize.setAccessible(true);
+        byte[] existing = "Existing damaged configuration".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        UnaryOperator<OutputStream> competing = output -> new FilterOutputStream(output) {
+            @Override public void close() throws IOException {
+                super.close();
+                Files.write(configPath, existing, java.nio.file.StandardOpenOption.CREATE_NEW);
+            }
+        };
+        var failure = assertThrows(InvocationTargetException.class,
+                () -> initialize.invoke(null, configPath, password.clone(), competing));
+        assertInstanceOf(StorageException.class, failure.getCause());
+        assertArrayEquals(existing, Files.readAllBytes(configPath));
+        assertTrue(AdminAuthConfig.load(configPath).isEmpty());
+        try (var files = Files.list(tempDirectory)) {
+            assertEquals(1, files.count(), "Only the previous configuration may remain");
+        }
+    }
+
+    @Test
+    void crashDuringWriteLeavesNoPublishedConfigurationAndAllowsRetry() throws Exception {
+        Path java = Path.of(System.getProperty("java.home"), "bin", "java");
+        // Include actual code locations because JUnit's -jar launcher may load
+        // tests from its own class loader, outside java.class.path.
+        String separator = System.getProperty("path.separator");
+        String classpath = System.getProperty("java.class.path") + separator
+                + Path.of(CrashWriter.class.getProtectionDomain().getCodeSource().getLocation().toURI())
+                + separator + Path.of(AdminAuthConfig.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        Process child = new ProcessBuilder(java.toString(), "-cp",
+                classpath, CrashWriter.class.getName(),
+                configPath.toString()).redirectErrorStream(true).start();
+        try {
+            assertTrue(child.waitFor(30, TimeUnit.SECONDS), "Crash probe timed out");
+            assertEquals(91, child.exitValue(),
+                    new String(child.getInputStream().readAllBytes()));
+            assertFalse(Files.exists(configPath), "A partial file must never be published");
+            assertTrue(AdminAuthConfig.load(configPath).isEmpty());
+            initializeConfig();
+            assertTrue(AdminAuthConfig.load(configPath).isPresent());
+        } finally {
+            if (child.isAlive()) {
+                child.destroyForcibly();
+                child.waitFor(10, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    public static final class CrashWriter {
+        public static void main(String[] args) throws Exception {
+            Method initialize = AdminAuthConfig.class.getDeclaredMethod(
+                    "initialize", Path.class, char[].class, UnaryOperator.class);
+            initialize.setAccessible(true);
+            UnaryOperator<OutputStream> crash = output -> new FilterOutputStream(output) {
+                @Override
+                public void write(int value) throws IOException {
+                    out.write(value);
+                    out.flush();
+                    Runtime.getRuntime().halt(91);
+                }
+                @Override
+                public void write(byte[] data, int offset, int length) throws IOException {
+                    if (length > 0) write(data[offset]);
+                }
+            };
+            initialize.invoke(null, Path.of(args[0]), "CrashProbe".toCharArray(), crash);
+        }
+    }
+
+    @Test
+    void concurrentInitializersPublishExactlyOneValidConfig() throws Exception {
+        CountDownLatch start = new CountDownLatch(1);
+        char[] first = "FirstPassword".toCharArray();
+        char[] second = "SecondPassword".toCharArray();
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var a = pool.submit(() -> initializeConcurrently(start, first));
+            var b = pool.submit(() -> initializeConcurrently(start, second));
+            start.countDown();
+            boolean aWon = a.get(30, TimeUnit.SECONDS);
+            boolean bWon = b.get(30, TimeUnit.SECONDS);
+            assertNotEquals(aWon, bWon);
+            AdminAuthService auth = AdminAuthConfig.load(configPath).orElseThrow();
+            assertTrue(auth.authenticate((aWon ? "FirstPassword" : "SecondPassword").toCharArray()).isPresent());
+            assertTrue(auth.authenticate((aWon ? "SecondPassword" : "FirstPassword").toCharArray()).isEmpty());
+            assertArrayEquals(new char[first.length], first);
+            assertArrayEquals(new char[second.length], second);
+            try (var files = Files.list(tempDirectory)) {
+                assertEquals(1, files.count(), "Only the published configuration may remain");
+            }
+        }
+    }
+
+    private boolean initializeConcurrently(CountDownLatch start, char[] input) throws InterruptedException {
+        start.await();
+        try {
+            AdminAuthConfig.initialize(configPath, input);
+            return true;
+        } catch (StorageException failure) {
+            assertInstanceOf(java.nio.file.FileAlreadyExistsException.class, failure.getCause());
+            return false;
+        }
+    }
+
     @Test
     void defaultConfigurationPathUsesUserHome() {
 
