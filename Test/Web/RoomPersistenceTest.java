@@ -11,6 +11,14 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class RoomPersistenceTest {
     @TempDir Path directory;
+    private Map<Path, String> persistedFiles() throws Exception {
+        Map<Path, String> files = new HashMap<>();
+        try (var paths = Files.walk(directory)) {
+            for (var path : paths.filter(Files::isRegularFile).toList())
+                files.put(path, Base64.getEncoder().encodeToString(Files.readAllBytes(path)));
+        }
+        return files;
+    }
     private final QuestionRepository empty=new QuestionRepository(){
         public List<Question> loadAll(){return List.of();}
         public void saveAll(List<Question> questions){throw new UnsupportedOperationException();}
@@ -195,7 +203,7 @@ class RoomPersistenceTest {
     }
 
     /** Real deterministic game, shared by the web recovery tests. */
-    @Test void activeRoomRecoversNewerDurableHistoryWithoutLosingCredentialsOrWatermark() {
+    @Test void activeRoomRecoversNewerDurableHistoryWithoutLosingCredentialsOrWatermark() throws Exception {
         var factory = factory();
         var manifests = directory.resolve("rooms");
         var replay = new SavedGameRepository(directory.resolve("journals"));
@@ -221,7 +229,15 @@ class RoomPersistenceTest {
 
         var reopened = new RoomPersistence(manifests, new SavedGameRepository(directory.resolve("journals")), factory());
         reopened.useCheckpoints(new SavedGameRepository(directory.resolve("checkpoints")));
-        var restored = reopened.loadRoom(room.code()).orElseThrow();
+        var registry = new RoomRegistry(new SecureRandom(), Clock.systemUTC(), reopened);
+        var before = persistedFiles();
+        for (String rejected : List.of(auth.newToken(), "malformed token")) {
+            assertThrows(SecurityException.class, () -> registry.recover(room.code(), rejected, auth));
+            assertTrue(registry.find(room.code()).isEmpty());
+            assertTrue(before.equals(persistedFiles()), "Denied recovery must leave every saved file unchanged");
+        }
+        var restored = registry.recover(room.code(), token, auth);
+        assertFalse(before.equals(persistedFiles()));
         assertEquals(engine.snapshot(), restored.engine().snapshot());
         assertEquals(owner.profileId(), auth.requireRoomMember(restored, token));
         assertEquals(guest.profileId(), auth.requireRoomMember(restored, guestToken));

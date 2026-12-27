@@ -314,7 +314,7 @@ function validateProfile(value) {
     }
     return value;
 }
-function validateReceipt(value) {
+export function validateReceipt(value) {
     if (!bearer(value?.token)) throw new TypeError('Invalid profile receipt.');
     validateProfile(value.profile);
     return value;
@@ -372,7 +372,7 @@ export function renderAchievements(root, achievements) {
 }
 
 /** Edit or register the authenticated profile. Never list other players' private profiles. */
-export function mountProfile(root, api, onSelected) {
+export function mountProfile(root, api, onSelected, {create = false} = {}) {
     const ctx = screen(root, api, 'Player profile');
     let profile = null, topics = [], ranked = [], achievements = [];
     const tokenMarks = {default:'●',star:'★',diamond:'◆',ring:'◎',stripe:'▥',shield:'⬟'};
@@ -457,7 +457,8 @@ export function mountProfile(root, api, onSelected) {
         }
         if (ctx.alive()) draw();
     }
-    void ctx.run(loadProfile, {onError: () => button(ctx.body, 'Retry', () => void ctx.run(loadProfile))});
+    if (create) draw();
+    else void ctx.run(loadProfile, {onError: () => button(ctx.body, 'Retry', () => void ctx.run(loadProfile))});
     return ctx.handle;
 }
 

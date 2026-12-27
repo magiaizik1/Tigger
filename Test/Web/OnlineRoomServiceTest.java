@@ -85,6 +85,36 @@ class OnlineRoomServiceTest {
         assertThrows(IllegalArgumentException.class,()->new OnlineRoomService.LobbySpec(Difficulty.HARD,3,List.of(bot,other)));
     }
 
+    @Test void restartReleasesOnlyMissingUnstartedTournamentRooms() throws Exception {
+        UUID host = UUID.randomUUID(), tournament, match;
+        try (var first = new OnlineServerTest.Fixture(directory)) {
+            tournament = first.tournaments.createOnline(host, Difficulty.EASY).tournamentId();
+            String invite = first.tournaments.inviteCode(tournament, host);
+            for (int i = 0; i < 4; i++)
+                first.tournaments.join(tournament, invite, new Profile(i == 1 ? host : UUID.randomUUID(),
+                        "Player " + i, "default", "default", List.of()));
+            first.tournaments.start(tournament, host);
+            match = first.tournaments.nextMatch(tournament).orElseThrow().matchId();
+            var lobby = first.rooms.createMatchRoom(tournament, match, host);
+            first.rooms.restoreSavedRooms();
+            assertEquals(lobby.code(), first.tournaments.nextMatch(tournament).orElseThrow().roomCode());
+        }
+        try (var next = new OnlineServerTest.Fixture(directory)) {
+            var before = next.tournaments.nextMatch(tournament).orElseThrow();
+            next.rooms.restoreSavedRooms();
+            next.rooms.restoreSavedRooms();
+            var restored = next.tournaments.nextMatch(tournament).orElseThrow();
+            assertEquals(before.profileIds(), restored.profileIds());
+            assertEquals(match, restored.matchId());
+            assertNull(restored.roomCode());
+            assertThrows(SecurityException.class, () -> next.rooms.createMatchRoom(tournament, match, UUID.randomUUID()));
+            var replacement = next.rooms.createMatchRoom(tournament, match, host);
+            assertNull(replacement.token());
+            assertThrows(IllegalStateException.class, () -> next.rooms.createMatchRoom(tournament, match, host));
+            assertEquals(replacement.code(), next.tournaments.nextMatch(tournament).orElseThrow().roomCode());
+        }
+    }
+
     @Test void nonPlayingHostCannotExposeReservedSeatOrJoinAsSpectator() throws Exception {
         try (var fixture = new OnlineServerTest.Fixture(directory)) {
             List<Profile> entrants = new ArrayList<>();
@@ -99,15 +129,20 @@ class OnlineRoomServiceTest {
             assertFalse(match.profileIds().contains(host));
             var receipt = fixture.rooms.createMatchRoom(tournament, match.matchId(), host);
             assertNull(receipt.token());
+            assertTrue(receipt.room().lobbyLocked());
             assertTrue(receipt.room().connected().isEmpty());
             var specs = fixture.tournaments.matchSpec(tournament, match.matchId(), GameMode.ONLINE).players();
             PlayerSpec outsider = human(host, PlayerColor.BLUE);
             assertThrows(SecurityException.class, () -> fixture.rooms.join(receipt.code(), outsider));
             var owner = fixture.rooms.join(receipt.code(), specs.getFirst());
             assertNotNull(owner.token());
+            assertTrue(owner.room().lobbyLocked());
             assertEquals(specs.getFirst().profileId(), fixture.rooms.profileId(receipt.code(), owner.token()));
             var guest = fixture.rooms.join(receipt.code(), specs.getLast());
             assertEquals(2, guest.room().connected().size());
+            assertTrue(guest.room().lobbyLocked());
+            assertTrue(fixture.rooms.get(receipt.code(), owner.token()).lobbyLocked());
+            assertTrue(fixture.rooms.reconnect(receipt.code(), guest.token()).lobbyLocked());
             assertThrows(IllegalStateException.class, () -> fixture.rooms.updateLobby(receipt.code(), owner.token(),
                     new OnlineRoomService.LobbySpec(Difficulty.HARD, 2, List.of())));
             fixture.rooms.setReady(receipt.code(),owner.token(),true);
@@ -117,10 +152,60 @@ class OnlineRoomServiceTest {
             fixture.rooms.leave(receipt.code(),guest.token());
             fixture.rooms.save(receipt.code(),owner.token());
             fixture.registry.remove(receipt.code());
-            assertEquals(gameId,fixture.rooms.reconnect(receipt.code(),owner.token()).game().gameId());
+            var recovered = fixture.rooms.reconnect(receipt.code(),owner.token());
+            assertEquals(gameId, recovered.game().gameId());
+            assertTrue(recovered.lobbyLocked());
             assertThrows(SecurityException.class, () -> fixture.rooms.join(receipt.code(),outsider));
             assertTrue(fixture.tournaments.get(tournament).matches().stream().anyMatch(m ->
                     m.matchId().equals(match.matchId()) && gameId.equals(m.gameId()) && receipt.code().equals(m.roomCode())));
+        }
+    }
+
+    @Test void participatingTournamentHostSeesLockedSettingsWhileOrdinaryHostCanEdit() throws Exception {
+        try (var fixture = new OnlineServerTest.Fixture(directory, OnlineServerTest.completeQuestionBank())) {
+            var entrants = new ArrayList<Profile>();
+            for (int i = 0; i < 4; i++)
+                entrants.add(new Profile(UUID.randomUUID(), "Player " + i, "default", "default", List.of()));
+            UUID host = entrants.getFirst().profileId();
+            UUID tournament = fixture.tournaments.createOnline(host, Difficulty.MEDIUM).tournamentId();
+            String invitation = fixture.tournaments.inviteCode(tournament, host);
+            for (Profile entrant : entrants) fixture.tournaments.join(tournament, invitation, entrant);
+            fixture.tournaments.start(tournament, host);
+            var match = fixture.tournaments.nextMatch(tournament).orElseThrow();
+            assertTrue(match.profileIds().contains(host));
+            var receipt = fixture.rooms.createMatchRoom(tournament, match.matchId(), host);
+            assertNotNull(receipt.token());
+            assertTrue(receipt.room().lobbyLocked());
+            var other = fixture.tournaments.matchSpec(tournament, match.matchId(), GameMode.ONLINE)
+                    .players().stream().filter(player -> !player.profileId().equals(host)).findFirst().orElseThrow();
+            var joined = fixture.rooms.join(receipt.code(), other);
+            assertTrue(joined.room().lobbyLocked());
+            var initial = fixture.rooms.get(receipt.code(), receipt.token());
+            assertTrue(initial.lobbyLocked());
+            var bot = new PlayerSpec(UUID.randomUUID(), "Bot", PlayerColor.YELLOW,
+                    PlayerKind.BOT, BotLevel.EASY, List.of(), "default", "default");
+            for (var update : List.of(
+                    new OnlineRoomService.LobbySpec(Difficulty.HARD, 2, List.of()),
+                    new OnlineRoomService.LobbySpec(Difficulty.MEDIUM, 3, List.of()),
+                    new OnlineRoomService.LobbySpec(Difficulty.MEDIUM, 3, List.of(bot)),
+                    initial.lobby())) {
+                assertThrows(IllegalStateException.class,
+                        () -> fixture.rooms.updateLobby(receipt.code(), receipt.token(), update));
+                assertThrows(IllegalStateException.class,
+                        () -> fixture.rooms.updateLobby(receipt.code(), joined.token(), update));
+            }
+            assertEquals(initial, fixture.rooms.get(receipt.code(), receipt.token()));
+            assertTrue(fixture.rooms.setReady(receipt.code(), receipt.token(), true).lobbyLocked());
+            assertTrue(fixture.rooms.setReady(receipt.code(), joined.token(), true).lobbyLocked());
+            assertTrue(fixture.rooms.start(receipt.code(), receipt.token()).lobbyLocked());
+
+            var ordinary = fixture.rooms.createRoom(new OnlineRoomService.LobbySpec(Difficulty.EASY, 2, List.of()),
+                    human(host, PlayerColor.RED));
+            assertFalse(ordinary.room().lobbyLocked());
+            var update = new OnlineRoomService.LobbySpec(Difficulty.HARD, 3, List.of(bot));
+            assertFalse(fixture.rooms.updateLobby(ordinary.code(), ordinary.token(), update).lobbyLocked());
+            assertEquals(update, fixture.rooms.get(ordinary.code(), ordinary.token()).lobby());
+            assertFalse(fixture.rooms.reconnect(ordinary.code(), ordinary.token()).lobbyLocked());
         }
     }
 
