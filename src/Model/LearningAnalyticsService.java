@@ -75,17 +75,28 @@ public final class LearningAnalyticsService {
     /** The primary key makes retries safe even across processes and restarts. */
     public void record(AnswerAttempt attempt) {
         Objects.requireNonNull(attempt);
-        try (var connection = open(); var insert = connection.prepareStatement(INSERT_ATTEMPT)) {
-            insert.setString(1, attempt.attemptId().toString());
-            insert.setString(2, attempt.gameId().toString());
-            insert.setString(3, attempt.profileId().toString());
-            insert.setInt(4, attempt.questionId());
-            insert.setString(5, attempt.topic().name());
-            insert.setString(6, attempt.difficulty().name());
-            insert.setBoolean(7, attempt.correct());
-            insert.setBoolean(8, attempt.practice());
-            insert.setString(9, attempt.answeredAt().toString());
-            insert.executeUpdate();
+        try (var connection = open()) {
+            connection.setAutoCommit(false);
+            try (var insert = connection.prepareStatement(INSERT_ATTEMPT)) {
+                insert.setString(1, attempt.attemptId().toString());
+                insert.setString(2, attempt.gameId().toString());
+                insert.setString(3, attempt.profileId().toString());
+                insert.setInt(4, attempt.questionId());
+                insert.setString(5, attempt.topic().name());
+                insert.setString(6, attempt.difficulty().name());
+                insert.setBoolean(7, attempt.correct());
+                insert.setBoolean(8, attempt.practice());
+                insert.setString(9, attempt.answeredAt().toString());
+                insert.executeUpdate();
+                connection.commit();
+            } catch (SQLException | RuntimeException failure) {
+                try {
+                    connection.rollback();
+                } catch (SQLException rollbackFailure) {
+                    failure.addSuppressed(rollbackFailure);
+                }
+                throw failure;
+            }
         } catch (SQLException e) {
             throw new StorageException("Could not save the learning attempt.", e);
         }
