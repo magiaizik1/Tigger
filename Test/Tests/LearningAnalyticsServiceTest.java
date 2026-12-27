@@ -90,6 +90,34 @@ class LearningAnalyticsServiceTest {
     }
 
     @Test
+    void identicalAttemptRetriesSucceedButEveryConflictingFieldIsRejected() {
+        var original = answer(profile, REVIEWS, true, false);
+        learning.record(original);
+        learning.record(original);
+        var reopened = new LearningAnalyticsService(db);
+        reopened.record(original);
+        UUID otherProfile = UUID.randomUUID();
+        var id = original.attemptId();
+        var conflicts = List.of(
+                new AnswerAttempt(id, UUID.randomUUID(), profile, 1, REVIEWS, Difficulty.HARD, true, false, Instant.EPOCH),
+                new AnswerAttempt(id, game, otherProfile, 1, REVIEWS, Difficulty.HARD, true, false, Instant.EPOCH),
+                new AnswerAttempt(id, game, profile, 2, REVIEWS, Difficulty.HARD, true, false, Instant.EPOCH),
+                new AnswerAttempt(id, game, profile, 1, REQUIREMENTS, Difficulty.HARD, true, false, Instant.EPOCH),
+                new AnswerAttempt(id, game, profile, 1, REVIEWS, Difficulty.EASY, true, false, Instant.EPOCH),
+                new AnswerAttempt(id, game, profile, 1, REVIEWS, Difficulty.HARD, false, false, Instant.EPOCH),
+                new AnswerAttempt(id, game, profile, 1, REVIEWS, Difficulty.HARD, true, true, Instant.EPOCH),
+                new AnswerAttempt(id, game, profile, 1, REVIEWS, Difficulty.HARD, true, false, Instant.EPOCH.plusNanos(1)));
+        for (var conflict : conflicts) {
+            assertThrows(StorageException.class, () -> reopened.record(conflict),
+                    "Conflicting immutable field must be rejected: " + conflict);
+        }
+        assertEquals(List.of(new TopicStats(REVIEWS, 1, 1)), reopened.stats(profile));
+        assertTrue(reopened.stats(otherProfile).isEmpty());
+        assertEquals(new TopicStats(REVIEWS, 1, 1), reopened.aggregate().get(REVIEWS));
+        assertDoesNotThrow(() -> reopened.record(original));
+    }
+
+    @Test
     void separatesProfilesButAggregatesAnonymousCountsAcrossPlayers() {
         UUID other = UUID.randomUUID();
         learning.record(answer(profile, REVIEWS, true, false));
