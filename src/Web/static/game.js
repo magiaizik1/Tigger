@@ -201,9 +201,17 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
         return alive() && connected && !consistencyBlocked && !replay && terminal(game) && confirmed(game) && nonempty(seatProfile)
             && game.players.some(p=>p.color===color && p.profileId===seatProfile && p.kind==='HUMAN');
     }
+    function seatConnected() {
+        return connected && !consistencyBlocked && (room.connected == null || Array.isArray(room.connected) && room.connected.includes(color));
+    }
+    function announceSnapshot(events = [], announcement) {
+        if (!replay) accessible(() => onAccessibleSnapshot(game, events, {announcement, online: {
+            seatColor:color, profileId:seatProfile, connected:seatConnected(), canCommand:can
+        }}));
+    }
     function can(type) {
         const actor = game.pending?.actor ?? game.activePlayer;
-        return alive() && connected && !consistencyBlocked && !waiting && !replay && !terminal(game) && !game.paused
+        return alive() && seatConnected() && !waiting && !replay && !terminal(game) && !game.paused
             && actor === color && ownsSeat(game) && game.allowedCommands.includes(type);
     }
     // Speech, audio and live-region failures must not reject a valid snapshot.
@@ -255,7 +263,10 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
                 && saveMessage(previous.game) !== saveMessage(game)) {
             say(saveMessage(game));
         }
-        if (!recovery && !replay) accessible(() => onAccessibleSnapshot(game, events));
+        if (!recovery && !replay) {
+            if (inFlight && !nextRoom) inFlight.events = events;
+            else announceSnapshot(events);
+        }
         return true;
     }
     function acceptRoom(next, events = next?.recentEvents ?? [], recovery = false) {
@@ -294,6 +305,7 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
         const request = beginRequest(action);
         try {
             draw();
+            announceSnapshot();
             const response = await api.request(base + '/' + action, 'POST', data, token, {signal:request.controller.signal});
             if (!currentRequest(request)) return;
             if (close) {
@@ -315,12 +327,18 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
                 connected = true; anchorClock(game,!game.paused && !terminal(game)); startPoll(); say(announcement);
                 accessible(() => stopAccessibleFeedback());
                 accessible(() => applyAccessProfile(root, profile, game.gameId));
-                accessible(() => onAccessibleSnapshot(game, room.recentEvents, {announcement}));
+                request.events = room.recentEvents;
+                request.announcement = announcement;
             } else {
                 if (!response || !acceptRoom(response)) throw new Error('Invalid or stale room response.');
                 if (action === 'save') say(saveMessage(game));
             }
-        } catch(error) { if (currentRequest(request)) say(error.message || 'Request failed.'); }
+        } catch(error) {
+            if (currentRequest(request)) {
+                say(error.message || 'Request failed.');
+                if (consistencyBlocked) request.announcement = error.message;
+            }
+        }
         finally { finishRequest(request); }
     }
     async function dispatch(type, value = null, targetColor = null) {
@@ -328,6 +346,7 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
         const request = beginRequest('command');
         try {
             draw();
+            announceSnapshot();
             const result = await api.request(base + '/commands','POST',{
                 commandId:uuid(), expectedVersion:game.version, actor:color, type, value, targetColor
             },token,{signal:request.controller.signal});
@@ -353,6 +372,7 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
             reconnect.disabled = false; leave.disabled = consistencyBlocked || !mayLeave();
             say('Unable to refresh the screen. Resynchronize to retry.');
         }
+        announceSnapshot(request.events, request.announcement);
     }
     function draw(recovery = false) {
         if (!alive()) return;
@@ -399,7 +419,7 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
             }
         } else if (game.paused) {
             nextActions.append(element(doc,'p','Waiting for the players to resume.'));
-        } else if (actorColor !== color) {
+        } else if (actorColor !== color || !ownsSeat(game)) {
             nextActions.append(element(doc,'p','Waiting for '+(player?.name??'the active player')+'.'));
         } else {
             for (const [type,label] of [['ROLL','Roll the dice'],['SPECIAL_ROLL','Roll the special dice'],
@@ -407,7 +427,7 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
                 if (game.allowedCommands.includes(type)) nextActions.append(button(doc,label,()=>dispatch(type),!can(type),type));
             }
             if (game.allowedCommands.includes('SELECT_TOKEN')) {
-                nextActions.append(element(doc,'p','Choose a highlighted token or its numbered button.'));
+                if (can('SELECT_TOKEN')) nextActions.append(element(doc,'p','Choose a highlighted token or its numbered button.'));
                 for (const move of game.legalMoves) nextActions.append(button(doc,'Token '+move.tokenId,
                     ()=>dispatch('SELECT_TOKEN',move.tokenId),!can('SELECT_TOKEN'),'token-'+move.tokenId));
             }
@@ -671,10 +691,10 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
                 say('Reconnected.');
             } else {
                 stopClock();
-                cancelReport();
+                cancelReport(); closeTutor();
                 say(message || 'Reconnecting… Waiting for current game state.');
             }
-            draw();
+            try { draw(); } finally { announceSnapshot(); }
         }
         api.pollRoom(code,token,room.roomVersion,game.version,next=>active() && acceptRoom(next),
             current.signal,connection).catch(error=>connection(false,error.message || 'Connection lost.'));
@@ -689,7 +709,7 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
     Promise.all([import('./board.js'),import('./learning.js')]).then(([board,learning])=>{
         if(alive()){modules={board,learning};draw();}
     }).catch(()=>{if(alive()){moduleError=true;draw();}});
-    accessible(() => onAccessibleSnapshot(game,room.recentEvents));draw();startPoll();
+    announceSnapshot(room.recentEvents);draw();startPoll();
     return handle;
 }
 

@@ -516,3 +516,69 @@ test('reduced-motion podium announces all seats once, including duplicate names 
     assert.equal(speech.spoken.length,count);
     access.stopAccessibleFeedback();
 });
+
+test('online announcements scope instructions and token choices to the connected authorized human seat', () => {
+    apply({narration: true});
+    const players = [{name:'Magi',color:'RED',kind:'HUMAN',profileId:'p1'},
+        {name:'Roni',color:'BLUE',kind:'HUMAN',profileId:'p2'}];
+    const state = snapshot({players,allowedCommands:['SELECT_TOKEN'],legalMoves:[{tokenId:1}],
+        notice:'Choose an available token.'});
+    const seat = (seatColor,profileId,connected=true,canCommand=()=>true) =>
+        ({online:{seatColor,profileId,connected,canCommand}});
+    const check = (yes,no) => {
+        assert.match(liveText(),yes);
+        assert.doesNotMatch(liveText(),no);
+        assert.equal(speech.spoken.at(-1).text,liveText());
+    };
+    access.onAccessibleSnapshot(state,[],seat('BLUE','p2'));
+    check(/Waiting for Magi/,/Choose|Available tokens/);
+    access.onAccessibleSnapshot(state,[],seat('RED','p1'));
+    check(/Choose an available token.*Available tokens: 1/,/Waiting for/);
+    access.onAccessibleSnapshot({...state,version:2,activePlayer:'BLUE'},[
+        {eventId:'notice',kind:'NOTICE',message:'Choose an opponent.'},
+        {eventId:'capture',kind:'CAPTURE',actor:'BLUE',tokenId:4,message:'Choose again.'}
+    ],seat('RED','p1'));
+    check(/Token 4 captured.*Waiting for Roni/,/Choose|Available tokens/);
+    access.onAccessibleSnapshot({...state,version:3},[],seat('RED','p1',false));
+    check(/Connection unavailable/,/Choose|Available tokens/);
+    access.onAccessibleSnapshot({...state,version:4,paused:true},[],seat('RED','p1'));
+    check(/Game paused/,/Choose|Available tokens/);
+    access.onAccessibleSnapshot({...state,version:5},[],seat('RED','wrong-profile'));
+    check(/Waiting for Magi/,/Choose|Available tokens/);
+    access.onAccessibleSnapshot({...state,version:6,players:[{...players[0],kind:'BOT'},players[1]]},[],seat('RED','p1'));
+    check(/Waiting for Magi/,/Choose|Available tokens/);
+    access.onAccessibleSnapshot({...state,version:7},[],seat('RED','p1',true,()=>false));
+    check(/Waiting for the current action/,/Choose|Available tokens/);
+});
+
+test('online question and opponent instructions follow pending actor rather than turn owner', () => {
+    apply({narration:true});
+    const players = [{name:'Magi',color:'RED',kind:'HUMAN',profileId:'p1'},
+        {name:'Roni',color:'BLUE',kind:'HUMAN',profileId:'p2'}];
+    const seat = (seatColor,profileId) => ({online:{seatColor,profileId,connected:true,canCommand:()=>true}});
+    access.onAccessibleSnapshot(snapshot({players}),[],seat('RED','p1'));
+    const question = {id:2,text:'Which design?',options:['First','Second']};
+    const pending = {eventId:'q1',type:'QUESTION',actor:'BLUE',question};
+    const asking = snapshot({players,version:2,pending,allowedCommands:['ANSWER']});
+    const event = {eventId:'q1',kind:'QUESTION_SHOWN',actor:'BLUE',questionId:2};
+    access.onAccessibleSnapshot(asking,[event],seat('RED','p1'));
+    assert.match(liveText(),/question was presented to Roni.*Waiting for Roni/);
+    assert.doesNotMatch(liveText(),/Which design|Option 1|Choose an answer/);
+    access.onAccessibleSnapshot(asking,[event],seat('BLUE','p2'));
+    assert.match(liveText(),/Which design.*Option 1: First.*Choose an answer/);
+    assert.equal(speech.spoken.at(-1).text,liveText());
+    const answer={questionId:2,selectedIndex:0,correctIndex:0,correct:true,movementDelta:1};
+    access.onAccessibleSnapshot({...asking,version:3,pending:{...pending,requiresAck:true},
+        lastAnswer:answer,lastAnswerEventId:'a1',allowedCommands:['ACK']},
+        [{eventId:'a1',kind:'ANSWERED',actor:'BLUE',answer}],seat('RED','p1'));
+    assert.match(liveText(),/Answer correct/);
+    assert.doesNotMatch(liveText(),/Continue|Choose|Option 1/);
+    const choosing=snapshot({players,version:4,pending:{actor:'BLUE',opponents:['RED'],eligibleTokenIds:[2]},
+        allowedCommands:['SELECT_OPPONENT','SELECT_OPPONENT_TOKEN']});
+    access.onAccessibleSnapshot(choosing,[],seat('BLUE','p2'));
+    assert.match(liveText(),/Choose an opponent.*Choose an opponent token.*Available opponent tokens: 2.*Available opponents: Magi/);
+    access.onAccessibleSnapshot(choosing,[],seat('RED','p1'));
+    assert.match(liveText(),/Waiting for Roni/);
+    assert.doesNotMatch(liveText(),/Choose|Available/);
+    assert.equal(speech.spoken.at(-1).text,liveText());
+});

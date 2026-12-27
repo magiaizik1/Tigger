@@ -364,6 +364,7 @@ test('authenticated reconnect restores an older unconfirmed game and resets pres
     assert.equal(prior.signal.aborted,true);
     assert.equal(poll.gv,3);assert.equal(poll.rv,10);
     assert.match(root.textContent,/restored an earlier saved state/i);
+    assert.match(root.querySelector('[data-access-live]').textContent,/restored an earlier saved state.*Roll the dice/i);
     assert.equal(descendants(root).find(n=>n.className==='game-timer').textContent,'0:03');
     assert.equal(prior.callback(room(28,{game:game(7)})),false);
     assert.equal(poll.callback(room(11,{game:game(2)})),false);
@@ -657,6 +658,8 @@ test('disconnect freezes the clock, blocks commands and restores only accepted s
     });
     await modulesReady();now=4000;timer();notify(false);now=30000;timer();
     assert.match(root.textContent,/Reconnecting/);
+    assert.match(root.querySelector('[data-access-live]').textContent,/Connection unavailable/);
+    assert.doesNotMatch(root.querySelector('[data-access-live]').textContent,/Roll the dice/);
     assert.equal(descendants(root).find(n=>n.className==='game-timer').textContent,'0:04');
     assert.equal(await dispatchCommand('ROLL'),false);
     for(const name of ['Save game','Vote to pause','Roll the dice'])assert.equal(findButton(name).disabled,true);
@@ -667,6 +670,7 @@ test('disconnect freezes the clock, blocks commands and restores only accepted s
     now+=1000;timer();
     assert.equal(descendants(root).find(n=>n.className==='game-timer').textContent,'0:13');
     assert.equal(findButton('Roll the dice').disabled,false);
+    assert.match(root.querySelector('[data-access-live]').textContent,/Roll the dice/);
     notify(false);assert.equal(receive(room(3,{game:game(3,{paused:true,elapsedMillis:15000})})),true);notify(true);
     assert.equal(await dispatchCommand('ROLL'),false);
     notify(false);assert.equal(receive(room(4,{game:game(4,{activePlayer:'BLUE'})})),true);notify(true);
@@ -753,4 +757,41 @@ test('resynchronization and accessibility changes do not repeat the victory anim
     poll.callback(finalRoom(4,'SUCCESS'));
     assert.equal(podium().dataset.celebrate,'false');
     assert.equal(handle.mayLeave(),true);
+});
+
+test('online live region follows seat permissions including same-version presence changes', async()=>{
+    mount(room(1,{game:game(1,{activePlayer:'BLUE'}),connected:['RED','BLUE']}));
+    const live=()=>root.querySelector('[data-access-live]').textContent;
+    assert.match(live(),/Waiting for Roni/);
+    assert.doesNotMatch(live(),/Roll the dice/);
+    assert.equal(poll.callback(room(2,{game:game(2),connected:['BLUE']})),true);
+    assert.match(live(),/Connection unavailable/);
+    assert.equal(await dispatchCommand('ROLL'),false);
+    assert.equal(poll.callback(room(3,{game:game(2),connected:['RED','BLUE']})),true);
+    assert.match(live(),/Roll the dice/);
+    assert.equal(await dispatchCommand('ROLL'),true);
+});
+
+test('rollback to an opponent turn announces recovery without offering unavailable actions',async()=>{
+    mount(room(6));await modulesReady();
+    response=()=>room(2,{game:game(2,{activePlayer:'BLUE'})});
+    findButton('Resynchronize').emit('click');await tick();
+    const live=root.querySelector('[data-access-live]').textContent;
+    assert.match(live,/restored an earlier saved state.*Waiting for Roni/i);
+    assert.doesNotMatch(live,/Roll the dice|Choose|Continue/);
+    assert.equal(await dispatchCommand('ROLL'),false);
+});
+
+test('a poll changing the actor during an outstanding command updates the waiting announcement immediately',async()=>{
+    let complete;
+    mount();response=()=>new Promise(resolve=>complete=resolve);
+    const request=dispatchCommand('ROLL');
+    const live=()=>root.querySelector('[data-access-live]').textContent;
+    assert.match(live(),/Waiting for the current action/);
+    assert.doesNotMatch(live(),/Roll the dice/);
+    assert.equal(poll.callback(room(2,{game:game(2,{activePlayer:'BLUE'})})),true);
+    assert.match(live(),/Waiting for Roni/);
+    complete({accepted:true,snapshot:game(2,{activePlayer:'BLUE'}),events:[]});
+    await request;
+    assert.match(live(),/Waiting for Roni/);
 });
