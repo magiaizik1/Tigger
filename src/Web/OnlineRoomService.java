@@ -508,8 +508,24 @@ public final class OnlineRoomService implements AutoCloseable {
         for (OnlineRoom room : registry.roomsSnapshot()) {
             if (room.started()) trackStorage(room, engine(room).snapshot().gameId());
         }
+        releaseMissingTournamentLobbies();
         coordinator.recoverPending();
     }
+
+    private void releaseMissingTournamentLobbies() {
+        for (var tournament : tournaments.list()) {
+            if (tournament.mode() != GameMode.ONLINE
+                    || tournament.status() != ExtraContracts.TournamentStatus.IN_PROGRESS) continue;
+            var match = tournaments.nextMatch(tournament.tournamentId()).orElse(null);
+            if (match == null || match.finished() || match.gameId() != null || match.roomCode() == null) continue;
+            String code = match.roomCode();
+            // A capacity-limited restore can leave a valid room on disk. Read failures
+            // must propagate, never count as proof that a reservation can be removed.
+            if (registry.find(code).isPresent() || persistence.hasSavedCode(code)) continue;
+            tournaments.unbindOnlineRoom(tournament.tournamentId(), match.matchId(), code);
+        }
+    }
+
     public void checkJoinAttempt(String clientKey) { auth.checkJoinAttempt(clientKey); }
     private void checkPresence() {
         if (closed) return;

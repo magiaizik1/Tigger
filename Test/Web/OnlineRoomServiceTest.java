@@ -85,6 +85,36 @@ class OnlineRoomServiceTest {
         assertThrows(IllegalArgumentException.class,()->new OnlineRoomService.LobbySpec(Difficulty.HARD,3,List.of(bot,other)));
     }
 
+    @Test void restartReleasesOnlyMissingUnstartedTournamentRooms() throws Exception {
+        UUID host = UUID.randomUUID(), tournament, match;
+        try (var first = new OnlineServerTest.Fixture(directory)) {
+            tournament = first.tournaments.createOnline(host, Difficulty.EASY).tournamentId();
+            String invite = first.tournaments.inviteCode(tournament, host);
+            for (int i = 0; i < 4; i++)
+                first.tournaments.join(tournament, invite, new Profile(i == 1 ? host : UUID.randomUUID(),
+                        "Player " + i, "default", "default", List.of()));
+            first.tournaments.start(tournament, host);
+            match = first.tournaments.nextMatch(tournament).orElseThrow().matchId();
+            var lobby = first.rooms.createMatchRoom(tournament, match, host);
+            first.rooms.restoreSavedRooms();
+            assertEquals(lobby.code(), first.tournaments.nextMatch(tournament).orElseThrow().roomCode());
+        }
+        try (var next = new OnlineServerTest.Fixture(directory)) {
+            var before = next.tournaments.nextMatch(tournament).orElseThrow();
+            next.rooms.restoreSavedRooms();
+            next.rooms.restoreSavedRooms();
+            var restored = next.tournaments.nextMatch(tournament).orElseThrow();
+            assertEquals(before.profileIds(), restored.profileIds());
+            assertEquals(match, restored.matchId());
+            assertNull(restored.roomCode());
+            assertThrows(SecurityException.class, () -> next.rooms.createMatchRoom(tournament, match, UUID.randomUUID()));
+            var replacement = next.rooms.createMatchRoom(tournament, match, host);
+            assertNull(replacement.token());
+            assertThrows(IllegalStateException.class, () -> next.rooms.createMatchRoom(tournament, match, host));
+            assertEquals(replacement.code(), next.tournaments.nextMatch(tournament).orElseThrow().roomCode());
+        }
+    }
+
     @Test void nonPlayingHostCannotExposeReservedSeatOrJoinAsSpectator() throws Exception {
         try (var fixture = new OnlineServerTest.Fixture(directory)) {
             List<Profile> entrants = new ArrayList<>();
