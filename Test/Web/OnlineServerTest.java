@@ -40,6 +40,66 @@ class OnlineServerTest {
             assertNotEquals(receipt.token(),joined.token());
         }
     }
+    @Test void tournamentLobbyLockIsPublishedByHttpAndSurvivesRestart() throws Exception {
+        String code, bearer;
+        try (Fixture fixture = new Fixture(dir, completeQuestionBank())) {
+            URI address = fixture.server.start(new InetSocketAddress("127.0.0.1", 0));
+            var entrants = new ArrayList<WebProfileSessionService.ProfileReceipt>();
+            for (int i = 0; i < 4; i++) entrants.add(fixture.register(address, "Entrant " + i));
+            var host = entrants.getFirst();
+            UUID hostId = host.profile().profileId();
+            UUID tournament = fixture.tournaments.createOnline(hostId, Difficulty.MEDIUM).tournamentId();
+            String invitation = fixture.tournaments.inviteCode(tournament, hostId);
+            for (var entrant : entrants) fixture.tournaments.join(tournament, invitation, entrant.profile());
+            fixture.tournaments.start(tournament, hostId);
+            var match = fixture.tournaments.nextMatch(tournament).orElseThrow();
+            var response = send(address, "/api/tournaments/" + tournament + "/matches/" + match.matchId()
+                    + "/room", "POST", "{}", host.token());
+            assertEquals(200, response.statusCode(), response.body());
+            var receipt = codec.decode(response.body(), OnlineRoomService.JoinReceipt.class);
+            assertTrue(receipt.room().lobbyLocked());
+            assertNotNull(receipt.token());
+            code = receipt.code();
+            bearer = receipt.token();
+            String path = "/api/rooms/" + code;
+            var other = entrants.stream().filter(e -> !e.profile().profileId().equals(hostId)
+                    && match.profileIds().contains(e.profile().profileId())).findFirst().orElseThrow();
+            var join = send(address, path + "/join", "POST",
+                    codec.encode(new OnlineServer.JoinRoom(player(other.profile(), PlayerColor.BLUE))), other.token());
+            assertEquals(200, join.statusCode(), join.body());
+            var guest = codec.decode(join.body(), OnlineRoomService.JoinReceipt.class);
+            assertTrue(guest.room().lobbyLocked());
+            var get = send(address, path, "GET", null, bearer);
+            assertEquals(200, get.statusCode());
+            var snapshot = codec.decode(get.body(), OnlineRoomService.RoomSnapshot.class);
+            assertTrue(snapshot.lobbyLocked());
+            var poll = send(address, path + "/events?rv=" + receipt.room().roomVersion() + "&gv=0",
+                    "GET", null, bearer);
+            assertEquals(200, poll.statusCode(), poll.body());
+            assertTrue(codec.decode(poll.body(), OnlineRoomService.RoomSnapshot.class).lobbyLocked());
+            var update = new OnlineServer.LobbyUpdate(new OnlineRoomService.LobbySpec(Difficulty.HARD, 3, List.of()));
+            assertEquals(409, send(address, path + "/lobby", "POST", codec.encode(update), bearer).statusCode());
+            var reconnected = send(address, path + "/reconnect", "POST", "{}", bearer);
+            assertEquals(200, reconnected.statusCode());
+            assertTrue(codec.decode(reconnected.body(), OnlineRoomService.RoomSnapshot.class).lobbyLocked());
+            fixture.rooms.setReady(code, bearer, true);
+            fixture.rooms.setReady(code, guest.token(), true);
+            assertTrue(fixture.rooms.start(code, bearer).lobbyLocked());
+            fixture.rooms.leave(code, bearer);
+            fixture.rooms.leave(code, guest.token());
+            fixture.rooms.save(code, bearer);
+        }
+        try (Fixture restarted = new Fixture(dir)) {
+            restarted.rooms.restoreSavedRooms();
+            URI address = restarted.server.start(new InetSocketAddress("127.0.0.1", 0));
+            var get = send(address, "/api/rooms/" + code, "GET", null, bearer);
+            assertEquals(200, get.statusCode(), get.body());
+            var snapshot = codec.decode(get.body(), OnlineRoomService.RoomSnapshot.class);
+            assertTrue(snapshot.started());
+            assertTrue(snapshot.lobbyLocked());
+        }
+    }
+
     @Test void replayRequiresSeatCredentialAndCommittedFinishedGame() throws Exception {
         String savedCode, savedBearer;
         GameSnapshot savedFinal;
@@ -375,6 +435,16 @@ class OnlineServerTest {
             assertEquals(200,send(address,start,"POST","{}",token).statusCode());
             assertEquals(409,send(address,step,"POST",skip,token).statusCode());
         }
+    }
+
+    static List<Question> completeQuestionBank() {
+        var questions = new ArrayList<Question>();
+        for (Difficulty difficulty : Difficulty.values())
+            for (int i = 0; i < 12; i++) {
+                int id = questions.size() + 1;
+                questions.add(new Question(id, "Question " + id, List.of("A", "B", "C", "D"), 0, difficulty));
+            }
+        return List.copyOf(questions);
     }
 
     private static PlayerSpec player(Profile p,PlayerColor color){

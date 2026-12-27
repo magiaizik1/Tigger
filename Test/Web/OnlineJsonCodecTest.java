@@ -25,6 +25,27 @@ class OnlineJsonCodecTest {
                 List.of(),Set.of(),Set.of(),Set.of(),PlayerColor.RED,game,List.of(),null);
         assertEquals(room,codec.decode(codec.encode(room),OnlineRoomService.RoomSnapshot.class));
     }
+    @Test void lobbyLockRoundTripsAndOnlyExactLegacyShapeMayOmitIt() {
+        var lobby = new OnlineRoomService.LobbySpec(Difficulty.MEDIUM, 2, List.of());
+        for (boolean locked : List.of(false, true)) {
+            var room = new OnlineRoomService.RoomSnapshot("ABC123", 1, false, lobby,
+                    List.of(), Set.of(), Set.of(), Set.of(), PlayerColor.RED, null,
+                    List.of(), null, locked);
+            String json = codec.encode(room);
+            assertTrue(json.contains("\"lobbyLocked\":" + locked));
+            assertEquals(room, codec.decode(json, OnlineRoomService.RoomSnapshot.class));
+            String legacy = json.replace(",\"lobbyLocked\":" + locked, "");
+            assertFalse(codec.decode(legacy, OnlineRoomService.RoomSnapshot.class).lobbyLocked());
+            assertThrows(IllegalArgumentException.class, () -> codec.decode(
+                    json.replace("\"lobbyLocked\":" + locked, "\"lobbyLocked\":null"),
+                    OnlineRoomService.RoomSnapshot.class));
+            assertThrows(IllegalArgumentException.class, () -> codec.decode(
+                    json.replace("\"lobbyLocked\":" + locked, "\"lobbyLocked\":\"true\""),
+                    OnlineRoomService.RoomSnapshot.class));
+            assertThrows(IllegalArgumentException.class, () -> codec.decode(
+                    legacy.replace("\"notice\":", "\"unknown\":"), OnlineRoomService.RoomSnapshot.class));
+        }
+    }
     @Test void malformedUnknownAndDuplicateFieldsAreRejected() {
         String valid=codec.encode(new OnlineServer.Ready(true));
         assertEquals(new OnlineServer.Ready(true),codec.decode(valid,OnlineServer.Ready.class));

@@ -166,18 +166,21 @@ public final class OnlineJsonCodec {
         }
         if (allowed(type) && value instanceof Map<?,?> map) {
             RecordComponent[] fields=type.getRecordComponents();
-            // Only the exact pre-presentation GameSnapshot schema is a supported
-            // legacy shape. Partial new schemas and unknown fields remain invalid.
+            // Support only the exact legacy snapshot shapes. Partial schemas
+            // and unknown fields remain invalid.
             boolean legacySnapshot = type == GameSnapshot.class
                     && !map.containsKey("lastRoll") && !map.containsKey("saveStatus");
-            if (map.size() != fields.length - (legacySnapshot ? 2 : 0)) throw invalid();
+            boolean legacyRoom = type == OnlineRoomService.RoomSnapshot.class
+                    && !map.containsKey("lobbyLocked");
+            if (map.size() != fields.length - (legacySnapshot ? 2 : 0) - (legacyRoom ? 1 : 0)) throw invalid();
             Object[] args=new Object[fields.length]; Class<?>[] signature=new Class<?>[fields.length];
             for(int i=0;i<fields.length;i++) {
                 RecordComponent field=fields[i];
-                if (!map.containsKey(field.getName()) && !(legacySnapshot
+                boolean missingLegacyLock = legacyRoom && field.getName().equals("lobbyLocked");
+                if (!map.containsKey(field.getName()) && !missingLegacyLock && !(legacySnapshot
                         && (field.getName().equals("lastRoll") || field.getName().equals("saveStatus"))))
                     throw invalid();
-                args[i]=convert(map.get(field.getName()),field.getGenericType(),level+1);
+                args[i]=missingLegacyLock ? false : convert(map.get(field.getName()),field.getGenericType(),level+1);
                 signature[i]=field.getType();
             }
             try { return type.getConstructor(signature).newInstance(args); }

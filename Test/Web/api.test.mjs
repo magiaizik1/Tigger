@@ -236,6 +236,23 @@ test('polling rejects permanent auth errors and foreign room snapshots without c
     assert.equal(requests.length, 2);
 });
 
+test('polling validates the optional lobby lock and preserves boolean values', async () => {
+    for (const lobbyLocked of [true, false]) {
+        const controller = new AbortController();
+        handler = (_req, res) => json(res, 200, room(2, null, {lobbyLocked}));
+        await withDeadline(pollRoom(CODE, TOKEN, 1, 0, snapshot => {
+            assert.equal(snapshot.lobbyLocked, lobbyLocked);
+            controller.abort();
+        }, controller.signal));
+    }
+    for (const lobbyLocked of [null, 'false', 0, {}]) {
+        const controller = new AbortController();
+        handler = (_req, res) => json(res, 200, room(2, null, {lobbyLocked}));
+        await assert.rejects(pollRoom(CODE, TOKEN, 1, 0, () => assert.fail('Malformed lock accepted'),
+            controller.signal), error => error.errorCode === 'INVALID_RESPONSE');
+    }
+});
+
 test('aborting an in-flight poll releases the HTTP request and prevents rendering', async () => {
     const started = latch();
     const disconnected = latch();

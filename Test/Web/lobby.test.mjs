@@ -288,6 +288,76 @@ test('host edits use seat token; readiness updates preserve unsaved settings', a
     assert.match(root.textContent, /HARD/);
 });
 
+test('fixed tournament lobby hides every setting for both seats while normal actions remain', async () => {
+    setup();
+    const locked = room({lobbyLocked: true, players: [OWNER, GUEST],
+        connected: ['RED', 'GREEN'], ready: ['GREEN']});
+    controller.acceptReceipt(receipt(locked));
+    assert.match(root.textContent, /settings were fixed when the tournament was created/);
+    assert.equal(descendants(root).some(n => n.className === 'lobby-config'), false);
+    assert.equal(descendants(root).some(n => n.dataset.action === 'save-settings'), false);
+    for (const name of ['seatCount', 'difficulty', 'bot-BLUE', 'level-BLUE']) {
+        assert.equal(descendants(root).some(n => n.name === name), false);
+    }
+    handler = () => ({...locked, roomVersion: 2, ready: ['RED', 'GREEN']});
+    click(root, 'ready');
+    await flush();
+    assert.equal(requests[0].path, '/api/rooms/' + CODE + '/ready');
+    assert.equal(action(root, 'start').disabled, false);
+    assert.equal(action(root, 'leave').disabled, false);
+    controller.destroy();
+    storage.delete("tigger.roomSeat.v1");
+    setup();
+    controller.acceptReceipt(receipt({...locked, owner: 'GREEN'}));
+    assert.match(root.textContent, /settings were fixed/);
+    assert.equal(descendants(root).some(n => n.className === 'lobby-config'), false);
+    assert.equal(descendants(root).some(n => n.dataset.action === 'start'), false);
+    assert.equal(action(root, 'ready').disabled, false);
+});
+
+test('polling a locked lobby removes a draft and detached submit cannot send settings', async () => {
+    setup();
+    controller.acceptReceipt(receipt(room({lobbyLocked: false})));
+    const editor = form(root, 'lobby-config');
+    control(editor, 'difficulty').value = 'HARD';
+    push(room({roomVersion: 2, lobbyLocked: true}));
+    assert.match(root.textContent, /settings were fixed/);
+    assert.equal(root.contains(editor), false);
+    editor.emit('submit');
+    await flush();
+    assert.equal(requests.length, 0);
+    push(room({roomVersion: 1, lobbyLocked: false}));
+    assert.equal(descendants(root).some(n => n.className === 'lobby-config'), false);
+    push(room({roomVersion: 3, lobbyLocked: 'false'}));
+    assert.match(root.textContent, /invalid room/);
+    assert.equal(descendants(root).some(n => n.className === 'lobby-config'), false);
+});
+
+test('reconnect respects a locked room; leaving allows ordinary room settings again', async () => {
+    saveSeat();
+    handler = () => room({roomVersion: 8, lobbyLocked: true});
+    setup();
+    await controller.reconnect();
+    assert.match(root.textContent, /settings were fixed/);
+    assert.equal(descendants(root).some(n => n.className === 'lobby-config'), false);
+    handler = () => null;
+    click(root, 'leave');
+    await flush();
+    controller.acceptReceipt(receipt(room({lobbyLocked: false})));
+    assert.doesNotMatch(root.textContent, /settings were fixed/);
+    assert.ok(form(root, 'lobby-config'));
+    assert.equal(action(root, 'save-settings').disabled, false);
+});
+
+test('lock must be a boolean when supplied, while legacy receipts remain usable', () => {
+    setup();
+    for (const lobbyLocked of [null, 'true', 'false', 1, {}, []])
+        assert.throws(() => controller.acceptReceipt(receipt(room({lobbyLocked}))), /invalid room/);
+    assert.equal(storage.size, 0);
+    controller.acceptReceipt(receipt(room()));
+    assert.ok(form(root, 'lobby-config'));
+});
+
 test('old poll and command responses cannot overwrite a newer room state', async () => {
     setup();
     controller.acceptReceipt(receipt());
