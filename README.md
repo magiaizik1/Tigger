@@ -232,6 +232,12 @@ optional `tigger.dataDir` override, pass the same property to both the setup
 utility and the game. Administrator access requires successful login; an invalid configuration
 remains blocked while ordinary games remain available.
 
+Initialization writes and verifies a temporary file in the configuration directory,
+then publishes it atomically without replacing an existing file. The directory must
+support hard links (for example, local NTFS or a compatible Linux/macOS filesystem).
+If publication is unsupported, setup fails rather than risking an incomplete or
+overwritten configuration.
+
 Never commit administrator credentials or a personal `admin.properties` file.
 For assessment, arrange the administrator configuration and access instructions
 through the course-approved submission channel.
