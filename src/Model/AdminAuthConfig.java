@@ -157,6 +157,18 @@ public final class AdminAuthConfig {
                 properties.store(wrapped, null);
             }
 
+            Properties written = new Properties();
+            try (InputStream input = Files.newInputStream(temporary)) {
+                try {
+                    written.load(input);
+                } catch (IllegalArgumentException malformed) {
+                    throw new IOException("Invalid staged administrator configuration.", malformed);
+                }
+            }
+            if (!properties.equals(written)) {
+                throw new IOException("Staged administrator configuration differs from expected values.");
+            }
+
             // A hard link publishes an existing complete file in one create-only
             // operation. Unlike ATOMIC_MOVE, it must fail if target already exists.
             // Filesystems without hard-link support fail closed.
