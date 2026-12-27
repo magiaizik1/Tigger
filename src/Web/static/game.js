@@ -195,31 +195,50 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
     function accessible(action) {
         try { action(); } catch { /* Accessibility devices are optional. */ }
     }
-    function acceptGame(next, events = [], recovery = false, nextRoom = room) {
+    function acceptGame(next, events = [], recovery = false, nextRoom = null) {
         if (!validGame(next) || !validEvents(events) || next.gameId !== game.gameId || next.version < game.version) return false;
         if (game.lastRoll && (!next.lastRoll || next.lastRoll.version < game.lastRoll.version
                 || next.lastRoll.version === game.lastRoll.version && next.lastRoll.eventId !== game.lastRoll.eventId)) return false;
         const previous = {game, room, clockBase, clockAt, clockRunning};
-        // A delayed equal-version response cannot withdraw a durable success receipt.
-        if (next.version === game.version && game.saveStatus?.state === 'SUCCESS'
-                && next.saveStatus?.state !== 'SUCCESS') next = {...next,saveStatus:game.saveStatus};
-        game = next; room = nextRoom;
+        // Only an ordered room snapshot (or an authenticated reconnect) can
+        // replace same-game-version save evidence. Command responses do not carry
+        // a room cursor, and conflicting duplicates cannot supersede that evidence.
+        const newerReceipt = recovery || nextRoom && (nextRoom.roomVersion > room.roomVersion
+            || nextRoom.game.version > room.game.version);
+        if (next.version === game.version && !newerReceipt)
+            next = {...next,saveStatus:game.saveStatus};
+        const revokedReplay = replay && (!confirmed(next) || next.version !== replay.version
+            || !terminal(next) || next.abandoned) ? replay : null;
+        if (revokedReplay) replay = null;
+        game = next; room = nextRoom ?? room;
         if (recovery || next.version !== previous.game.version || next.elapsedMillis !== previous.game.elapsedMillis
                 || next.paused !== previous.game.paused || terminal(next) !== terminal(previous.game))
             anchorClock(next,connected && !next.paused && !terminal(next));
         try { draw(recovery); }
         catch {
             game = previous.game; room = previous.room;
+            if (revokedReplay) replay = revokedReplay;
             ({clockBase,clockAt,clockRunning}=previous);
             // All fallible module rendering takes place off-screen. The visible
             // controls, question tracking, focus and Tutor session remain intact.
             return false;
         }
+        if (revokedReplay) {
+            clearReplayView(revokedReplay);
+            say(saveMessage(game));
+        } else if (feedback.textContent === saveMessage(previous.game)
+                && saveMessage(previous.game) !== saveMessage(game)) {
+            say(saveMessage(game));
+        }
         if (!recovery && !replay) accessible(() => onAccessibleSnapshot(game, events));
         return true;
     }
     function acceptRoom(next, events = next?.recentEvents ?? [], recovery = false) {
-        if (!validRoom(next, code) || !validEvents(events) || next.roomVersion < room.roomVersion || next.game.gameId !== game.gameId) return false;
+        // A restored server can restart its room counter. Only the response to
+        // the authenticated reconnect request may reset it; game versions and
+        // game identity are still checked by acceptGame.
+        if (!validRoom(next, code) || !validEvents(events)
+                || (!recovery && next.roomVersion < room.roomVersion) || next.game.gameId !== game.gameId) return false;
         return acceptGame(next.game, events, recovery, next);
     }
     async function roomAction(action, data = {}, close = false) {
@@ -419,10 +438,14 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
         if (snapshot.saveStatus?.state === 'ERROR') return 'Save failed. Retry Save game.';
         return 'Save not yet confirmed.';
     }
+    function clearReplayView(current) {
+        current.controller?.abort();
+        replayHost.replaceChildren(); replayHost.hidden=true; body.hidden=false; setup.hidden=false;
+    }
     function closeReplay() {
         if (!replay) return;
-        replay.controller?.abort(); replay = null;
-        replayHost.replaceChildren(); replayHost.hidden=true; body.hidden=false; setup.hidden=false;
+        const current = replay; replay = null;
+        clearReplayView(current);
         draw(); accessible(() => [...frame.querySelectorAll('[data-focus-key]')].find(n=>n.dataset.focusKey==='replay'&&!n.disabled)?.focus());
     }
     function openReplay() {
