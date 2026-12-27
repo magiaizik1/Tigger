@@ -11,6 +11,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Executors;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -156,6 +158,43 @@ class LearningAnalyticsServiceTest {
         assertEquals(List.of(REQUIREMENTS), learning.recommend(profile, 1));
         assertTrue(learning.recommend(profile, 0).isEmpty());
         assertThrows(IllegalArgumentException.class, () -> learning.recommend(profile, -1));
+    }
+
+    @Test
+    void simultaneousConflictingAttemptsCommitOnlyOnePayload() throws Exception {
+        var secondService = new LearningAnalyticsService(db);
+        var first = answer(profile, REVIEWS, true, false);
+        var second = new AnswerAttempt(first.attemptId(), first.gameId(), first.profileId(),
+                first.questionId(), first.topic(), first.difficulty(), false, first.practice(),
+                first.answeredAt());
+        CountDownLatch start = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var a = pool.submit(() -> recordConcurrently(start, learning, first));
+            var b = pool.submit(() -> recordConcurrently(start, secondService, second));
+            start.countDown();
+            boolean firstWon = a.get(30, TimeUnit.SECONDS);
+            boolean secondWon = b.get(30, TimeUnit.SECONDS);
+            assertNotEquals(firstWon, secondWon);
+            var winner = firstWon ? first : second;
+            var loser = firstWon ? second : first;
+            var reopened = new LearningAnalyticsService(db);
+            assertDoesNotThrow(() -> reopened.record(winner));
+            assertThrows(StorageException.class, () -> reopened.record(loser));
+            assertEquals(List.of(new TopicStats(REVIEWS, 1, winner.correct() ? 1 : 0)),
+                    reopened.stats(profile));
+        }
+    }
+
+    private boolean recordConcurrently(CountDownLatch start, LearningAnalyticsService service,
+                                        AnswerAttempt attempt) throws InterruptedException {
+        start.await();
+        try {
+            service.record(attempt);
+            return true;
+        } catch (StorageException failure) {
+            assertEquals("Conflicting learning attempt ID.", failure.getMessage());
+            return false;
+        }
     }
 
     @Test
