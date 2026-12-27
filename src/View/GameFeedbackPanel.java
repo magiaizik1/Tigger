@@ -7,6 +7,11 @@ import Model.TurnPhase;
 
 import javax.swing.*;
 import java.awt.*;
+import java.awt.font.LineBreakMeasurer;
+import java.awt.font.TextAttribute;
+import java.awt.font.TextLayout;
+import java.text.AttributedString;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -20,6 +25,12 @@ public final class GameFeedbackPanel extends JPanel {
     private final JLabel duration = label("Active time: 00:00", 14, Font.PLAIN);
     private final JLabel saveStatus = label(" ", 13, Font.PLAIN);
     private final JPanel ranking = new JPanel();
+    private final JPanel content = new ResultContent();
+    private final JScrollPane scroll = new JScrollPane(content,
+            JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+    private int viewportWidth;
+    private Timer celebration;
+    private UUID celebratedGame;
     private final JButton replay = new JButton("Replay");
     private final JButton report = new JButton("Learning report");
     private final JButton back = new JButton("Return");
@@ -43,23 +54,40 @@ public final class GameFeedbackPanel extends JPanel {
         header.add(status);
         header.add(duration);
         header.add(saveStatus);
-        add(header, BorderLayout.NORTH);
+        content.setOpaque(false);
+        content.add(header, BorderLayout.NORTH);
         ranking.setOpaque(false);
         ranking.setLayout(new BoxLayout(ranking, BoxLayout.Y_AXIS));
-        JScrollPane scroll = new JScrollPane(ranking);
+        content.add(ranking, BorderLayout.CENTER);
+        scroll.getVerticalScrollBar().setUnitIncrement(24);
+        scroll.getViewport().addChangeListener(event -> {
+            int width = scroll.getViewport().getExtentSize().width;
+            if (width != viewportWidth) {
+                viewportWidth = width;
+                // Invalidate BoxLayout size caches when text needs different line breaks.
+                invalidateLayoutTree(content);
+                content.revalidate();
+            }
+        });
         scroll.setBorder(BorderFactory.createEmptyBorder());
         scroll.getViewport().setBackground(GameGuidePanel.BACKGROUND);
         add(scroll, BorderLayout.CENTER);
-        JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEADING, 6, 4));
+        JPanel actions = new JPanel(new GridLayout(0, 1, 0, 4));
         actions.setOpaque(false);
         for (JButton button : List.of(replay, report, back)) {
             NavigationButtonStyle.apply(button);
+            button.addFocusListener(new java.awt.event.FocusAdapter() {
+                @Override public void focusGained(java.awt.event.FocusEvent event) {
+                    content.scrollRectToVisible(SwingUtilities.convertRectangle(button.getParent(),
+                            button.getBounds(), content));
+                }
+            });
             actions.add(button);
         }
         replay.addActionListener(e -> { if (replay.isEnabled() && replayAction != null) replayAction.run(); });
         report.addActionListener(e -> { if (report.isEnabled() && reportAction != null) reportAction.run(); });
         back.addActionListener(e -> { if (back.isEnabled() && returnAction != null) returnAction.run(); });
-        add(actions, BorderLayout.SOUTH);
+        content.add(actions, BorderLayout.SOUTH);
         updateActions();
     }
 
@@ -82,10 +110,12 @@ public final class GameFeedbackPanel extends JPanel {
         if (newGame || snapshot.version() != current.version()) clearSaveStatus();
         current = snapshot;
         duration.setText("Active time: " + time(snapshot.elapsedMillis()) + "  •  " + snapshot.difficulty());
-        if (snapshot.phase() == TurnPhase.GAME_FINISHED && !snapshot.ranking().isEmpty()) {
+        if (hasPodium()) {
             status.setText("Congratulations! Winner: " + playerName(snapshot.ranking().getFirst()));
         } else if (snapshot.abandoned()) {
             status.setText("Game ended — replay only");
+        } else if (snapshot.phase() == TurnPhase.GAME_FINISHED) {
+            status.setText("Game finished");
         } else if (snapshot.paused()) {
             status.setText("Game paused");
         } else {
@@ -102,13 +132,75 @@ public final class GameFeedbackPanel extends JPanel {
         revalidate(); repaint();
     }
 
+    private boolean hasPodium() {
+        if (current == null || current.abandoned() || current.phase() != TurnPhase.GAME_FINISHED) return false;
+        List<PlayerColor> places = current.ranking();
+        return places.size() >= 2 && places.size() == current.players().size()
+                && new HashSet<>(places).size() == places.size()
+                && current.players().stream().allMatch(player -> places.contains(player.color()));
+    }
+
+    private void renderPodium(List<PlayerColor> places) {
+        JPanel podium = new JPanel();
+        podium.setName("Victory podium");
+        podium.getAccessibleContext().setAccessibleName(podium.getName());
+        podium.setLayout(new BoxLayout(podium, BoxLayout.Y_AXIS));
+        podium.setOpaque(false);
+        podium.setAlignmentX(LEFT_ALIGNMENT);
+        for (int i = 0; i < Math.min(3, places.size()); i++) {
+            String text = "Place " + (i + 1) + " · " + playerName(places.get(i));
+            JLabel step = label(text, i == 0 ? 19 : 16, Font.BOLD);
+            PlayerColor color = places.get(i);
+            current.players().stream().filter(p -> p.color() == color).findFirst().ifPresent(player ->
+                    step.setIcon(AvatarAssets.icon(player.avatarId(), 56 * profile.textPercent() / 100,
+                            profile.highContrast())));
+            step.setIconTextGap(12);
+            step.setFont(step.getFont().deriveFont(step.getFont().getSize2D() * profile.textPercent() / 100f));
+            step.setForeground(profile.highContrast() ? Color.WHITE : i == 0 ? GameGuidePanel.GOLD : GameGuidePanel.TEXT);
+            step.setBackground(profile.highContrast() ? Color.BLACK : GameGuidePanel.SURFACE);
+            step.setOpaque(true);
+            step.setToolTipText(text);
+            step.setBorder(BorderFactory.createCompoundBorder(
+                    BorderFactory.createMatteBorder(0, 4, 0, 0, step.getForeground()),
+                    BorderFactory.createEmptyBorder(8, 12, 8, 12)));
+            podium.add(step);
+        }
+        ranking.add(podium);
+        if (current.gameId().equals(celebratedGame)) return;
+        celebratedGame = current.gameId();
+        if (profile.reducedMotion() || profile.highContrast()) return;
+        // A single soft highlight, independent of the save callback and controls.
+        JLabel first = (JLabel) podium.getComponent(0);
+        long started = System.nanoTime();
+        celebration = new Timer(32, event -> {
+            double progress = Math.min(1.0, (System.nanoTime() - started) / 550_000_000.0);
+            Color base = GameGuidePanel.SURFACE;
+            int lift = (int) (24 * Math.sin(Math.PI * progress));
+            first.setBackground(new Color(base.getRed() + lift, base.getGreen() + lift, base.getBlue()));
+            if (progress >= 1) stopCelebration();
+        });
+        celebration.start();
+    }
+
+    private void stopCelebration() {
+        if (celebration != null) { celebration.stop(); celebration = null; }
+    }
+
+    @Override public void removeNotify() {
+        stopCelebration();
+        super.removeNotify();
+    }
+
     private void renderRanking() {
+        stopCelebration();
         ranking.removeAll();
         if (current == null) return;
         List<PlayerColor> places = current.ranking();
+        boolean victory = hasPodium();
+        if (victory) renderPodium(places);
         for (PlayerColor color : places) {
             int place = places.indexOf(color) + 1;
-            addRow(place + ". " + playerName(color), place == 1 && terminal());
+            addRow(place + ". " + playerName(color), place == 1 && victory);
         }
         for (PlayerDto player : current.players()) {
             if (!places.contains(player.color())) {
@@ -120,7 +212,7 @@ public final class GameFeedbackPanel extends JPanel {
     private void addRow(String text, boolean winner) {
         JLabel row = label(text, winner ? 20 : 15, winner ? Font.BOLD : Font.PLAIN);
         row.setFont(row.getFont().deriveFont(row.getFont().getSize2D() * profile.textPercent() / 100f));
-        row.setForeground(winner ? GameGuidePanel.GOLD : GameGuidePanel.TEXT);
+        row.setForeground(profile.highContrast() ? Color.WHITE : winner ? GameGuidePanel.GOLD : GameGuidePanel.TEXT);
         row.setBorder(BorderFactory.createEmptyBorder(7, 8, 7, 8));
         row.setToolTipText(text);
         ranking.add(row);
@@ -141,9 +233,19 @@ public final class GameFeedbackPanel extends JPanel {
         status.setFont(status.getFont().deriveFont(20f * value.textPercent() / 100));
         duration.setFont(duration.getFont().deriveFont(14f * value.textPercent() / 100));
         saveStatus.setFont(saveStatus.getFont().deriveFont(13f * value.textPercent() / 100));
-        for (JButton button : List.of(replay, report, back))
+        Color background = value.highContrast() ? Color.BLACK : GameGuidePanel.BACKGROUND;
+        for (JButton button : List.of(replay, report, back)) {
             button.setFont(button.getFont().deriveFont(14f * value.textPercent() / 100));
-        // Feedback and the winner celebration are deliberately static, including reduced motion.
+            // The navigation border already draws a white outline and a double
+            // keyboard-focus outline when the button background is black.
+            button.setBackground(value.highContrast() ? Color.BLACK : GameGuidePanel.SURFACE);
+            button.setForeground(value.highContrast() ? Color.WHITE : GameGuidePanel.TEXT);
+        }
+        setBackground(background);
+        scroll.setBackground(background);
+        scroll.getViewport().setBackground(background);
+        duration.setForeground(value.highContrast() ? Color.WHITE : GameGuidePanel.TEXT);
+        saveStatus.setForeground(value.highContrast() ? Color.WHITE : GameGuidePanel.TEXT);
         status.setForeground(value.highContrast() ? Color.WHITE : GameGuidePanel.GOLD);
         renderRanking();
         revalidate(); repaint();
@@ -249,11 +351,112 @@ public final class GameFeedbackPanel extends JPanel {
         return String.format(Locale.ROOT, "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60);
     }
 
-    private static JLabel label(String text, int size, int style) {
-        JLabel result = new JLabel(text);
+    private JLabel label(String text, int size, int style) {
+        JLabel result = new WrappingLabel(text);
         result.putClientProperty("html.disable", Boolean.TRUE);
         result.setFont(new Font(Font.SANS_SERIF, style, size));
         result.setForeground(GameGuidePanel.TEXT);
+        result.setAlignmentX(LEFT_ALIGNMENT);
         return result;
+    }
+
+    private static void invalidateLayoutTree(Container root) {
+        for (Component child : root.getComponents())
+            if (child instanceof Container nested) invalidateLayoutTree(nested);
+        root.invalidate();
+    }
+
+    /** A result may grow vertically, never horizontally past its viewport. */
+    private static final class ResultContent extends JPanel implements Scrollable {
+        private ResultContent() { super(new BorderLayout(8, 8)); }
+        @Override public Dimension getPreferredScrollableViewportSize() { return getPreferredSize(); }
+        @Override public int getScrollableUnitIncrement(Rectangle visible, int orientation, int direction) { return 24; }
+        @Override public int getScrollableBlockIncrement(Rectangle visible, int orientation, int direction) {
+            return Math.max(24, visible.height - 24);
+        }
+        @Override public boolean getScrollableTracksViewportWidth() { return true; }
+        @Override public boolean getScrollableTracksViewportHeight() { return false; }
+    }
+
+    private int resultWidth() {
+        if (scroll != null && scroll.getViewport().getExtentSize().width > 0)
+            return scroll.getViewport().getExtentSize().width;
+        Insets insets = getInsets();
+        int available = getWidth() - insets.left - insets.right;
+        return available > 0 ? available : 600;
+    }
+
+    /**
+     * Width-aware plain-text label. Retains the original text and tooltip for
+     * assistive technology, and wraps even long unbroken player names without
+     * interpreting user-supplied text as HTML. Text and icon share the same row.
+     */
+    private final class WrappingLabel extends JLabel {
+        private WrappingLabel(String text) { super(text); }
+
+        private int iconWidth() {
+            return getIcon() == null ? 0 : getIcon().getIconWidth() + getIconTextGap();
+        }
+
+        private List<TextLayout> lines(int width) {
+            Insets insets = getInsets();
+            int textWidth = Math.max(1, width - insets.left - insets.right - iconWidth());
+            var context = getFontMetrics(getFont()).getFontRenderContext();
+            List<TextLayout> result = new ArrayList<>();
+            String text = Objects.requireNonNullElse(getText(), "");
+            for (String paragraph : text.split("\\R", -1)) {
+                AttributedString attributed = new AttributedString(paragraph.isEmpty() ? " " : paragraph);
+                attributed.addAttribute(TextAttribute.FONT, getFont());
+                var iterator = attributed.getIterator();
+                var measurer = new LineBreakMeasurer(iterator, context);
+                while (measurer.getPosition() < iterator.getEndIndex())
+                    result.add(measurer.nextLayout(textWidth));
+            }
+            return result;
+        }
+
+        private float textHeight(List<TextLayout> lines) {
+            float height = 0;
+            for (TextLayout line : lines) height += line.getAscent() + line.getDescent() + line.getLeading();
+            return height;
+        }
+
+        @Override public Dimension getPreferredSize() {
+            int width = resultWidth();
+            Insets insets = getInsets();
+            int iconHeight = getIcon() == null ? 0 : getIcon().getIconHeight();
+            int height = insets.top + insets.bottom
+                    + Math.max(iconHeight, (int) Math.ceil(textHeight(lines(width))));
+            return new Dimension(width, height);
+        }
+
+        @Override public Dimension getMinimumSize() { return new Dimension(1, getPreferredSize().height); }
+        @Override public Dimension getMaximumSize() { return new Dimension(Integer.MAX_VALUE, getPreferredSize().height); }
+
+        @Override protected void paintComponent(Graphics graphics) {
+            Graphics2D g = (Graphics2D) graphics.create();
+            try {
+                if (isOpaque()) {
+                    g.setColor(getBackground());
+                    g.fillRect(0, 0, getWidth(), getHeight());
+                }
+                Insets insets = getInsets();
+                int innerHeight = Math.max(0, getHeight() - insets.top - insets.bottom);
+                if (getIcon() != null)
+                    getIcon().paintIcon(this, g, insets.left,
+                            insets.top + Math.max(0, (innerHeight - getIcon().getIconHeight()) / 2));
+                List<TextLayout> wrapped = lines(getWidth());
+                int left = insets.left + iconWidth();
+                int right = getWidth() - insets.right;
+                float y = insets.top + Math.max(0, (innerHeight - textHeight(wrapped)) / 2);
+                g.setColor(getForeground());
+                g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+                for (TextLayout line : wrapped) {
+                    y += line.getAscent();
+                    line.draw(g, line.isLeftToRight() ? left : Math.max(left, right - line.getAdvance()), y);
+                    y += line.getDescent() + line.getLeading();
+                }
+            } finally { g.dispose(); }
+        }
     }
 }

@@ -29,26 +29,19 @@ import java.util.function.Consumer;
  */
 public class AdminLoginView extends JPanel {
 
-    private static final Color BACKGROUND =
-            new Color(22, 28, 46);
+    private static final Color BACKGROUND = UiTheme.BACKGROUND;
 
-    private static final Color CARD =
-            new Color(35, 44, 65);
+    private static final Color CARD = UiTheme.CARD;
 
-    private static final Color FIELD =
-            new Color(247, 242, 229);
+    private static final Color FIELD = UiTheme.INPUT;
 
-    private static final Color GOLD =
-            new Color(238, 185, 94);
+    private static final Color GOLD = UiTheme.GOLD;
 
-    private static final Color TEXT =
-            new Color(250, 245, 232);
+    private static final Color TEXT = UiTheme.TEXT;
 
-    private static final Color MUTED =
-            new Color(185, 195, 213);
+    private static final Color MUTED = UiTheme.MUTED;
 
-    private static final Color ERROR =
-            new Color(255, 165, 165);
+    private static final Color ERROR = UiTheme.ERROR;
 
     private final JPasswordField passwordField =
             new JPasswordField(20);
@@ -146,10 +139,10 @@ public class AdminLoginView extends JPanel {
 
         passwordField.setBackground(FIELD);
         passwordField.setForeground(
-                new Color(35, 44, 58));
+                TEXT);
 
         passwordField.setCaretColor(
-                new Color(35, 44, 58));
+                TEXT);
 
         passwordField.setEchoChar('\u2022');
 
@@ -165,7 +158,7 @@ public class AdminLoginView extends JPanel {
         passwordField.setBorder(
                 BorderFactory.createCompoundBorder(
                         BorderFactory.createLineBorder(
-                                new Color(199, 179, 143)),
+                                UiTheme.FIELD_BORDER),
                         BorderFactory.createEmptyBorder(
                                 7, 10, 7, 10)));
 
@@ -232,7 +225,7 @@ public class AdminLoginView extends JPanel {
         button.setOpaque(true);
         button.setFocusPainted(true);
         button.setBackground(GOLD);
-        button.setForeground(new Color(55, 32, 17));
+        button.setForeground(BACKGROUND);
         button.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createLineBorder(new Color(255, 219, 153), 2),
                 BorderFactory.createEmptyBorder(8, 16, 8, 16)));

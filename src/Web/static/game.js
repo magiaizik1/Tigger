@@ -1,3 +1,4 @@
+import {avatarImage} from './avatar.js';
 // Authoritative browser game and application navigation. No game rules are duplicated here.
 import * as apiDefault from './api.js';
 import {mountLobby} from './lobby.js';
@@ -125,7 +126,8 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
     let room = roomReceipt.room, game = room.game, profile = accessProfile;
     let waiting = false, connected = true, modules = null, moduleError = false;
     let questionPanelId = null;
-    let tutorLife;
+    let tutorLife, reportRequest, reportVersion;
+    let celebrated = false;
     let feedbackEventId = null;
     let activeQuestionOccurrence = null;
     let activeQuestionId = null;
@@ -149,6 +151,7 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
     }
     let pendingFocusKey = null;
     const code = roomReceipt.code, token = roomReceipt.token, color = roomReceipt.color;
+    const seatProfile = roomReceipt.profileId ?? game.players.find(p=>p.color===color)?.profileId;
     const base = '/api/rooms/' + code;
     const frame = element(doc, 'section', undefined, 'game-screen');
     const header = element(doc, 'header', undefined, 'game-header');
@@ -161,6 +164,7 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
     const save = button(doc, 'Save game', () => roomAction('save'), false, 'save');
     const pause = button(doc, 'Pause', () => roomAction('pause', {pause:!game.paused && !room.pauseVotes?.includes(color)}), false, 'pause');
     const leave = button(doc, 'Leave game', async () => {
+        if (!mayLeave()) { say(saveMessage(game)); return; }
         if (!terminal(game) && !globalThis.confirm('Leave this game? You can reconnect to your saved seat.')) return;
         await roomAction('leave', {}, true);
     }, false, 'leave');
@@ -186,6 +190,14 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
 
     const alive = () => !life.signal.aborted;
     function say(message) { if (alive()) feedback.textContent = message; }
+    function mayLeave() {
+        return !terminal(game) || game.abandoned || confirmed(game);
+    }
+    function mayReport() {
+        // Abandonment permits departure, not access to unconfirmed learning data.
+        return alive() && connected && !replay && terminal(game) && confirmed(game) && nonempty(seatProfile)
+            && game.players.some(p=>p.color===color && p.profileId===seatProfile && p.kind==='HUMAN');
+    }
     function can(type) {
         const actor = game.pending?.actor ?? game.activePlayer;
         return alive() && connected && !waiting && !replay && !terminal(game) && !game.paused
@@ -223,6 +235,7 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
             // controls, question tracking, focus and Tutor session remain intact.
             return false;
         }
+        if (reportVersion != null && (reportVersion !== game.version || !mayReport() || recovery)) cancelReport();
         if (revokedReplay) {
             clearReplayView(revokedReplay);
             say(saveMessage(game));
@@ -242,13 +255,21 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
         return acceptGame(next.game, events, recovery, next);
     }
     async function roomAction(action, data = {}, close = false) {
-        if (waiting || !alive()) return;
+        if (waiting || !alive() || (close && !mayLeave())
+                || (!connected && !close && action !== 'reconnect')) return;
         waiting = true;
         try {
             draw();
             const response = await api.request(base + '/' + action, 'POST', data, token, {signal:life.signal});
             if (!alive()) return;
-            if (close) { if (terminal(game)) storageRemove(SEAT_KEY); destroy(); options.onLeave?.(); return; }
+            if (close) {
+                if (!mayLeave()) { say(saveMessage(game)); return; }
+                if (terminal(game)) {
+                    const stored = storageGet(SEAT_KEY);
+                    if (!stored || (stored.code === code && stored.token === token)) storageRemove(SEAT_KEY);
+                }
+                destroy(); options.onLeave?.(); return;
+            }
             if (action === 'reconnect') {
                 // Keep the existing poll alive until a fresh authenticated snapshot
                 // has been accepted. startPoll replaces it only after recovery succeeds.
@@ -288,7 +309,7 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
         try { draw(); }
         catch {
             // Even a failed redraw must leave the recovery/exit controls usable.
-            reconnect.disabled = false; leave.disabled = false;
+            reconnect.disabled = false; leave.disabled = !mayLeave();
             say('Unable to refresh the screen. Resynchronize to retry.');
         }
     }
@@ -306,14 +327,31 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
             : (game.paused ? 'Paused · ' : '') + (player ? player.name + ' (' + player.color + ') · ' : '')
               + game.difficulty;
         const nextActions = element(doc, 'div', undefined, 'game-actions');
+        const victory = !game.abandoned && game.phase === 'GAME_FINISHED' && game.players.length >= 2
+            && game.ranking.length === game.players.length && new Set(game.ranking).size === game.ranking.length
+            && game.ranking.every(rank => game.players.some(p => p.color === rank));
         if (terminal(game)) {
+            if (victory) {
+                const podium = element(doc,'div',undefined,'victory-podium');
+                podium.setAttribute('role','group');
+                podium.setAttribute('aria-label','Victory podium');
+                podium.dataset.celebrate = String(!!modules && !celebrated && !profile.reducedMotion && !recovery);
+                for (const [index,rank] of game.ranking.slice(0,3).entries()) {
+                    const player = game.players.find(p=>p.color===rank);
+                    const step = element(doc,'div',undefined,'victory-step');
+                    step.append(avatarImage(doc,player.avatarId,56),element(doc,'strong','Place '+(index+1)),
+                        element(doc,'span',(index===0?'Winner: ':'')+player.name+' ('+rank+')'));
+                    podium.append(step);
+                }
+                nextActions.append(element(doc,'h3','Congratulations!','victory-heading'),podium);
+            }
             const ranking = element(doc,'ol');
             for (const rank of game.ranking) {
                 const winner=game.players.find(p=>p.color===rank);
                 ranking.append(element(doc,'li',winner ? winner.name+' ('+rank+')' : rank));
             }
             nextActions.append(element(doc,'h3','Final ranking'),ranking,
-                button(doc,'View learning report',showReport,waiting,'report'));
+                button(doc,'View learning report',showReport,waiting || !modules || !mayReport(),'report'));
             if (!game.abandoned) {
                 nextActions.append(element(doc,'p',saveMessage(game),'game-save-status'),
                     button(doc,'Replay',openReplay,!connected || waiting || !confirmed(game) || !modules,'replay'));
@@ -362,7 +400,7 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
             const settled = recovery || lastBoardVersion === -1 || game.paused || terminal(game)
                 || diceKey === lastDiceKey || !presentation;
             modules.board.renderDice(nextDice,displayed,profile.reducedMotion,
-                {gameId:game.gameId,eventId:diceKey,settled});
+                {gameId:game.gameId,eventId:diceKey,diceDifficulty:presentation?.diceDifficulty,settled});
             if (presentation) nextDice.append(element(doc,'p','Last roll: '+presentation.actor+' · '+presentation.diceDifficulty));
             diceChanged = true;
         }
@@ -387,7 +425,7 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
             set(state,'textContent',statusText);
             set(timer,'textContent',clock);
             set(save,'disabled',waiting || !connected || !!replay);
-            set(leave,'disabled',waiting);
+            set(leave,'disabled',waiting || !mayLeave());
             set(pause,'disabled',waiting || !connected || terminal(game));
             set(pause,'textContent',room.pauseVotes?.includes(color) ? 'Vote to resume' : game.paused ? 'Ready to resume' : 'Vote to pause');
             set(reconnect,'textContent',connected ? 'Resynchronize' : 'Reconnect');
@@ -410,6 +448,7 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
             if (focus?.isConnected) accessible(() => focus.focus());
             throw error;
         }
+        if (victory && modules) celebrated = true;
         actions = nextActions;
         if (nextBoard) { board = nextBoard; lastBoardVersion = game.version; lastBoardPermission = permission; }
         if (diceChanged) { dice = nextDice; lastDiceKey = diceKey; }
@@ -451,7 +490,7 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
     function openReplay() {
         if (!alive() || !connected || waiting || !modules || !terminal(game) || game.abandoned || !confirmed(game)) return;
         replay = {gameId:game.gameId,version:game.version,index:0,controller:null,frame:null};
-        closeTutor(); accessible(() => stopAccessibleFeedback());
+        cancelReport(); closeTutor(); accessible(() => stopAccessibleFeedback());
         body.hidden=true; setup.hidden=true; replayHost.hidden=false;
         void loadReplay(0);
     }
@@ -480,7 +519,7 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
         modules.board.renderBoard(host,current.frame,profile);
         const roll=current.frame.lastRoll;
         const diceHost=element(doc,'div',undefined,'dice-panel');
-        modules.board.renderDice(diceHost,roll?.roll??null,true,{eventId:roll?.eventId,settled:true});
+        modules.board.renderDice(diceHost,roll?.roll??null,true,{gameId:current.gameId,eventId:roll?.eventId,diceDifficulty:roll?.diceDifficulty,settled:true});
         replayHost.append(scroll,diceHost);
         accessible(()=>applyAccessProfile(root,profile,game.gameId));
     }
@@ -555,25 +594,54 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
             return reply;
         },()=>{if(tutorLife===current)closeTutor();});
     }
+    function cancelReport() {
+        reportRequest?.abort();
+        reportRequest = undefined;
+        if (reportVersion != null) report.replaceChildren();
+        reportVersion = undefined;
+    }
     async function showReport() {
+        if (waiting || !mayReport() || !modules || reportRequest) return;
+        const request = new AbortController();
+        reportRequest = request;
+        reportVersion = game.version;
         try {
-            const value=await api.request(base+'/learning-report','GET',null,token,{signal:life.signal});
-            if (alive()&&modules) modules.learning.renderLearningReport(report,value,options.onPractice??(()=>{}));
-        } catch(error) { if(alive())say(error.message); }
+            const value = await api.request(base+'/learning-report','GET',null,token,{signal:request.signal});
+            if (reportRequest !== request || reportVersion !== game.version || !mayReport()) return;
+            if (value?.profileId !== seatProfile) throw new Error('Learning report does not match the current player.');
+            modules.learning.renderLearningReport(report,value,options.onPractice??(()=>{}));
+        } catch(error) {
+            if (reportRequest === request && mayReport()) say(error.message);
+        } finally {
+            if (reportRequest === request) reportRequest = undefined;
+        }
     }
     let polling;
     function startPoll() {
         polling?.abort(); polling=new AbortController();
         const current=polling;
-        life.signal.addEventListener('abort',()=>current.abort(),{once:true});
-        api.pollRoom(code,token,room.roomVersion,game.version,next=>alive() && !current.signal.aborted && polling===current && acceptRoom(next),current.signal)
-            .catch(error=>{if(alive()&&!current.signal.aborted){connected=false;stopClock();say(error.message||'Connection lost.');draw();}});
+        const active = () => alive() && !current.signal.aborted && polling === current;
+        function connection(online, message) {
+            if (!active()) return;
+            connected = online;
+            if (online) {
+                anchorClock(game,!game.paused && !terminal(game));
+                say('Reconnected.');
+            } else {
+                stopClock();
+                cancelReport();
+                say(message || 'Reconnecting… Waiting for current game state.');
+            }
+            draw();
+        }
+        api.pollRoom(code,token,room.roomVersion,game.version,next=>active() && acceptRoom(next),
+            current.signal,connection).catch(error=>connection(false,error.message || 'Connection lost.'));
     }
     function destroy() {
-        closeTutor();replay?.controller?.abort();replay=null;unschedule(ticker);stopClock();life.abort();polling?.abort();accessible(() => stopAccessibleFeedback());
+        cancelReport();closeTutor();replay?.controller?.abort();replay=null;unschedule(ticker);stopClock();life.abort();polling?.abort();accessible(() => stopAccessibleFeedback());
         if(activeGame===handle)activeGame=undefined;frame.remove();
     }
-    const handle={root,dispatch,acceptRoom,destroy,setAccessProfile(next){profile=next;lastBoardVersion=-1;
+    const handle={root,dispatch,acceptRoom,destroy,mayLeave,setAccessProfile(next){profile=next;lastBoardVersion=-1;
         accessible(() => applyAccessProfile(root,profile,game.gameId));draw();if(replay)drawReplay();}};
     activeGame=handle;
     Promise.all([import('./board.js'),import('./learning.js')]).then(([board,learning])=>{
@@ -632,6 +700,9 @@ async function startApp(shell) {
         }catch(error){if(selection===profileEpoch && navigation===navEpoch)say(error.message);}
     }
     async function show(name, recommendedTopics = []){
+        if(gameReceipt && screen?.mayLeave && !screen.mayLeave()) {
+            say('Save the final game before leaving. Retry Save game if needed.');return;
+        }
         if(gameReceipt&&name!=='game'&&!globalThis.confirm('Return to the menu? You can reconnect from the lobby.'))return;
         const epoch=++navEpoch;profileEpoch++;stop();gameReceipt=null;root.replaceChildren();say('');
         shell.querySelectorAll('[data-screen]').forEach(node=>{if(node.dataset.screen===name)node.setAttribute('aria-current','page');else node.removeAttribute('aria-current');});

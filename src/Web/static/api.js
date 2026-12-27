@@ -397,12 +397,14 @@ function transient(error) {
 /**
  * Long poll one room until its caller aborts (normal completion) or a permanent
  * protocol/auth error occurs (rejected promise). Only subsequent newer snapshots
- * reach onSnapshot. Returning false rejects the snapshot without advancing the cursor.
+ * reach onSnapshot, except that opted-in consumers can revalidate an unchanged
+ * frame after a transient outage. Returning false leaves the connection offline
+ * and does not advance the cursor. The optional callback receives false/true.
  * Start with the versions from the existing join/get receipt.
  * Each poll waits for the previous one and the callback. Only this read-only
  * request is retried. The owning screen must abort on leave/reconnect/navigation.
  */
-export async function pollRoom(code, token, roomVersion, gameVersion, onSnapshot, signal) {
+export async function pollRoom(code, token, roomVersion, gameVersion, onSnapshot, signal, onConnection) {
     if (typeof code !== 'string' || !/^[A-Za-z0-9]{6,8}$/.test(code)) {
         throw new TypeError('Invalid room code.');
     }
@@ -411,6 +413,7 @@ export async function pollRoom(code, token, roomVersion, gameVersion, onSnapshot
             || typeof onSnapshot !== 'function' || !signal || typeof signal.addEventListener !== 'function') {
         throw new TypeError('Room credentials, versions, callback and AbortSignal are required.');
     }
+    let recovering = false;
     let rv = roomVersion;
     let gv = gameVersion;
     let backoff = FIRST_RETRY;
@@ -427,15 +430,26 @@ export async function pollRoom(code, token, roomVersion, gameVersion, onSnapshot
         } catch (error) {
             if (signal.aborted) return;
             if (!transient(error)) throw error;
+            if (!recovering && onConnection) {
+                recovering = true;
+                onConnection(false);
+            }
             try { await wait(Math.max(backoff, error.retryAfterMs), signal); }
             catch (abort) { if (signal.aborted) return; throw abort; }
             backoff = Math.min(backoff * 2, MAX_RETRY);
             continue;
         }
         backoff = FIRST_RETRY;
-        if (isNewerRoomSnapshot(snapshot, rv, gv) && !signal.aborted) {
+        const sameCursor = recovering && snapshot != null && snapshot.roomVersion === rv
+            && (snapshot.game?.version ?? 0) === gv;
+        if ((sameCursor || isNewerRoomSnapshot(snapshot, rv, gv)) && !signal.aborted) {
             // A consumer can reject a malformed snapshot without advancing the cursor.
             if (await onSnapshot(snapshot) !== false) {
+                if (signal.aborted) return;
+                if (recovering) {
+                    recovering = false;
+                    onConnection(true);
+                }
                 rv = snapshot.roomVersion;
                 gv = snapshot.game?.version ?? 0;
                 continue;

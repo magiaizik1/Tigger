@@ -54,13 +54,14 @@ import java.util.List;
  */
 public class GameSetupView extends JPanel {
 
-    private static final Color BACKGROUND = new Color(22, 28, 46);
-    private static final Color CARD = new Color(35, 44, 65);
-    private static final Color FIELD = new Color(247, 242, 229);
-    private static final Color GOLD = new Color(238, 185, 94);
-    private static final Color TEXT = new Color(250, 245, 232);
-    private static final Color MUTED = new Color(185, 195, 213);
-    private static final Color ERROR = new Color(255, 165, 165);
+    private static final Color BACKGROUND = UiTheme.BACKGROUND;
+    private static final Color CARD = UiTheme.CARD;
+    private static final Color FIELD = UiTheme.INPUT;
+    private static final Color GOLD = UiTheme.GOLD;
+    private static final Color TEXT = UiTheme.TEXT;
+    private static final Color MUTED = UiTheme.MUTED;
+    // Setup errors retain their existing alert color for the system UI contract.
+    private static final Color ERROR = UiTheme.SETUP_ERROR;
 
     private JComboBox<Integer> playerCountComboBox;
     private JComboBox<Difficulty> difficultyComboBox;
@@ -120,7 +121,10 @@ public class GameSetupView extends JPanel {
                     String caption = value instanceof Profile p
                             ? p.name() + " · " + p.avatarId() + " · " + p.profileId().toString().substring(0, 8)
                             : "Guest";
-                    return super.getListCellRendererComponent(list, caption, row, selected, focus);
+                    putClientProperty("html.disable", Boolean.TRUE);
+                    super.getListCellRendererComponent(list, caption, row, selected, focus);
+                    setIcon(AvatarAssets.icon(value instanceof Profile p ? p.avatarId() : null, 32, false));
+                    return this;
                 }
             });
             for (var box : List.of(kind, level, profile)) styleComboBox(box);
@@ -384,7 +388,7 @@ public class GameSetupView extends JPanel {
         startButton = new JButton("START GAME");
         startButton.setFont(
                 new Font(Font.SANS_SERIF, Font.BOLD, 17));
-        startButton.setForeground(new Color(55, 32, 17));
+        startButton.setForeground(BACKGROUND);
         startButton.setBackground(GOLD);
         startButton.setOpaque(true);
         startButton.setFocusPainted(false);
@@ -456,11 +460,11 @@ public class GameSetupView extends JPanel {
             nameField.setFont(
                     new Font(Font.SANS_SERIF, Font.PLAIN, 15));
             nameField.setBackground(FIELD);
-            nameField.setForeground(new Color(35, 44, 58));
-            nameField.setCaretColor(new Color(35, 44, 58));
+            nameField.setForeground(TEXT);
+            nameField.setCaretColor(TEXT);
             nameField.setBorder(BorderFactory.createCompoundBorder(
                     BorderFactory.createLineBorder(
-                            new Color(199, 179, 143)),
+                            UiTheme.FIELD_BORDER),
                     BorderFactory.createEmptyBorder(7, 10, 7, 10)));
             nameField.setPreferredSize(new Dimension(240, 38));
             nameField.setMinimumSize(new Dimension(70, 38));
@@ -554,7 +558,7 @@ public class GameSetupView extends JPanel {
         comboBox.setFont(
                 new Font(Font.SANS_SERIF, Font.BOLD, 14));
         comboBox.setBackground(FIELD);
-        comboBox.setForeground(new Color(35, 44, 58));
+        comboBox.setForeground(TEXT);
         comboBox.setPreferredSize(new Dimension(150, 38));
         comboBox.setMinimumSize(new Dimension(110, 38));
         comboBox.setMaximumRowCount(4);

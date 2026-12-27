@@ -204,6 +204,28 @@ class OnlineServerTest {
         assertEquals(TurnPhase.GAME_FINISHED, engine.snapshot().phase());
     }
 
+    @Test void avatarModuleAndImagesUseExplicitLocalRoutes() throws Exception {
+        try (Fixture fixture = new Fixture(dir); HttpClient client = HttpClient.newHttpClient()) {
+            URI address = fixture.server.start(new InetSocketAddress("127.0.0.1",0));
+            var module = send(address,"/avatar.js","GET",null,null);
+            assertEquals(200,module.statusCode());
+            assertTrue(module.headers().firstValue("Content-Type").orElseThrow().startsWith("text/javascript"));
+            for (String id : List.of("default","tiger","fox","owl","panda","rabbit","koala","cat")) {
+                String path = "/avatars/" + id + ".png";
+                var image = client.send(HttpRequest.newBuilder(address.resolve(path)).build(),
+                        HttpResponse.BodyHandlers.ofByteArray());
+                assertEquals(200,image.statusCode());
+                assertEquals("image/png",image.headers().firstValue("Content-Type").orElseThrow());
+                try (var resource = getClass().getResourceAsStream("/Web/static" + path)) {
+                    assertNotNull(resource);
+                    assertArrayEquals(resource.readAllBytes(),image.body());
+                }
+            }
+            for (String path : List.of("/avatars/missing.png","/avatars/fox.svg","/avatars/private/data.png"))
+                assertEquals(404,send(address,path,"GET",null,null).statusCode());
+        }
+    }
+
     @Test void staticAndMalformedRoutesHaveSafeResponses()throws Exception{
         try(Fixture fixture=new Fixture(dir)){
             URI address=fixture.server.start(new InetSocketAddress("127.0.0.1",0));

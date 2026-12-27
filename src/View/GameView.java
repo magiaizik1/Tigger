@@ -74,6 +74,8 @@ public class GameView extends JPanel implements GameStateListener {
 
     // Snapshot mode is separate from the original mutable-model listener.
     private GameSnapshot bonusSnapshot;
+    private final JPanel roster = transparentPanel(new GridLayout(0, 1, 0, 8));
+    private int rosterWidth;
     private AccessProfile accessProfile = AccessProfile.defaults();
     private final GameFeedbackPanel bonusFeedback = new GameFeedbackPanel();
     private final DiceAnimationPanel bonusDice = new DiceAnimationPanel();
@@ -451,6 +453,10 @@ public class GameView extends JPanel implements GameStateListener {
         help.add(rulesButton, BorderLayout.NORTH);
         help.add(guide, BorderLayout.CENTER);
         controls.add(help, BorderLayout.CENTER);
+        roster.setName("playerCards");
+        roster.getAccessibleContext().setAccessibleName("Players");
+        roster.setVisible(false);
+        controls.add(roster, BorderLayout.SOUTH);
         showRules(false);
         eventHost.setOpaque(false);
 
@@ -530,6 +536,10 @@ public class GameView extends JPanel implements GameStateListener {
         boolean hasEvent = eventHost.getComponentCount() > 0;
         int width = useSidebar ? Math.clamp(getWidth() - 420, 350, 442)
                 : Math.max(0, getWidth() - getInsets().left - getInsets().right);
+        if (bonusSnapshot != null && rosterWidth != width) {
+            rosterWidth = width;
+            sizePlayerCards();
+        }
         int eventHeight = 0;
         if (hasEvent) {
             eventHeight = useSidebar ? Math.min(360, getHeight() * 42 / 100)
@@ -539,7 +549,8 @@ public class GameView extends JPanel implements GameStateListener {
         // Reserve space for the legend even when an event fills the side column.
         // Both layouts can scroll rather than clipping controls below the event.
         int contentHeight = playPanel.getPreferredSize().height + rulesButton.getPreferredSize().height
-                + (guide.isVisible() ? 300 : 8);
+                + (guide.isVisible() ? 300 : 8)
+                + (roster.isVisible() ? roster.getPreferredSize().height + 8 : 0);
         setPreferredSizeIfChanged(controls, new Dimension(width, contentHeight));
         if (useSidebar) {
             setPreferredSizeIfChanged(sidebar, new Dimension(width, 0));
@@ -1504,10 +1515,61 @@ private void animateDiceRoll() {
         boardCard.revalidate();
     }
 
+    // Keep the existing scrollable controls and board geometry independent.
+    private void sizePlayerCards() {
+        for (Component row : roster.getComponents()) {
+            JPanel card = (JPanel) row;
+            JTextArea text = (JTextArea) card.getComponent(1);
+            int available = Math.max(80, rosterWidth - card.getComponent(0).getPreferredSize().width - 64);
+            text.setSize(available, Short.MAX_VALUE);
+        }
+    }
+
+    private void renderPlayerCards(PlayerColor actor) {
+        roster.removeAll();
+        boolean contrast = accessProfile.highContrast();
+        int scale = accessProfile.textPercent();
+        for (PlayerDto player : bonusSnapshot.players()) {
+            boolean current = player.color() == actor;
+            JPanel card = new JPanel(new BorderLayout(12, 0));
+            card.setBackground(contrast ? Color.BLACK : UiTheme.SURFACE);
+            Color border = contrast ? Color.WHITE : current ? GOLD : BORDER;
+            card.setBorder(BorderFactory.createCompoundBorder(
+                    BorderFactory.createLineBorder(border, current ? 3 : 1, true),
+                    BorderFactory.createEmptyBorder(8, 8, 8, 8)));
+            card.add(new JLabel("", AvatarAssets.icon(player.avatarId(), 48 * scale / 100, contrast), JLabel.LEADING), BorderLayout.WEST);
+            int count = player.finishedTokens();
+            String role = player.kind() == PlayerKind.BOT ? "Bot" : "Human";
+            String name = player.name() + (current ? " · Current turn" : "");
+            String summary = name + "\n" + player.color() + " · " + role + "\n"
+                    + "●".repeat(count) + "○".repeat(4 - count) + "  " + count + "/4 finished";
+            JTextArea text = new JTextArea(summary);
+            text.setName("player:" + player.color());
+            text.setEditable(false);
+            text.setFocusable(false);
+            text.setOpaque(false);
+            text.setLineWrap(true);
+            text.setWrapStyleWord(true);
+            text.setFont(text.getFont().deriveFont(current ? Font.BOLD : Font.PLAIN, UiTheme.BODY * scale / 100f));
+            text.setForeground(contrast ? Color.WHITE : current ? GOLD : TEXT);
+            text.getAccessibleContext().setAccessibleName(name + ", " + player.color() + ", " + role
+                    + ", " + count + " of 4 finished");
+            card.add(text, BorderLayout.CENTER);
+            roster.add(card);
+        }
+        sizePlayerCards();
+        roster.setVisible(true);
+        roster.revalidate();
+        roster.repaint();
+    }
+
     private void updateSnapshotPlayer() {
+        PlayerColor color = bonusSnapshot.pending() == null
+                ? bonusSnapshot.activePlayer() : bonusSnapshot.pending().actor();
+        boolean ended = bonusSnapshot.abandoned() || bonusSnapshot.phase() == TurnPhase.GAME_FINISHED;
+        renderPlayerCards(ended || bonusSnapshot.paused() ? null : color);
         PlayerDto player = bonusSnapshot.players().stream()
-                .filter(p -> p.color() == bonusSnapshot.activePlayer()).findFirst().orElse(null);
-        PlayerColor color = bonusSnapshot.activePlayer();
+                .filter(p -> p.color() == color).findFirst().orElse(null);
         Color accent = color == null ? GOLD : snapshotAccent(color);
         String name = player == null ? (color == null ? "Waiting for players" : color.name())
                 : player.name() + (player.kind() == PlayerKind.BOT ? " (Computer)" : "");
@@ -1661,6 +1723,8 @@ private void animateDiceRoll() {
         if (bonusSnapshot == null) return;
         displayBonusResult(false);
         bonusSnapshot = null;
+        roster.removeAll();
+        roster.setVisible(false);
         clearBonusSaveStatus();
         bonusFeedback.clearSession();
         resetSnapshotDice();

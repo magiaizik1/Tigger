@@ -25,6 +25,26 @@ class GameViewSnapshotTest {
             new TokenDto(22,PlayerColor.RED,TokenState.CASTLE,null,null,.3,.3));
     private static final List<MoveDto> MOVES = List.of(new MoveDto(22,List.of(DEST),DEST,TokenState.COMMON_PATH));
 
+    @Test void rosterKeepsSnapshotOrderAndClearsTurnOnPause() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            GameView view = new GameView();
+            view.setSize(1024,768);
+            view.doLayout();
+            for (boolean paused : List.of(false,true)) {
+                view.renderSnapshot(frame(GAME,paused ? 2 : 1,PlayerColor.BLUE,TurnPhase.WAITING_FOR_ROLL,
+                        paused,Set.of(),null),List.of());
+                var cards = all(view).stream().filter(c -> c instanceof JTextArea
+                        && c.getName()!=null && c.getName().startsWith("player:")).map(JTextArea.class::cast).toList();
+                assertEquals(List.of("player:RED","player:BLUE"),cards.stream().map(Component::getName).toList());
+                assertTrue(cards.getFirst().getText().contains("Human"));
+                assertTrue(cards.getLast().getText().contains("Bot"));
+                assertTrue(cards.getLast().getText().contains("○○○○  0/4 finished"));
+                assertEquals(!paused,cards.getLast().getText().contains("Current turn"));
+                assertFalse(cards.getFirst().getText().contains("Current turn"));
+            }
+        });
+    }
+
     @Test void renderUsesAuthoritativeRollClockAndTurnIdentity() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             GameView view = new GameView();

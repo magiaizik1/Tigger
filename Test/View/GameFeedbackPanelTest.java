@@ -24,6 +24,132 @@ import static org.junit.jupiter.api.Assertions.*;
 class GameFeedbackPanelTest {
     private static final UUID GAME = new UUID(0, 10);
     private static final List<PlayerColor> COLORS = List.of(PlayerColor.RED, PlayerColor.BLUE, PlayerColor.GREEN, PlayerColor.YELLOW);
+    @Test void podiumRespectsRecordedOrderAndSkipsIncompleteOrAbandonedResults() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            for (int count = 2; count <= 4; count++) {
+                var panel = new GameFeedbackPanel();
+                var frame = snapshot(GAME, VERSION, count, TurnPhase.GAME_FINISHED, false, false);
+                var order = frame.ranking().reversed();
+                panel.render(presentation(frame, order, null, 12000, null), List.of());
+                panel.setAccessProfile(new AccessProfile(200, 100, AccessProfile.ColorMode.MONOCHROME,
+                        true, false, false, true, true, AccessProfile.TimingMode.STANDARD));
+                var podium = all(panel).stream().filter(c -> "Victory podium".equals(c.getName()))
+                        .map(Container.class::cast).findFirst().orElseThrow();
+                assertEquals(Math.min(count, 3), podium.getComponentCount());
+                for (int i = 0; i < count; i++) {
+                    String name = "Alex (" + order.get(i) + ")";
+                    assertTrue(labels(panel).contains((i + 1) + ". " + name));
+                    if (i < 3) assertTrue(labels(podium).contains("Place " + (i + 1) + " · " + name));
+                }
+                panel.clearSession();
+                panel.render(presentation(frame, List.of(PlayerColor.BLUE), null, 0, null), List.of());
+                assertFalse(labels(panel).stream().anyMatch(t -> t.contains("Winner:")));
+                assertFalse(all(panel).stream().anyMatch(c -> "Victory podium".equals(c.getName())));
+                panel.clearSession();
+                panel.render(snapshot(GAME, VERSION, count, TurnPhase.GAME_FINISHED, false, true), List.of());
+                assertFalse(labels(panel).stream().anyMatch(t -> t.contains("Winner:")));
+            }
+        });
+    }
+
+    @Test void resultActionsAndBackgroundFollowHighContrastAndRestoreTheme() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            GameFeedbackPanel panel = new GameFeedbackPanel();
+            bindActions(panel);
+            panel.render(snapshot(GAME, VERSION, 4, TurnPhase.GAME_FINISHED, false, false), List.of());
+            panel.showSaveSuccess(GAME, VERSION);
+            var actions = List.of(button(panel, "Replay"), button(panel, "Learning report"), button(panel, "Return"));
+            var normalBackground = actions.stream().map(Component::getBackground).toList();
+            var normalForeground = actions.stream().map(Component::getForeground).toList();
+            var scroll = all(panel).stream().filter(JScrollPane.class::isInstance)
+                    .map(JScrollPane.class::cast).findFirst().orElseThrow();
+            var normalPanel = panel.getBackground();
+            panel.setAccessProfile(new AccessProfile(200, 100, AccessProfile.ColorMode.MONOCHROME,
+                    true, false, false, true, true, AccessProfile.TimingMode.STANDARD));
+            assertEquals(Color.BLACK, panel.getBackground());
+            assertEquals(Color.BLACK, scroll.getViewport().getBackground());
+            for (JButton action : actions) {
+                assertEquals(Color.BLACK, action.getBackground(), action.getText());
+                assertEquals(Color.WHITE, action.getForeground(), action.getText());
+                assertTrue(action.isEnabled());
+                assertTrue(action.isFocusable());
+                // Inspect the actual shared border's contrast on a painted image.
+                var image = new java.awt.image.BufferedImage(300, 80, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+                var graphics = image.createGraphics();
+                try { action.getBorder().paintBorder(action, graphics, 0, 0, 300, 80); }
+                finally { graphics.dispose(); }
+                assertEquals(Color.WHITE.getRGB(), image.getRGB(150, 0), action.getText());
+            }
+            panel.setAccessProfile(AccessProfile.defaults());
+            assertEquals(normalPanel, panel.getBackground());
+            assertEquals(normalPanel, scroll.getViewport().getBackground());
+            assertEquals(normalBackground, actions.stream().map(Component::getBackground).toList());
+            assertEquals(normalForeground, actions.stream().map(Component::getForeground).toList());
+            for (JButton action : actions) assertTrue(action.isEnabled());
+        });
+    }
+
+    @Test void enlargedLongNamesWrapAt1024By768AndKeepAllActionsReachable() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            GameFeedbackPanel panel = new GameFeedbackPanel();
+            bindActions(panel);
+            List<PlayerDto> players = new ArrayList<>();
+            // Exercise both word wrapping and an unbroken player name.
+            for (int i = 0; i < 4; i++) {
+                String name = i % 2 == 0 ? "Very long player name ".repeat(5).strip()
+                        : "LongUnbrokenPlayerName".repeat(5);
+                players.add(new PlayerDto(new UUID(0, i + 1), name, COLORS.get(i),
+                        PlayerKind.HUMAN, "tiger", "s", 4));
+            }
+            var frame = new GameSnapshot(GAME, VERSION, Difficulty.HARD, players, List.of(), List.of(),
+                    null, TurnPhase.GAME_FINISHED, null, List.of(), Set.of(), null, null, null,
+                    COLORS, false, false, 3661000, null, Instant.EPOCH);
+            panel.setAccessProfile(new AccessProfile(200, 100, AccessProfile.ColorMode.STANDARD,
+                    false, false, false, true, true, AccessProfile.TimingMode.STANDARD));
+            panel.render(frame, List.of());
+            panel.showSaveSuccess(GAME, VERSION);
+            panel.setSize(1024, 768);
+            for (int i = 0; i < 4; i++) layoutTree(panel);
+            var scroll = all(panel).stream().filter(JScrollPane.class::isInstance)
+                    .map(JScrollPane.class::cast).findFirst().orElseThrow();
+            var viewport = scroll.getViewport();
+            assertEquals(viewport.getExtentSize().width, viewport.getViewSize().width,
+                    "results must track the viewport width rather than requiring horizontal scrolling");
+            assertFalse(scroll.getHorizontalScrollBar().isVisible());
+            for (int i = 0; i < 4; i++) {
+                String name = players.get(i).name() + " (" + COLORS.get(i) + ")";
+                JLabel row = label(panel, (i + 1) + ". " + name);
+                assertTrue(row.getHeight() > row.getFontMetrics(row.getFont()).getHeight()
+                        + row.getInsets().top + row.getInsets().bottom, "long ranking must wrap");
+                assertTrue(row.getWidth() <= viewport.getExtentSize().width);
+                if (i < 3) {
+                    JLabel step = label(panel, "Place " + (i + 1) + " · " + name);
+                    assertNotNull(step.getIcon());
+                    assertTrue(step.getWidth() <= viewport.getExtentSize().width);
+                    assertTrue(step.getHeight() >= step.getPreferredSize().height, "podium text must not be clipped");
+                }
+            }
+            JLabel heading = label(panel, "Congratulations! Winner: " + players.getFirst().name() + " (RED)");
+            assertTrue(heading.getHeight() > heading.getFontMetrics(heading.getFont()).getHeight());
+            var view = (JComponent) viewport.getView();
+            for (String text : List.of("Replay", "Learning report", "Return")) {
+                JButton action = button(panel, text);
+                assertTrue(action.isEnabled());
+                var bounds = SwingUtilities.convertRectangle(action.getParent(), action.getBounds(), view);
+                assertTrue(bounds.x >= 0 && bounds.x + bounds.width <= viewport.getExtentSize().width);
+                assertTrue(bounds.y >= 0 && bounds.y + bounds.height <= view.getHeight());
+                view.scrollRectToVisible(bounds);
+                assertTrue(viewport.getViewRect().contains(bounds), "action reachable by vertical scrolling: " + text);
+            }
+        });
+    }
+
+    private static void layoutTree(Container container) {
+        container.doLayout();
+        for (Component child : container.getComponents())
+            if (child instanceof Container nested) layoutTree(nested);
+    }
+
     @Test void rankingsForTwoThroughFourKeepDuplicateNamesDistinct() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             for (int count = 2; count <= 4; count++) {

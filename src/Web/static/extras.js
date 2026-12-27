@@ -1,10 +1,10 @@
+import {avatarImage, avatarIds as AVATARS} from './avatar.js';
 // TIGGER bonus screens. Server DTOs and public API routes are authoritative.
 // No game moves, answers, tournament results or credentials are generated here.
 import {mountTopicPicker, renderQuestion, renderAnswerFeedback, mountTutor} from './learning.js';
 import {renderBoard, renderDice} from './board.js';
 import {loadAccessProfile, applyAccessProfile, narrate, stopAccessibleFeedback} from './accessibility.js';
 
-const AVATARS = ['default', 'tiger', 'fox', 'owl', 'panda', 'rabbit', 'koala', 'cat'];
 const TOKEN_STYLES = ['default', 'star', 'diamond', 'ring', 'stripe', 'shield'];
 const DIFFICULTIES = ['EASY', 'MEDIUM', 'HARD'];
 const STEPS = ['SETUP', 'ROLL', 'CHOOSE_TOKEN', 'MOVE', 'QUESTION', 'SURPRISE',
@@ -184,8 +184,8 @@ function installStyle(doc) {
     style.textContent = `
 .extras-screen {display:grid;gap:1rem;min-width:0;max-width:74rem;margin:0 auto}
 .extras-screen > h2,.extras-status:empty {margin:0}
-.extras-section {display:grid;gap:.7rem;min-width:0;border:1px solid var(--edge,#53647c);
- border-radius:.8rem;background:var(--surface,#1c2840);padding:clamp(.8rem,2.5vw,1.4rem);overflow-wrap:anywhere}
+.extras-section {display:grid;gap:.7rem;min-width:0;border:1px solid var(--edge,#415270);
+ border-radius:.8rem;background:var(--card,#1c253a);padding:clamp(.8rem,2.5vw,1.4rem);overflow-wrap:anywhere}
 .extras-section h3,.extras-section p {margin:0}
 .extras-section form {display:grid;gap:.6rem;min-width:0}
 .extras-section label {min-width:0;max-width:100%}
@@ -193,16 +193,21 @@ function installStyle(doc) {
 .extras-actions {display:flex;flex-wrap:wrap;gap:.55rem}
 .extras-status {overflow-wrap:anywhere}
 .extras-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr));gap:.7rem;min-width:0}
-.extras-card,.extras-match {border:1px solid var(--edge,#53647c);border-radius:.5rem;padding:.75rem;min-width:0;overflow-wrap:anywhere}
+.extras-card,.extras-match {border:1px solid var(--edge,#415270);border-radius:.5rem;padding:.75rem;min-width:0;overflow-wrap:anywhere}
 .extras-card h4,.extras-match h4 {margin:0 0 .4rem}
-.extras-match[data-next=true] {border:2px solid var(--gold,#ffcc74)}
+.extras-match[data-next=true] {border:2px solid var(--gold,#ffcd77)}
 .extras-round {display:grid;gap:.55rem;align-content:start;min-width:0}
 .extras-round h4 {margin:0}
 .extras-bracket {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:.8rem}
 .extras-board-scroll {max-width:100%;overflow:auto;min-width:0}
 .extras-board {width:100%;max-width:45rem}
 .extras-progress {width:100%;max-width:100%}
-.extras-preview {font-size:1.6em;line-height:1.4}
+.extras-preview {display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding:12px;
+ border-radius:10px;border:2px solid var(--gold);background:var(--surface);line-height:1.4}
+.extras-preview span {min-width:0}
+.extras-card,.extras-match {background:var(--surface)}
+.award-mark {display:inline-grid;place-items:center;border-radius:50%;width:2em;height:2em;
+ background:var(--gold);color:var(--background);margin-bottom:8px;font-weight:bold}
 [data-high-contrast=true] .extras-section,[data-high-contrast=true] .extras-match,
 [data-high-contrast=true] .extras-card {background:#000;color:#fff;border-color:#fff}
 [data-high-contrast=true] .extras-match[data-next=true] {border-style:double}
@@ -355,6 +360,7 @@ export function renderAchievements(root, achievements) {
     for (const achievement of achievements) {
         if (!textValue(achievement?.name) || !textValue(achievement.description)) continue;
         const card = element(grid, 'article', undefined, 'extras-card');
+        element(card, 'span', '✓', 'award-mark').setAttribute('aria-hidden','true');
         element(card, 'h4', achievement.name);
         element(card, 'p', achievement.description);
         const date = new Date(achievement.earnedAt);
@@ -369,7 +375,6 @@ export function renderAchievements(root, achievements) {
 export function mountProfile(root, api, onSelected) {
     const ctx = screen(root, api, 'Player profile');
     let profile = null, topics = [], ranked = [], achievements = [];
-    const avatarMarks = {default:'●',tiger:'🐯',fox:'🦊',owl:'🦉',panda:'🐼',rabbit:'🐰',koala:'🐨',cat:'🐱'};
     const tokenMarks = {default:'●',star:'★',diamond:'◆',ring:'◎',stripe:'▥',shield:'⬟'};
 
     function draw() {
@@ -385,8 +390,9 @@ export function mountProfile(root, api, onSelected) {
             preview.setAttribute('role','status');
             preview.setAttribute('aria-live','polite');
             function previewSelection() {
-                preview.textContent = avatarMarks[avatar.value] + ' ' + title(avatar.value)
-                    + '  ·  ' + tokenMarks[style.value] + ' ' + title(style.value);
+                preview.replaceChildren(avatarImage(form.ownerDocument, avatar.value, 64));
+                element(preview, 'span', title(avatar.value)
+                    + '  ·  ' + tokenMarks[style.value] + ' ' + title(style.value));
             }
             avatar.addEventListener('change', previewSelection);
             style.addEventListener('change', previewSelection);
@@ -799,7 +805,7 @@ export function mountTutorial(root, api, onFinish) {
                 const last = frame.lastRoll;
                 const roll = last?.roll ?? (Object.hasOwn(frame,'lastRoll') ? null : frame.roll);
                 if (roll) renderDice(element(section,'div'),roll,ctx.access.reducedMotion,
-                    {gameId:frame.gameId,eventId:last?.eventId,settled:true});
+                    {gameId:frame.gameId,eventId:last?.eventId,diceDifficulty:last?.diceDifficulty,settled:true});
                 if (textValue(frame.notice)) element(section,'p',frame.notice);
                 if (state.step === 'QUESTION' && lastQuestion) {
                     const questionHost = element(section,'div');

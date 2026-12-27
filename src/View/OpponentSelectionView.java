@@ -24,29 +24,21 @@ public final class OpponentSelectionView extends JPanel {
 
     private static final long serialVersionUID = 1L;
 
-    private static final Color BACKGROUND =
-            new Color(22, 28, 46);
+    private static final Color BACKGROUND = UiTheme.BACKGROUND;
 
-    private static final Color CARD =
-            new Color(35, 44, 65);
+    private static final Color CARD = UiTheme.CARD;
 
-    private static final Color TEXT =
-            new Color(250, 245, 232);
+    private static final Color TEXT = UiTheme.TEXT;
 
-    private static final Color MUTED =
-            new Color(185, 195, 213);
+    private static final Color MUTED = UiTheme.MUTED;
 
-    private static final Color GOLD =
-            new Color(238, 185, 94);
+    private static final Color GOLD = UiTheme.GOLD;
 
-    private static final Color BORDER =
-            new Color(139, 111, 66);
+    private static final Color BORDER = UiTheme.BORDER;
 
-    private static final Color BUTTON_TEXT =
-            new Color(55, 32, 17);
+    private static final Color BUTTON_TEXT = UiTheme.BACKGROUND;
 
-    private static final Color DISABLED =
-            new Color(65, 74, 94);
+    private static final Color DISABLED = UiTheme.SURFACE;
 
     /**
      * Compatibility constructor for a guaranteed non-empty list.
@@ -216,13 +208,13 @@ public final class OpponentSelectionView extends JPanel {
                 new Font(
                         Font.SANS_SERIF,
                         Font.BOLD,
-                        14));
+                        UiTheme.BUTTON));
 
         button.setBorder(
                 BorderFactory.createCompoundBorder(
                         BorderFactory.createLineBorder(BORDER),
                         BorderFactory.createEmptyBorder(
-                                10, 14, 10, 14)));
+                                12, 16, 12, 16)));
 
         setButtonEnabled(button, true, primary);
 

@@ -503,3 +503,16 @@ test('failed cancellation prevents additional utterances until confirmed recover
         assert.doesNotMatch(statusText(), /could not be stopped/);
     } finally { speech.cancel = cancel; }
 });
+
+test('reduced-motion podium announces all seats once, including duplicate names and fourth place',()=>{
+    apply({narration:true,reducedMotion:true,highContrast:true,textPercent:200});
+    const ranking=['GREEN','RED','YELLOW','BLUE'];
+    const finished=snapshot({phase:'GAME_FINISHED',activePlayer:null,allowedCommands:[],ranking,
+        players:ranking.map(color=>({color,name:'Alex'}))});
+    access.onAccessibleSnapshot(finished,[]);
+    assert.match(liveText(),/Place 1: Alex \(GREEN\).*Place 2: Alex \(RED\).*Place 3: Alex \(YELLOW\).*Place 4: Alex \(BLUE\)/);
+    const count=speech.spoken.length;
+    access.onAccessibleSnapshot(finished,[]);
+    assert.equal(speech.spoken.length,count);
+    access.stopAccessibleFeedback();
+});

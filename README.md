@@ -375,7 +375,16 @@ $requiredResources = @('Model/questions.tsv', 'Model/corpus/passages.tsv',
     'Model/corpus/explanations.tsv', 'Model/corpus/suggestions.tsv',
     'View/start-artwork.jpg', 'Web/static/index.html', 'Web/static/styles.css',
     'Web/static/api.js', 'Web/static/lobby.js', 'Web/static/game.js',
-    'Web/static/board.js', 'Web/static/learning.js', 'Web/static/accessibility.js', 'Web/static/extras.js')
+    'Web/static/board.js', 'Web/static/learning.js', 'Web/static/accessibility.js', 'Web/static/extras.js',
+    'Web/static/avatar.js',
+    'Web/static/avatars/default.png',
+    'Web/static/avatars/tiger.png',
+    'Web/static/avatars/fox.png',
+    'Web/static/avatars/owl.png',
+    'Web/static/avatars/panda.png',
+    'Web/static/avatars/rabbit.png',
+    'Web/static/avatars/koala.png',
+    'Web/static/avatars/cat.png')
 foreach ($resource in $requiredResources) {
     $source = Join-Path 'src' $resource
     if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {

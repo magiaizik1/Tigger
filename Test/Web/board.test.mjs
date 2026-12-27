@@ -233,3 +233,47 @@ test('dice animation distinguishes stable events even when consecutive values ma
     renderDice(host,roll,false,{gameId:'other',eventId:2,settled:true});assert.equal(motion(),'false');
     renderDice(host,roll,true,{gameId:'other',eventId:3});assert.equal(motion(),'false');
 });
+
+for(const [difficulty,kind,label] of [['MEDIUM','NORMAL','Boost'],['HARD','NORMAL','UltraBoost'],
+    ['MEDIUM','SPECIAL','UltraBoost'],[undefined,'NORMAL','Multiplier']]){
+    test('dice label and accessible pips: '+difficulty+' '+kind,()=>{
+        const host=root();
+        for(let value=1;value<=6;value++){
+            renderDice(host,{regular:value,multiplier:value,kind,commonSteps:20,homeSteps:4},true,
+                {diceDifficulty:difficulty,eventId:value});
+            const faces=descendants(host).filter(n=>n.className==='bonus-die');
+            assert.equal(faces.length,2);
+            for(const face of faces)assert.equal(face.children.filter(n=>n.dataset.visible==='true').length,value);
+            assert.equal(faces[1].getAttribute('aria-label'),label+': '+value);
+            assert.ok(host.textContent.includes(label+': '+value));
+            assert.match(host.textContent,/Common steps: 20 · Home steps: 4/);
+        }
+        renderDice(host,{regular:3,multiplier:null,kind:'NORMAL',commonSteps:3,homeSteps:3},true,
+            {diceDifficulty:'EASY'});
+        assert.equal(descendants(host).filter(n=>n.className==='bonus-die').length,1);
+    });
+}
+
+test('a single ordered roster shows authoritative progress and pending actor',()=>{
+    const host=root();
+    for (const count of [0,1,2,3,4,undefined,-1,5]) {
+        const players=[{name:'Alex',color:'RED',kind:'BOT',avatarId:'fox',finishedTokens:count},
+            {name:'Alex',color:'BLUE',kind:'HUMAN',avatarId:'owl',finishedTokens:2}];
+        renderBoard(host,frame({players,pending:{actor:'BLUE'}}),{});
+        const cards=descendants(host).filter(n=>n.className==='bonus-board-player');
+        assert.equal(cards.length,2);
+        assert.equal(cards[0].children[0].src,'/avatars/fox.png');
+        assert.match(cards[0].textContent,/RED · Bot/);
+        assert.match(cards[1].textContent,/BLUE · Human.*current turn/);
+        assert.equal(cards[1].getAttribute('aria-current'),'true');
+        assert.equal(cards[0].dataset.active,'false');
+        if (count>=0 && count<=4) {
+            assert.ok(cards[0].textContent.includes('●'.repeat(count)+'○'.repeat(4-count)));
+            assert.ok(cards[0].textContent.includes(count+'/4 finished'));
+        } else assert.match(cards[0].textContent,/unavailable/);
+    }
+    for (const status of [{paused:true},{abandoned:true},{phase:'GAME_FINISHED'}]) {
+        renderBoard(host,frame(status),{});
+        assert.doesNotMatch(host.textContent,/current turn/);
+    }
+});

@@ -574,3 +574,14 @@ test('lobby applies profile preferences and announces meaningful updates only wi
     handle.destroy();
     assert.ok(cancellations>beforeExit);
 });
+
+test('roster updates reuse the player order and request no assets outside the allowlist',()=>{
+    const players=[{...OWNER,avatarId:'tiger'},{...GUEST,avatarId:'../../untrusted'}];
+    for (const busy of [true,false]) {
+        renderLobby(root,room({players}),OWNER.color,{busy});
+        const images=descendants(root).filter(n=>n.tagName==='IMG');
+        assert.deepEqual(images.map(n=>n.src),['/avatars/tiger.png','/avatars/default.png']);
+        assert.ok(images.every(n=>n.alt===''));
+        assert.equal(requests.length,0);
+    }
+});

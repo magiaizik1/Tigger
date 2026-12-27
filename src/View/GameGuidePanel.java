@@ -34,13 +34,13 @@ import java.awt.geom.Point2D;
 /** A read-only reference shared by the start screen and the active match. */
 final class GameGuidePanel extends JPanel {
 
-    static final Color BACKGROUND = new Color(17, 23, 39);
-    static final Color CARD = new Color(28, 37, 58);
-    static final Color SURFACE = new Color(37, 48, 71);
-    static final Color BORDER = new Color(65, 82, 112);
-    static final Color GOLD = new Color(255, 205, 119);
-    static final Color TEXT = new Color(247, 246, 248);
-    static final Color MUTED = new Color(187, 200, 222);
+    static final Color BACKGROUND = UiTheme.BACKGROUND;
+    static final Color CARD = UiTheme.CARD;
+    static final Color SURFACE = UiTheme.SURFACE;
+    static final Color BORDER = UiTheme.BORDER;
+    static final Color GOLD = UiTheme.GOLD;
+    static final Color TEXT = UiTheme.TEXT;
+    static final Color MUTED = UiTheme.MUTED;
 
     private final GuideBody body = new GuideBody();
     private final JScrollPane scroll = new JScrollPane(body,
