@@ -128,6 +128,7 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
     let inFlight = null, consistencyBlocked = false;
     // Retain the last durable confirmation even after advancing to an unsaved turn.
     let confirmedThrough = confirmed(game) ? game.version : -1;
+    let confirmedDice = confirmed(game) ? rollEvidence(game) : null;
     let questionPanelId = null;
     let tutorLife, reportRequest, reportVersion;
     let celebrated = false;
@@ -223,6 +224,27 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
         return nonempty(seatProfile) && snapshot.players.some(p =>
             p.color === color && p.profileId === seatProfile && p.kind === 'HUMAN');
     }
+    // Keep a copy of the last roll (or explicit absence of a roll) at the
+    // confirmed checkpoint. Legacy DTOs without lastRoll have no dice evidence.
+    function rollEvidence(snapshot) {
+        if (!Object.hasOwn(snapshot,'lastRoll')) return null;
+        const last = snapshot.lastRoll;
+        return {through:snapshot.version, last:last == null ? null : {...last,roll:{...last.roll}}};
+    }
+    function contradictsConfirmedRoll(snapshot, evidence = confirmedDice) {
+        if (!evidence) return false;
+        const expected = evidence.last, actual = snapshot.lastRoll;
+        if (!actual) return expected != null;
+        // A genuinely subsequent roll may supersede the confirmed roll, but
+        // it cannot reuse the immutable event identity at a different version.
+        if (actual.version > evidence.through) return actual.eventId === expected?.eventId;
+        // At or before the checkpoint the last roll must be exactly the
+        // confirmed one; an older, invented, or changed roll is a contradiction.
+        return !expected || ['eventId','version','actor','commandType','diceDifficulty']
+            .some(key => actual[key] !== expected[key])
+            || ['regular','multiplier','kind','commonSteps','homeSteps']
+                .some(key => actual.roll[key] !== expected.roll[key]);
+    }
     function olderRoll(next) {
         return !!game.lastRoll && (!next.lastRoll || next.lastRoll.version < game.lastRoll.version
             || next.lastRoll.version === game.lastRoll.version && next.lastRoll.eventId !== game.lastRoll.eventId);
@@ -234,7 +256,7 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
         // Dice evidence can rewind even when a recovered game has already
         // reached the same or a higher version. Only authenticated recovery
         // may replace it; ordinary polls and command replies stay monotonic.
-        if (!recovery && olderRoll(next)) return false;
+        if (contradictsConfirmedRoll(next) || (!recovery && olderRoll(next))) return false;
         const previous = {game, room, clockBase, clockAt, clockRunning};
         // Only an ordered room snapshot (or an authenticated reconnect) can
         // replace same-game-version save evidence. Command responses do not carry
@@ -259,7 +281,11 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
             // controls, question tracking, focus and Tutor session remain intact.
             return false;
         }
-        if (confirmed(next)) confirmedThrough = Math.max(confirmedThrough, next.version);
+        if (confirmed(next) && next.version >= confirmedThrough) {
+            confirmedThrough = next.version;
+            // A missing legacy field must not erase previously confirmed evidence.
+            confirmedDice = rollEvidence(next) ?? confirmedDice;
+        }
         if (rollback) celebrated = false;
         if (recovery) closeTutor();
         if (reportVersion != null && (reportVersion !== game.version || !mayReport() || recovery)) cancelReport();
@@ -290,26 +316,32 @@ export function mountGame(root, roomReceipt, api, accessProfile, options = {}) {
         // mistake a confirmation received after dispatch for lost storage.
         // Confirmations known before dispatch still protect real rollbacks.
         if (recovery && request && next.game.version >= request.confirmedThrough
+                && !contradictsConfirmedRoll(next.game, request.confirmedDice)
                 && (room.roomVersion > request.roomVersion || game.version > request.gameVersion)
                 && next.roomVersion <= room.roomVersion && next.game.version <= game.version
                 && (next.roomVersion < room.roomVersion || next.game.version < game.version)) {
             request.superseded = true;
             return true;
         }
-        if (recovery && next.game.version < confirmedThrough) {
+        const lostVersion = recovery && next.game.version < confirmedThrough;
+        const lostRoll = recovery && (contradictsConfirmedRoll(next.game)
+            || request && contradictsConfirmedRoll(next.game, request.confirmedDice));
+        if (lostVersion || lostRoll) {
             consistencyBlocked = true;
             connected = false;
             stopClock();
             cancelReport(); closeTutor();
             if (replay) { const current = replay; replay = null; clearReplayView(current); }
-            throw new Error('Game consistency error: the server recovered an older version than a confirmed save. Resynchronize to verify the saved game.');
+            throw new Error(lostVersion
+                ? 'Game consistency error: the server recovered an older version than a confirmed save. Resynchronize to verify the saved game.'
+                : 'Game consistency error: the server recovered contradictory confirmed roll evidence. Resynchronize to verify the saved game.');
         }
         return acceptGame(next.game, events, recovery, next);
     }
     function beginRequest(kind) {
         inFlight?.controller.abort();
         const request = {kind, controller: new AbortController(), roomVersion:room.roomVersion,
-            gameVersion:game.version, confirmedThrough};
+            gameVersion:game.version, confirmedThrough, confirmedDice};
         inFlight = request;
         waiting = true;
         return request;

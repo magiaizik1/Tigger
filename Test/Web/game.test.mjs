@@ -908,3 +908,103 @@ test('a newer authenticated recovery below a checkpoint still blocks even if a p
     assert.match(root.textContent,/consistency error/i);
     assert.equal(await dispatchCommand('ROLL'),false);
 });
+
+test('authenticated recovery rejects contradictory dice evidence from an already confirmed checkpoint',async()=>{
+    const savedRoll=lastRoll(2,'confirmed-dice');
+    const changedRoll={...savedRoll,roll:{...rollDto,regular:4,commonSteps:4,homeSteps:4}};
+    const contradictions=[null,lastRoll(1,'older'),lastRoll(2,'different-event'),changedRoll,
+        {...savedRoll,actor:'BLUE'},{...savedRoll,commandType:'OPPONENT_ROLL'},
+        lastRoll(3,'invented-before-checkpoint'),lastRoll(5,'confirmed-dice')];
+    for (const [version,roll] of contradictions.flatMap(roll=>[4,6,7].filter(v=>!roll||roll.version<=v).map(v=>[v,roll]))) {
+        mount(room(10,{game:game(4,{lastRoll:savedRoll,saveStatus:status(4,'SUCCESS')})}));
+        await modulesReady();
+        const original=poll;
+        assert.equal(original.callback(room(11,{game:game(6,{lastRoll:lastRoll(5,'unsaved-dice'),saveStatus:status(6,'PENDING')})})),true);
+        response=()=>room(12,{game:game(version,{lastRoll:roll,saveStatus:status(version,'SUCCESS')})});
+        findButton('Resynchronize').emit('click');await tick();
+        assert.equal(poll,original);
+        assert.equal(original.signal.aborted,false);
+        assert.match(root.textContent,/consistency error.*confirmed.*roll/i);
+        assert.equal(await dispatchCommand('ROLL'),false);
+        assert.equal(original.callback(room(13,{game:game(8,{lastRoll:lastRoll(8,'blocked')})})),false);
+        response=()=>room(14,{game:game(4,{lastRoll:savedRoll,saveStatus:status(4,'SUCCESS')})});
+        findButton('Reconnect').emit('click');await tick();
+        assert.equal(original.signal.aborted,true);
+        assert.equal(poll.gv,4);
+        assert.equal(findButton('Roll the dice').disabled,false);
+    }
+});
+
+test('a later confirmed roll remains protected after save status revocation and unconfirmed actions',async()=>{
+    const savedRoll=lastRoll(3,'confirmed-later');
+    mount(room(1,{game:game(1,{lastRoll:null,saveStatus:status(1,'SUCCESS')})}));await modulesReady();
+    const original=poll;
+    assert.equal(original.callback(room(2,{game:game(4,{lastRoll:savedRoll,saveStatus:status(4,'SUCCESS')})})),true);
+    assert.equal(original.callback(room(3,{game:game(4,{lastRoll:savedRoll,saveStatus:status(4,'ERROR')})})),true);
+    assert.equal(original.callback(room(4,{game:game(7,{lastRoll:lastRoll(6,'unconfirmed')})})),true);
+    // A genuine later roll after the confirmed checkpoint may replace the
+    // latest unconfirmed roll, even at the same or a higher game version.
+    response=()=>room(5,{game:game(7,{lastRoll:lastRoll(5,'recovered-new')})});
+    findButton('Resynchronize').emit('click');await tick();
+    assert.equal(original.signal.aborted,true);
+    const recovered=poll;
+    // Restoring a previously confirmed prefix is also valid.
+    response=()=>room(6,{game:game(4,{lastRoll:savedRoll})});
+    findButton('Resynchronize').emit('click');await tick();
+    assert.equal(recovered.signal.aborted,true);
+    assert.equal(poll.gv,4);
+    // Neither permitted recovery discarded the earlier confirmed evidence.
+    response=()=>room(7,{game:game(8,{lastRoll:lastRoll(2,'older')})});
+    findButton('Resynchronize').emit('click');await tick();
+    assert.match(root.textContent,/consistency error.*confirmed.*roll/i);
+    assert.equal(await dispatchCommand('ROLL'),false);
+});
+
+test('a confirmed checkpoint without a roll cannot acquire a fabricated historical roll',async()=>{
+    mount(room(10,{game:game(4,{lastRoll:null,saveStatus:status(4,'SUCCESS')})}));await modulesReady();
+    const original=poll;
+    response=()=>room(11,{game:game(6,{lastRoll:lastRoll(3,'invented')})});
+    findButton('Resynchronize').emit('click');await tick();
+    assert.equal(poll,original);
+    assert.match(root.textContent,/consistency error.*confirmed.*roll/i);
+    response=()=>room(12,{game:game(6,{lastRoll:lastRoll(5,'new-after-checkpoint')})});
+    findButton('Reconnect').emit('click');await tick();
+    assert.equal(original.signal.aborted,true);
+    assert.equal(poll.gv,6);
+    assert.equal(findButton('Roll the dice').disabled,false);
+});
+
+test('a delayed reconnect ignores only dice confirmations received after dispatch',async()=>{
+    const savedRoll=lastRoll(2,'confirmed-first'), latest=lastRoll(5,'confirmed-later');
+    for (const contradictPrior of [false,true]) {
+        mount(room(10,{game:game(3,{lastRoll:savedRoll,saveStatus:status(3,'SUCCESS')})}));await modulesReady();
+        const original=poll;
+        let resolve;response=()=>new Promise(r=>resolve=r);
+        findButton('Resynchronize').emit('click');
+        assert.equal(original.callback(room(12,{game:game(6,{lastRoll:latest,saveStatus:status(6,'SUCCESS')})})),true);
+        resolve(room(11,{game:game(4,{lastRoll:contradictPrior?lastRoll(2,'wrong'):savedRoll})}));await tick();
+        assert.equal(poll,original);
+        assert.equal(original.signal.aborted,false);
+        if (contradictPrior) {
+            assert.match(root.textContent,/consistency error.*confirmed.*roll/i);
+            assert.equal(await dispatchCommand('ROLL'),false);
+        } else {
+            assert.doesNotMatch(root.textContent,/consistency error/i);
+            assert.equal(findButton('Roll the dice').disabled,false);
+        }
+    }
+});
+
+test('ordinary snapshots cannot replace a confirmed roll or poison the next recovery checkpoint',async()=>{
+    const savedRoll=lastRoll(2,'confirmed');
+    mount(room(10,{game:game(4,{lastRoll:savedRoll,saveStatus:status(4,'SUCCESS')})}));await modulesReady();
+    const original=poll;
+    const changed={...savedRoll,roll:{...rollDto,regular:6,commonSteps:6,homeSteps:6}};
+    assert.equal(original.callback(room(11,{game:game(5,{lastRoll:changed,saveStatus:status(5,'SUCCESS')})})),false);
+    assert.equal(original.callback(room(11,{game:game(5,{lastRoll:lastRoll(3,'inserted'),saveStatus:status(5,'SUCCESS')})})),false);
+    assert.equal(original.callback(room(11,{game:game(5,{lastRoll:lastRoll(5,'unconfirmed')})})),true);
+    response=()=>room(12,{game:game(4,{lastRoll:savedRoll,saveStatus:status(4,'SUCCESS')})});
+    findButton('Resynchronize').emit('click');await tick();
+    assert.equal(original.signal.aborted,true);
+    assert.equal(poll.gv,4);
+});
