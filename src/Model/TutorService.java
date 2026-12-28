@@ -19,13 +19,9 @@ public final class TutorService {
     private final TutorProvider provider;
     private final Clock clock;
     private final Map<Key, History> conversations = new LinkedHashMap<>();
-    // Serialize each conversation; never hold the shared history monitor during network I/O.
-    private final Object[] locks = new Object[256];
-    { Arrays.setAll(locks, ignored -> new Object()); }
-
-    private Object lock(Key key) {
-        return locks[Math.floorMod(key.hashCode(), locks.length)];
-    }
+    // Guard only short state transitions. An active conversation is reserved, not queued.
+    // False means clear() invalidated the pending reply; keep the reservation until it exits.
+    private final Map<Key, Boolean> active = new HashMap<>();
 
     public TutorService(TutorProvider provider) {
         this(provider, Clock.systemUTC());
@@ -46,19 +42,23 @@ public final class TutorService {
         if (answeredQuestion == null) throw new IllegalStateException("Submit an answer first.");
         if (request.message().length() > MAX_MESSAGE) throw new IllegalArgumentException("Message too long.");
         Key key = new Key(profileId, request.conversationId());
-        synchronized (lock(key)) {
-            List<TutorProvider.Turn> past;
-            synchronized (conversations) {
-                Instant now = clock.instant();
-                conversations.values().removeIf(h -> !h.lastUsed().plus(IDLE_LIMIT).isAfter(now));
-                History history = conversations.get(key);
-                if (history != null && (!history.event().equals(request.eventId())
-                        || !sameQuestion(history.question(), answeredQuestion))) {
-                    throw new IllegalArgumentException("Conversation belongs to another answer.");
-                }
-                past = history == null ? List.of() : history.turns();
-                if (past.size() >= MAX_REPLIES) throw new IllegalStateException("Start a new conversation.");
+        List<TutorProvider.Turn> past;
+        synchronized (conversations) {
+            if (active.containsKey(key))
+                throw new IllegalStateException("Tutor request already pending. Try again after the reply.");
+            Instant now = clock.instant();
+            conversations.entrySet().removeIf(e -> !active.containsKey(e.getKey())
+                    && !e.getValue().lastUsed().plus(IDLE_LIMIT).isAfter(now));
+            History history = conversations.get(key);
+            if (history != null && (!history.event().equals(request.eventId())
+                    || !sameQuestion(history.question(), answeredQuestion))) {
+                throw new IllegalArgumentException("Conversation belongs to another answer.");
             }
+            past = history == null ? List.of() : history.turns();
+            if (past.size() >= MAX_REPLIES) throw new IllegalStateException("Start a new conversation.");
+            active.put(key, true);
+        }
+        try {
             var reply = Objects.requireNonNull(provider.answer(answeredQuestion, request, past));
             if (!request.conversationId().equals(reply.conversationId()))
                 throw new IllegalStateException("Tutor reply belongs to another conversation.");
@@ -67,6 +67,8 @@ public final class TutorService {
             var next = new ArrayList<>(past);
             next.add(new TutorProvider.Turn(request.message(), reply));
             synchronized (conversations) {
+                if (!Boolean.TRUE.equals(active.get(key)))
+                    throw new IllegalStateException("Tutor conversation was cleared.");
                 conversations.remove(key);
                 if (conversations.size() >= MAX_CONVERSATIONS) {
                     conversations.remove(conversations.keySet().iterator().next());
@@ -75,6 +77,10 @@ public final class TutorService {
                         clock.instant(), List.copyOf(next)));
             }
             return reply;
+        } finally {
+            synchronized (conversations) {
+                active.remove(key);
+            }
         }
     }
 
@@ -87,10 +93,9 @@ public final class TutorService {
 
     public void clear(UUID profileId, UUID conversationId) {
         Key key = new Key(profileId, conversationId);
-        synchronized (lock(key)) {
-            synchronized (conversations) {
-                conversations.remove(key);
-            }
+        synchronized (conversations) {
+            conversations.remove(key);
+            if (active.containsKey(key)) active.put(key, false);
         }
     }
 }

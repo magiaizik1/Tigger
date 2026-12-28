@@ -11,12 +11,13 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.nio.file.Path;
 import java.time.*;
 import java.util.*;
-import java.util.concurrent.Executors;
+import java.util.concurrent.*;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
 
 import Model.OfflineTutorProvider;
 import Model.TutorService;
+import Model.TutorProvider;
 import Model.LearningContracts.TutorRequest;
 
 class TutorServiceTest {
@@ -88,7 +89,81 @@ class TutorServiceTest {
             }
             int accepted = 0;
             for (var result : results) if (result.get()) accepted++;
-            assertEquals(12, accepted);
+            assertTrue(accepted <= 12);
+            // Busy attempts are not queued or counted as turns; successful retries still reach the exact limit.
+            for (int i = accepted; i < 12; i++) assertTrue(tutor.ask(user, Q, request).grounded());
+            assertThrows(IllegalStateException.class, () -> tutor.ask(user, Q, request));
         }
     }
+
+    @Test void pendingConversationRejectsSevenFollowersWithoutBlockingOtherProfiles() throws Exception {
+        var local = new OfflineTutorProvider(fixture(dir, PASSAGE, ROW));
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var observed = new CopyOnWriteArrayList<List<TutorProvider.Turn>>();
+        var service = new TutorService((question, prompt, history) -> {
+            if (prompt.conversationId().equals(conversation)) {
+                observed.add(history);
+                if (history.isEmpty() && observed.size() == 1) {
+                    entered.countDown();
+                    try {
+                        if (!release.await(5, TimeUnit.SECONDS)) throw new AssertionError("Provider not released");
+                    } catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new AssertionError(e); }
+                }
+            }
+            return local.answer(question, prompt, history);
+        });
+        try (var workers = Executors.newFixedThreadPool(9)) {
+            var first = workers.submit(() -> service.ask(user, Q, request));
+            try {
+                assertTrue(entered.await(2, TimeUnit.SECONDS));
+                var contenders = new ArrayList<Future<IllegalStateException>>();
+                for (int i = 0; i < 7; i++) {
+                    contenders.add(workers.submit(() -> assertThrows(IllegalStateException.class,
+                            () -> service.ask(user, Q, request))));
+                }
+                for (var contender : contenders)
+                    assertTrue(contender.get(1, TimeUnit.SECONDS).getMessage().contains("pending"));
+                var independent = new TutorRequest(UUID.randomUUID(), UUID.randomUUID(), "Why?");
+                assertTrue(workers.submit(() -> service.ask(UUID.randomUUID(), Q, independent))
+                        .get(1, TimeUnit.SECONDS).grounded());
+                assertFalse(first.isDone());
+                assertEquals(1, observed.size(), "Busy requests must never call the provider");
+            } finally { release.countDown(); }
+            assertTrue(first.get(2, TimeUnit.SECONDS).grounded());
+            var followUp = new TutorRequest(conversation, request.eventId(), "Example?");
+            assertTrue(service.ask(user, Q, followUp).grounded());
+            assertEquals(2, observed.size());
+            assertEquals(1, observed.getLast().size());
+            assertEquals(request.message(), observed.getLast().getFirst().message());
+        }
+    }
+
+    @Test void clearInvalidatesPendingReplyWithoutWaitingAndProviderFailureReleasesReservation() throws Exception {
+        var local = new OfflineTutorProvider(fixture(dir, PASSAGE, ROW));
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var service = new TutorService((question, prompt, history) -> {
+            if (calls.incrementAndGet() == 1) {
+                entered.countDown();
+                try { release.await(5, TimeUnit.SECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new AssertionError(e); }
+            } else if (calls.get() == 2) throw new IllegalStateException("Provider failed");
+            return local.answer(question, prompt, history);
+        });
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            var pending = workers.submit(() -> service.ask(user, Q, request));
+            try {
+                assertTrue(entered.await(2, TimeUnit.SECONDS));
+                workers.submit(() -> service.clear(user, conversation)).get(1, TimeUnit.SECONDS);
+                assertThrows(IllegalStateException.class, () -> service.ask(user, Q, other));
+            } finally { release.countDown(); }
+            assertInstanceOf(IllegalStateException.class,
+                    assertThrows(ExecutionException.class, () -> pending.get(2, TimeUnit.SECONDS)).getCause());
+            assertThrows(IllegalStateException.class, () -> service.ask(user, Q, other));
+            assertTrue(service.ask(user, Q, other).grounded());
+        }
+    }
+
 }
