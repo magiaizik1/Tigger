@@ -183,6 +183,45 @@ class GameGuideAndLayoutTest {
         });
     }
 
+    @Test void rulesReopenAtBeginningAndLegendRemainsReachableAtEnlargedText() throws Exception {
+        GameView view = edt(() -> {
+            GameView result = new GameView();
+            result.setBoard(TestBoards.create(Difficulty.HARD));
+            result.setAccessProfile(AccessProfile.defaults().withTextPercent(200));
+            result.setSize(660,680);
+            button(result,"Show rules").doClick(0);
+            layoutTree(result);
+            layoutTree(result);
+            return result;
+        });
+        edt(() -> {
+            JScrollPane rules = find(view,JScrollPane.class, pane ->
+                    "Game rules and board legend".equals(pane.getAccessibleContext().getAccessibleName()));
+            assertNotNull(rules);
+            assertEquals(0,rules.getVerticalScrollBar().getValue());
+            button(view,"Board legend").doClick(0);
+            assertTrue(rules.getVerticalScrollBar().getValue() > 0);
+            button(view,"Hide rules").doClick(0);
+            button(view,"Show rules").doClick(0);
+            layoutTree(view);
+        });
+        edt(() -> {
+            JScrollPane rules = find(view,JScrollPane.class, pane ->
+                    "Game rules and board legend".equals(pane.getAccessibleContext().getAccessibleName()));
+            assertEquals(0,rules.getVerticalScrollBar().getValue());
+            JLabel first = find(view,JLabel.class, label -> "Take your turn".equals(label.getText()));
+            assertEquals(30f,first.getFont().getSize2D());
+            view.setAccessProfile(AccessProfile.defaults());
+            assertEquals(15f,first.getFont().getSize2D());
+        });
+    }
+
+    private static void layoutTree(java.awt.Container container) {
+        container.doLayout();
+        for (java.awt.Component child : container.getComponents())
+            if (child instanceof java.awt.Container nested) layoutTree(nested);
+    }
+
     private static void assertReachable(JButton button) {
         Rectangle bounds = new Rectangle(0, 0, button.getWidth(), button.getHeight());
         assertTrue(button.isShowing() && !bounds.isEmpty(), button.getText());

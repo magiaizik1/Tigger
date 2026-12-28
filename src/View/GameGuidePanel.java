@@ -1,6 +1,7 @@
 package View;
 
 import Model.Difficulty;
+import Model.AccessProfile;
 import Model.PlayerColor;
 import Model.Square;
 import Model.SquareType;
@@ -16,6 +17,10 @@ import javax.swing.JTextArea;
 import javax.swing.Scrollable;
 import javax.swing.SwingConstants;
 import javax.swing.UIManager;
+import javax.swing.SwingUtilities;
+import java.awt.event.HierarchyEvent;
+import java.util.IdentityHashMap;
+import java.util.Map;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
@@ -48,31 +53,81 @@ final class GameGuidePanel extends JPanel {
     private Difficulty difficulty;
     private JLabel legendHeading;
     private int nextRow;
+    private AccessProfile access = AccessProfile.defaults();
+    private final Map<Component, Font> originalFonts = new IdentityHashMap<>();
+    private final Map<Component, Color> originalColors = new IdentityHashMap<>();
+    private long scrollRequest;
+    private final JButton legend = new JButton("Board legend");
+    private final JPanel header = new JPanel(new java.awt.GridLayout(1, 0, 6, 4));
+    private final JLabel headerTitle = label("Game rules", 19, Font.BOLD, UiTheme.PLUM);
 
     GameGuidePanel() {
         super(new BorderLayout(0, 8));
-        setBackground(CARD);
+        setBackground(UiTheme.PAPER);
         setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(BORDER),
+                BorderFactory.createLineBorder(UiTheme.LIGHT_BORDER, 1, true),
                 BorderFactory.createEmptyBorder(10, 12, 8, 12)));
-        JPanel header = new JPanel(new BorderLayout(5, 0));
         header.setOpaque(false);
-        header.add(label("Game rules", 19, Font.BOLD, GOLD), BorderLayout.WEST);
-        JButton legend = new JButton("Board legend");
-        legend.setOpaque(true);
-        legend.setBackground(SURFACE);
-        legend.setForeground(TEXT);
-        legend.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(BORDER), BorderFactory.createEmptyBorder(4, 8, 4, 8)));
-        legend.addActionListener(e -> scroll.getVerticalScrollBar().setValue(legendHeading.getY()));
-        header.add(legend, BorderLayout.EAST);
+        header.add(headerTitle);
+        UiTheme.styleGameButton(legend);
+        UiTheme.gameButtonColors(legend, false, false);
+        legend.addActionListener(e -> {
+            // A deliberate jump supersedes any deferred opening reset.
+            scrollRequest++;
+            scroll.getVerticalScrollBar().setValue(legendHeading.getY());
+        });
+        header.add(legend);
         add(header, BorderLayout.NORTH);
         scroll.setBorder(BorderFactory.createEmptyBorder());
-        scroll.getViewport().setBackground(CARD);
+        scroll.getViewport().setBackground(UiTheme.PAPER);
         scroll.getVerticalScrollBar().setUnitIncrement(18);
         scroll.getAccessibleContext().setAccessibleName("Game rules and board legend");
         add(scroll, BorderLayout.CENTER);
         refreshGuide();
+        addHierarchyListener(event -> {
+            if ((event.getChangeFlags() & HierarchyEvent.SHOWING_CHANGED) != 0 && isShowing())
+                scrollToStart();
+        });
+    }
+
+    /** Reset after the viewport has been laid out, without cancelling an explicit legend jump. */
+    void scrollToStart() {
+        long request = ++scrollRequest;
+        scroll.getViewport().setViewPosition(new java.awt.Point());
+        SwingUtilities.invokeLater(() -> {
+            if (request == scrollRequest) scroll.getViewport().setViewPosition(new java.awt.Point());
+        });
+    }
+
+    void setAccessProfile(AccessProfile profile) {
+        access = java.util.Objects.requireNonNull(profile);
+        rememberStyle(this);
+        boolean contrast = profile.highContrast();
+        originalFonts.forEach((component, font) -> component.setFont(
+                font.deriveFont(font.getSize2D() * profile.textPercent()/100f)));
+        originalColors.forEach((component, color) ->
+                component.setForeground(contrast ? Color.WHITE : color));
+        setBackground(contrast ? Color.BLACK : UiTheme.PAPER);
+        scroll.getViewport().setBackground(getBackground());
+        UiTheme.gameButtonColors(legend, false, contrast);
+        revalidate();
+        repaint();
+    }
+
+    @Override public void doLayout() {
+        var layout = (java.awt.GridLayout) header.getLayout();
+        boolean stacked = getWidth() - getInsets().left - getInsets().right <
+                headerTitle.getPreferredSize().width + legend.getPreferredSize().width + 12;
+        layout.setRows(stacked ? 2 : 1);
+        super.doLayout();
+    }
+
+    private void rememberStyle(java.awt.Container container) {
+        for (Component component : container.getComponents()) {
+            if (component.getFont() != null) originalFonts.putIfAbsent(component, component.getFont());
+            if (component.getForeground() != null) originalColors.putIfAbsent(component, component.getForeground());
+            if (component instanceof java.awt.Container nested) rememberStyle(nested);
+        }
     }
 
     void setDifficulty(Difficulty difficulty) {
@@ -83,6 +138,8 @@ final class GameGuidePanel extends JPanel {
     }
 
     private void refreshGuide() {
+        originalFonts.keySet().removeIf(component -> SwingUtilities.isDescendingFrom(component, body));
+        originalColors.keySet().removeIf(component -> SwingUtilities.isDescendingFrom(component, body));
         body.removeAll();
         nextRow = 0;
         addRule("Take your turn", "Roll and choose one legal token. A regular 6 can release a token from its castle and grants another roll. A third consecutive 6 cancels that roll.");
@@ -122,13 +179,14 @@ final class GameGuidePanel extends JPanel {
         }
         addLegend(tile(preview, SquareType.HOME, PlayerColor.RED, null),
                 "Home lane", "Your own color leads to the finish.");
-        JLabel block = label("□", 22, Font.BOLD, GOLD);
+        JLabel block = label("□", 22, Font.BOLD, UiTheme.GOLD_INK);
         block.setHorizontalAlignment(SwingConstants.CENTER);
         block.setPreferredSize(new Dimension(24, 24));
         addLegend(block, "Gold outline", "A double block.");
         revalidate();
         repaint();
-        scroll.getVerticalScrollBar().setValue(0);
+        setAccessProfile(access);
+        scrollToStart();
     }
 
     private void addRule(String heading, String text) {
@@ -137,7 +195,7 @@ final class GameGuidePanel extends JPanel {
     }
 
     private JLabel addHeading(String heading) {
-        JLabel title = label(heading, 13, Font.BOLD, TEXT);
+        JLabel title = label(heading, 15, Font.BOLD, UiTheme.PLUM);
         addRow(title, 0, 2, new Insets(3, 0, 3, 4));
         return title;
     }
@@ -204,7 +262,7 @@ final class GameGuidePanel extends JPanel {
         area.setLineWrap(true);
         area.setWrapStyleWord(true);
         area.setFont(UIManager.getFont("Label.font").deriveFont(13f));
-        area.setForeground(MUTED);
+        area.setForeground(UiTheme.DARK_MUTED);
         return area;
     }
 
