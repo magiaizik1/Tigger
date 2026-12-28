@@ -148,6 +148,7 @@ public final class PracticePanel extends JPanel {
         difficulty.setName("practiceDifficulty");
         count.setName("practiceCount");
         setupArea.add(heading("Start practice", "practiceSetupHeading", 17));
+        topics.setAlignmentX(Component.LEFT_ALIGNMENT);
         setupArea.add(topics);
         setupArea.add(labeled("Difficulty", difficulty, KeyEvent.VK_D));
         setupArea.add(labeled("Number of questions", count, KeyEvent.VK_C));
