@@ -185,7 +185,7 @@ function preserveFocus(root, render) {
 }
 
 /** Render only the authoritative room state; no requests or local membership mutations. */
-export function renderLobby(root, roomSnapshot, myColor, {busy = false} = {}) {
+export function renderLobby(root, roomSnapshot, myColor, {busy = false, online = true} = {}) {
     const doc = root.ownerDocument;
     const owner = roomSnapshot.owner === myColor;
     preserveFocus(root, () => {
@@ -222,10 +222,15 @@ export function renderLobby(root, roomSnapshot, myColor, {busy = false} = {}) {
         actions.append(button(doc, 'Copy invite link', 'copy'));
         if (!roomSnapshot.started) {
             const isReady = roomSnapshot.ready.includes(myColor);
-            const ready = button(doc, isReady ? 'Not ready' : 'Ready', 'ready', busy);
+            const connected = online && roomSnapshot.connected.includes(myColor);
+            if (!connected) {
+                actions.append(element(doc, 'p', 'Connection lost or seat disconnected. Reconnect to continue.'),
+                    button(doc, 'Reconnect', 'reconnect', busy));
+            }
+            const ready = button(doc, isReady ? 'Not ready' : 'Ready', 'ready', busy || !connected);
             ready.setAttribute('aria-pressed', String(isReady));
             actions.append(ready);
-            if (owner) actions.append(button(doc, 'Start game', 'start', busy || !readyToStart(roomSnapshot)));
+            if (owner) actions.append(button(doc, 'Start game', 'start', busy || !connected || !readyToStart(roomSnapshot)));
         }
         actions.append(button(doc, 'Leave room', 'leave', busy));
         const locked = !roomSnapshot.started && roomSnapshot.lobbyLocked === true
@@ -341,6 +346,7 @@ export function mountLobby(root, api, onJoined, options = {}) {
     let lastRoom = null;
     let poll;
     let busy = false;
+    let online = true;
     let handedOff = false;
     let editorKey = '';
     const frame = element(doc, 'section');
@@ -458,7 +464,7 @@ export function mountLobby(root, api, onJoined, options = {}) {
             settings.replaceChildren();
             editorKey = '';
         }
-        renderLobby(roomView, snapshot, seat.color, {busy});
+        renderLobby(roomView, snapshot, seat.color, {busy, online});
         const humans = snapshot.players.filter(player => player.kind === 'HUMAN');
         const readyCount = humans.filter(player => snapshot.ready.includes(player.color)
             && snapshot.connected.includes(player.color)).length;
@@ -480,12 +486,12 @@ export function mountLobby(root, api, onJoined, options = {}) {
                 title: 'Host settings',
                 onSubmit: lobby => {
                     // Ignore even a detached editor's queued submit after a lock or room change.
-                    if (busy || !seat || !canEditLobby(snapshot, seat.color) || editorKey !== key) return;
+                    if (busy || !online || !seat || !snapshot.connected.includes(seat.color) || !canEditLobby(snapshot, seat.color) || editorKey !== key) return;
                     void roomAction('lobby', {lobby});
                 }
             }));
         }
-        for (const node of settings.querySelectorAll('[data-action]')) node.disabled = busy;
+        for (const node of settings.querySelectorAll('button, input, select')) node.disabled = busy || !online || !snapshot.connected.includes(seat.color);
     }
     function handoff() {
         if (!alive() || handedOff || !snapshot?.started || !ownsSeat()) return;
@@ -533,7 +539,12 @@ export function mountLobby(root, api, onJoined, options = {}) {
                     try { receive(next); }
                     catch (error) { say(errorText(error)); return false; } // Keep the last valid room.
                 }
-            }, controller.signal).catch(error => {
+            }, controller.signal, connected => {
+                if (!alive() || poll !== controller || seat !== identity) return;
+                online = connected;
+                say(connected ? 'Connection restored.' : 'Connection interrupted. Retrying…');
+                showRoom();
+            }).catch(error => {
                 if (!alive() || poll !== controller || controller.signal.aborted) return;
                 stopPoll();
                 snapshot = null;
@@ -551,6 +562,7 @@ export function mountLobby(root, api, onJoined, options = {}) {
         validateRoom(receipt.room, receipt);
         seat = {code: receipt.code, token: receipt.token, color: receipt.color, profileId: receipt.profileId};
         lastRoom = null;
+        online = true;
         const saved = persistSeat(seat);
         receive(receipt.room, true);
         if (!saved) say('Seat storage is unavailable. Refreshing may lose your seat.');
@@ -600,6 +612,7 @@ export function mountLobby(root, api, onJoined, options = {}) {
     }
     function roomAction(action, body = {}) {
         if (!seat || !snapshot || snapshot.started || handedOff
+                || (action !== 'leave' && (!online || !snapshot.connected.includes(seat.color)))
                 || (action === 'lobby' && !canEditLobby(snapshot, seat.color))) return;
         return run(async () => {
             const scope = sessionRequests;
@@ -627,19 +640,20 @@ export function mountLobby(root, api, onJoined, options = {}) {
         });
     }
     async function reconnect() {
-        if (!ownsSeat() || snapshot) return;
+        if (!ownsSeat() || (snapshot && online && snapshot.connected.includes(seat.color))) return;
         await run(async () => {
             const scope = sessionRequests;
             try {
                 const next = await request('/api/rooms/' + seat.code + '/reconnect', 'POST', {}, seat.token);
                 if (!alive()) return;
+                online = true;
                 receive(next, true);
                 beginPoll();
             } catch (error) {
                 // Only authoritative rejection invalidates a saved credential.
                 if (scope === sessionRequests && [401, 403, 404].includes(error?.status)) {
                     clearSeat();
-                    seat = lastRoom = null;
+                    seat = lastRoom = snapshot = null;
                 }
                 throw error;
             }
