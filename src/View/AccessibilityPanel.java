@@ -19,10 +19,10 @@ import java.util.concurrent.CompletionException;
 
 /** Edits a personal accessibility profile without changing the game until Apply. */
 public final class AccessibilityPanel extends JPanel {
-    private static final Color BACKGROUND = UiTheme.BACKGROUND;
-    private static final Color SURFACE = UiTheme.SURFACE;
-    private static final Color TEXT = UiTheme.TEXT;
-    private static final Color GOLD = UiTheme.GOLD;
+    private static final Color BACKGROUND = UiTheme.CREAM;
+    private static final Color SURFACE = UiTheme.LIGHT_SURFACE;
+    private static final Color TEXT = UiTheme.PLUM;
+    private static final Color GOLD = UiTheme.GOLD_INK;
 
     private final JComboBox<Integer> textSize = new JComboBox<>(new Integer[]{100, 125, 150, 175, 200});
     private final JComboBox<Integer> boardSize = new JComboBox<>(new Integer[]{100, 125, 150, 200});
@@ -141,10 +141,8 @@ public final class AccessibilityPanel extends JPanel {
         feedback.setVisible(false);
         JPanel footer = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 4));
         footer.setOpaque(false);
-        NavigationButtonStyle.apply(cancel);
-        NavigationButtonStyle.apply(apply);
-        apply.setBackground(GOLD);
-        apply.setForeground(BACKGROUND);
+        NavigationButtonStyle.shell(cancel);
+        NavigationButtonStyle.primary(apply);
         apply.setMnemonic(KeyEvent.VK_A);
         cancel.setMnemonic(KeyEvent.VK_C);
         apply.setName("apply");
@@ -372,6 +370,7 @@ public final class AccessibilityPanel extends JPanel {
         label.setForeground(TEXT);
         label.setDisplayedMnemonic(key);
         label.setLabelFor(combo);
+        NavigationButtonStyle.combo(combo);
         combo.setName(name);
         combo.getAccessibleContext().setAccessibleName(title);
         row.add(label, BorderLayout.WEST);

@@ -26,18 +26,19 @@ public final class StudyTopicsPanel extends JPanel {
     public StudyTopicsPanel(TopicCatalog catalog) {
         super(new GridBagLayout());
         this.catalog = Objects.requireNonNull(catalog, "Topic catalog is required.");
-        setBackground(UiTheme.CARD);
-        NavigationButtonStyle.apply(clear);
+        setBackground(UiTheme.PAPER);
+        setBorder(NavigationButtonStyle.cardBorder(10));
+        NavigationButtonStyle.shell(clear);
         getAccessibleContext().setAccessibleName("Study topic preferences");
 
         GridBagConstraints constraints = new GridBagConstraints();
-        constraints.insets = new Insets(2, 4, 2, 4);
+        constraints.insets = new Insets(5, 6, 5, 6);
         constraints.anchor = GridBagConstraints.LINE_START;
         constraints.gridx = 0;
         constraints.gridy = 0;
         constraints.gridwidth = 2;
         JLabel heading = new JLabel("Study topics (optional)");
-        heading.setForeground(UiTheme.GOLD);
+        heading.setForeground(UiTheme.GOLD_INK);
         heading.setFont(heading.getFont().deriveFont(Font.BOLD, (float) UiTheme.SUBHEADING));
         add(heading, constraints);
 
@@ -50,6 +51,7 @@ public final class StudyTopicsPanel extends JPanel {
             JComboBox<Object> choice = new JComboBox<>(model);
             choice.setName("topicPreference" + (i + 1));
             choice.setEditable(false);
+            NavigationButtonStyle.combo(choice);
             choice.getAccessibleContext().setAccessibleName(label.getText());
             choice.setToolTipText("Choose a topic, or select an existing preference to change its rank.");
             choice.setRenderer(new DefaultListCellRenderer() {
@@ -61,7 +63,7 @@ public final class StudyTopicsPanel extends JPanel {
                     return this;
                 }
             });
-            label.setForeground(UiTheme.TEXT);
+            label.setForeground(UiTheme.PLUM);
             label.setLabelFor(choice);
             choices.add(choice);
             choice.addActionListener(event -> changeSelection(index));

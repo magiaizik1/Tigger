@@ -35,6 +35,7 @@ function section(root, title) {
     questions.delete(root);
     root.replaceChildren();
     const panel = element(root, 'section');
+    panel.className = 'learning-card';
     panel.setAttribute('aria-label', title);
     panel.style.overflowWrap = 'anywhere';
     panel.style.minWidth = '0';
@@ -82,7 +83,9 @@ export function renderQuestion(root, questionDto, onAnswer, accessProfile = {}, 
     const {id, topic, difficulty, text, options} = questionDto;
     if (!Array.isArray(options) || options.length !== 4) throw new TypeError('Expected four options.');
     const panel = section(root, label(topic) + ' · ' + label(difficulty));
-    panel.style.fontSize = Math.max(100, Math.min(200, accessProfile?.textPercent || 100)) + '%';
+    // The enclosing access surface owns scaling; standalone question views still scale locally.
+    panel.style.fontSize = root.closest?.('[data-tigger-access]') ? '100%'
+        : Math.max(100, Math.min(200, accessProfile?.textPercent || 100)) + '%';
     element(panel, 'p', text);
     const status = element(panel, 'p');
     status.setAttribute('role', 'status');
@@ -109,6 +112,7 @@ export function renderQuestion(root, questionDto, onAnswer, accessProfile = {}, 
                 buttons.forEach(b => { b.disabled = !allowed; });
             }
         });
+        choice.className = 'answer-choice';
         Object.assign(choice.style, {display:'block', whiteSpace:'normal', maxWidth:'100%', font:'inherit'});
         return choice;
     });
@@ -127,7 +131,11 @@ export function renderAnswerFeedback(root, answerDto, onAskTutor) {
         root.append(state.panel);
     }
     questions.delete(root);
-    state.panel.querySelectorAll('button').forEach(b => { b.disabled = true; });
+    Array.from(state.panel.querySelectorAll('button')).forEach((b, index) => {
+        b.disabled = true;
+        if (index === correctIndex) b.setAttribute('data-result', 'correct');
+        else if (index === selectedIndex) b.setAttribute('data-result', 'incorrect');
+    });
     const {status} = state;
     status.textContent = (correct ? 'Correct! ' : 'Incorrect. ') + 'Correct answer: '
         + 'ABCD'[correctIndex] + '. ' + state.options[correctIndex] + ' • Movement: ' + movementDelta;

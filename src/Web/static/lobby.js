@@ -396,6 +396,7 @@ export function mountLobby(root, api, onJoined, options = {}) {
     function showEntry() {
         if (!alive()) return;
         roomStatus.textContent = '';
+        content.className = 'lobby-entry';
         content.replaceChildren(element(doc, 'h2', 'Play online'));
         if (seat) {
             content.append(element(doc, 'p', 'A seat is saved for room ' + seat.code + '.'),
@@ -452,6 +453,7 @@ export function mountLobby(root, api, onJoined, options = {}) {
     function showRoom() {
         if (!alive() || !snapshot || handedOff) return;
         if (!content.contains(roomView)) {
+            content.className = "";
             content.replaceChildren(roomView, settings);
             settings.replaceChildren();
             editorKey = '';

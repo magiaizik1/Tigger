@@ -184,8 +184,8 @@ function installStyle(doc) {
     style.textContent = `
 .extras-screen {display:grid;gap:1rem;min-width:0;max-width:74rem;margin:0 auto}
 .extras-screen > h2,.extras-status:empty {margin:0}
-.extras-section {display:grid;gap:.7rem;min-width:0;border:1px solid var(--edge,#415270);
- border-radius:.8rem;background:var(--card,#1c253a);padding:clamp(.8rem,2.5vw,1.4rem);overflow-wrap:anywhere}
+.extras-section {display:grid;gap:.7rem;min-width:0;border:1px solid var(--edge,#b29b75);
+ border-radius:.8rem;background:var(--card,#fffcf5);padding:clamp(.8rem,2.5vw,1.4rem);overflow-wrap:anywhere}
 .extras-section h3,.extras-section p {margin:0}
 .extras-section form {display:grid;gap:.6rem;min-width:0}
 .extras-section label {min-width:0;max-width:100%}
@@ -193,9 +193,9 @@ function installStyle(doc) {
 .extras-actions {display:flex;flex-wrap:wrap;gap:.55rem}
 .extras-status {overflow-wrap:anywhere}
 .extras-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr));gap:.7rem;min-width:0}
-.extras-card,.extras-match {border:1px solid var(--edge,#415270);border-radius:.5rem;padding:.75rem;min-width:0;overflow-wrap:anywhere}
+.extras-card,.extras-match {border:1px solid var(--edge,#b29b75);border-radius:.5rem;padding:.75rem;min-width:0;overflow-wrap:anywhere}
 .extras-card h4,.extras-match h4 {margin:0 0 .4rem}
-.extras-match[data-next=true] {border:2px solid var(--gold,#ffcd77)}
+.extras-match[data-next=true] {border:2px solid var(--gold,#79521c)}
 .extras-round {display:grid;gap:.55rem;align-content:start;min-width:0}
 .extras-round h4 {margin:0}
 .extras-bracket {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:.8rem}
@@ -207,7 +207,7 @@ function installStyle(doc) {
 .extras-preview span {min-width:0}
 .extras-card,.extras-match {background:var(--surface)}
 .award-mark {display:inline-grid;place-items:center;border-radius:50%;width:2em;height:2em;
- background:var(--gold);color:var(--background);margin-bottom:8px;font-weight:bold}
+ background:var(--action);color:var(--plum);margin-bottom:8px;font-weight:bold}
 [data-high-contrast=true] .extras-section,[data-high-contrast=true] .extras-match,
 [data-high-contrast=true] .extras-card {background:#000;color:#fff;border-color:#fff}
 [data-high-contrast=true] .extras-match[data-next=true] {border-style:double}

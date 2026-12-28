@@ -37,12 +37,12 @@ public final class TutorPanel extends JPanel {
 
     public TutorPanel() {
         super(new BorderLayout(8, 8));
-        setBackground(GameGuidePanel.CARD);
-        setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
+        setBackground(UiTheme.PAPER);
+        setBorder(NavigationButtonStyle.cardBorder(14));
         getAccessibleContext().setAccessibleName("Study tutor");
 
         JLabel title = new JLabel("Ask Tutor");
-        title.setForeground(GameGuidePanel.GOLD);
+        title.setForeground(UiTheme.GOLD_INK);
         title.setFont(title.getFont().deriveFont(Font.BOLD, 20f));
         add(title, BorderLayout.NORTH);
 
@@ -50,19 +50,20 @@ public final class TutorPanel extends JPanel {
         transcript.setEditable(false);
         transcript.setLineWrap(true);
         transcript.setWrapStyleWord(true);
-        transcript.setBackground(GameGuidePanel.BACKGROUND);
-        transcript.setForeground(GameGuidePanel.TEXT);
-        transcript.setCaretColor(GameGuidePanel.TEXT);
+        transcript.setBackground(UiTheme.CREAM);
+        transcript.setForeground(UiTheme.PLUM);
+        transcript.setCaretColor(UiTheme.PLUM);
         transcript.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
         transcript.getAccessibleContext().setAccessibleName("Question and tutor conversation");
         JScrollPane scroll = new JScrollPane(transcript);
+        scroll.setBorder(BorderFactory.createLineBorder(UiTheme.LIGHT_BORDER, 1, true));
         scroll.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
         add(scroll, BorderLayout.CENTER);
 
         JPanel bottom = new JPanel(new BorderLayout(4, 6));
         bottom.setOpaque(false);
         JLabel messageLabel = new JLabel("Your question");
-        messageLabel.setForeground(GameGuidePanel.TEXT);
+        messageLabel.setForeground(UiTheme.PLUM);
         messageLabel.setLabelFor(prompt);
         prompt.setName("tutorPrompt");
         prompt.getAccessibleContext().setAccessibleName("Your question to the tutor");
@@ -75,9 +76,10 @@ public final class TutorPanel extends JPanel {
         send.setName("tutorSend");
         retry.setName("tutorRetry");
         close.setName("tutorClose");
-        NavigationButtonStyle.apply(send);
-        NavigationButtonStyle.apply(retry);
-        NavigationButtonStyle.apply(close);
+        NavigationButtonStyle.primary(send);
+        NavigationButtonStyle.online(retry);
+        NavigationButtonStyle.shell(close);
+        NavigationButtonStyle.field(prompt);
         send.addActionListener(event -> submit(prompt.getText(), false));
         prompt.addActionListener(event -> submit(prompt.getText(), false));
         retry.addActionListener(event -> {
@@ -94,7 +96,7 @@ public final class TutorPanel extends JPanel {
         });
 
         status.setName("tutorStatus");
-        status.setForeground(GameGuidePanel.TEXT);
+        status.setForeground(UiTheme.PLUM);
         status.setEditable(false);
         status.setFocusable(false);
         status.setOpaque(false);
@@ -102,6 +104,7 @@ public final class TutorPanel extends JPanel {
         status.setWrapStyleWord(true);
         status.setRows(3);
         status.getAccessibleContext().setAccessibleName("Tutor status");
+        progress.setForeground(UiTheme.ROYAL_BLUE);
         progress.setName("tutorProgress");
         progress.getAccessibleContext().setAccessibleName("Waiting for tutor reply");
         JPanel feedback = new JPanel(new BorderLayout(4, 4));

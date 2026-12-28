@@ -98,6 +98,7 @@ function element(doc, tag, text, className) {
 function button(doc, title, action, disabled = false, key = title) {
     const node = element(doc, 'button', title);
     node.type = 'button'; if (!disabled) node.dataset.focusKey = key; node.disabled = disabled;
+    if (['ROLL', 'SPECIAL_ROLL', 'OPPONENT_ROLL', 'ACK'].includes(key)) node.className = 'game-primary-action';
     node.addEventListener('click', event => { if (!node.disabled && node.isConnected) return action(event); }); return node;
 }
 function uuid() {
