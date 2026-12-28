@@ -76,6 +76,32 @@ class UiThemeTest {
         });
     }
 
+    @Test void customKeyboardFocusOutlineRemainsVisibleInBothPalettes() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            var focused = new java.util.concurrent.atomic.AtomicBoolean();
+            JButton button = new JButton("Roll dice") {
+                @Override public boolean isFocusOwner() { return focused.get(); }
+            };
+            UiTheme.styleGameButton(button);
+            button.setSize(150, 44);
+            assertTrue(button.isFocusPainted());
+            for (boolean contrast : new boolean[]{false, true}) {
+                for (boolean primary : new boolean[]{false, true}) {
+                    UiTheme.gameButtonColors(button, primary, contrast);
+                    focused.set(false);
+                    BufferedImage unfocused = paint(button);
+                    focused.set(true);
+                    BufferedImage outline = paint(button);
+                    // The inner outline adds a distinct line at y=2, outside the text.
+                    assertNotEquals(unfocused.getRGB(75, 2), outline.getRGB(75, 2));
+                    button.setFocusPainted(false);
+                    assertSamePixels(unfocused, paint(button));
+                    button.setFocusPainted(true);
+                }
+            }
+        });
+    }
+
     private static BufferedImage paint(JButton button) {
         BufferedImage image = new BufferedImage(button.getWidth(), button.getHeight(), BufferedImage.TYPE_INT_RGB);
         var graphics = image.createGraphics();
