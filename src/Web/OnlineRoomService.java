@@ -275,7 +275,9 @@ public final class OnlineRoomService implements AutoCloseable {
             OnlineRoom room;
             synchronized (this) {
                 if (closed) throw new IllegalStateException("Room service closed.");
-                room = registry.recover(code, token, auth);
+                room = registry.recover(code, token, auth, restored -> {
+                    if (!restored.started()) restoreLobbyMatchBinding(restored);
+                });
             }
             synchronized (room) {
                 if (!registry.contains(room)) continue;
@@ -327,9 +329,11 @@ public final class OnlineRoomService implements AutoCloseable {
             UUID id = member(room, token);
             if (!room.started()) {
                 if (room.isOwner(id)) {
-                    MatchBinding binding = matches.get(room);
-                    if (binding != null) tournaments.unbindOnlineRoom(binding.tournamentId(), binding.matchId(), room.code());
-                    registry.remove(room.code()); matches.remove(room); reservedOwners.remove(room);
+                    // Delete the durable waiting-room manifest and remove the live
+                    // room before releasing its tournament reservation. If deletion
+                    // fails, both the live restriction and DB binding must remain.
+                    registry.remove(room.code());
+                    releaseClosedLobbyBinding(room);
                 }
                 else lobbyChange(room, () -> room.leaveLobby(id, now()));
             } else {
@@ -577,6 +581,28 @@ public final class OnlineRoomService implements AutoCloseable {
         }
     }
 
+    /**
+     * Called under the room monitor only after removal from the registry.
+     * If the tournament transaction fails, retain its in-memory binding so the
+     * presence sweep can retry; after a restart the durable tournament row
+     * is reconciled by releaseMissingTournamentLobbies. Never reopen the room.
+     */
+    private void releaseClosedLobbyBinding(OnlineRoom room) {
+        if (registry.contains(room) || room.started()) return;
+        MatchBinding binding = matches.get(room);
+        if (binding != null) {
+            try {
+                tournaments.unbindOnlineRoom(binding.tournamentId(), binding.matchId(), room.code());
+            } catch (RuntimeException failure) {
+                System.getLogger(getClass().getName()).log(System.Logger.Level.WARNING,
+                        "Closed tournament room reservation release deferred; will retry.");
+                return;
+            }
+        }
+        matches.remove(room);
+        reservedOwners.remove(room);
+    }
+
     private void releaseMissingTournamentLobbies() {
         for (var tournament : tournaments.list()) {
             if (tournament.mode() != GameMode.ONLINE
@@ -620,13 +646,13 @@ public final class OnlineRoomService implements AutoCloseable {
             }
             registry.expireEmptyRooms(java.time.Duration.ofMinutes(15));
             for (OnlineRoom room : List.copyOf(matches.keySet())) {
-                if (!registry.contains(room)) {
-                    MatchBinding binding = matches.get(room);
-                    if (binding != null && !room.started()) {
-                        try { tournaments.unbindOnlineRoom(binding.tournamentId(), binding.matchId(), room.code()); }
-                        catch (RuntimeException failure) { continue; }
+                synchronized (room) {
+                    if (!registry.contains(room)) {
+                        // Serialize with explicit leave so the same reservation
+                        // cannot be released twice by concurrent cleanup paths.
+                        if (!room.started()) releaseClosedLobbyBinding(room);
+                        else { matches.remove(room); reservedOwners.remove(room); }
                     }
-                    matches.remove(room); reservedOwners.remove(room);
                 }
             }
             observations.entrySet().removeIf(entry -> !registry.contains(entry.getValue().room()));
