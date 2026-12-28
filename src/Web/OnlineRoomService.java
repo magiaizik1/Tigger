@@ -85,6 +85,14 @@ public final class OnlineRoomService implements AutoCloseable {
     private volatile RoomEventStream stream;
     private volatile boolean closed;
 
+    /** Publish waiting-room changes atomically before acknowledging them. */
+    private void lobbyChange(OnlineRoom room, Runnable change) {
+        if (!registry.durable()) { change.run(); return; }
+        var before = room.lobbyState();
+        try { change.run(); registry.saveLobby(room); }
+        catch (RuntimeException failure) { room.restoreLobbyState(before); throw failure; }
+    }
+
     public OnlineRoomService(RoomRegistry registry, EngineFactory factory, RoomAuthenticator auth,
                              SessionEventCoordinator coordinator, TournamentService tournaments,
                              RoomPersistence persistence) {
@@ -148,10 +156,12 @@ public final class OnlineRoomService implements AutoCloseable {
             }
             String token = auth.newToken();
             if (binding != null && room.isOwner(player.profileId()) && reservedOwners.contains(room)) {
-                room.claimReservedOwner(player, auth.hash(token), now());
+                PlayerSpec joining = player;
+                lobbyChange(room, () -> room.claimReservedOwner(joining, auth.hash(token), now()));
                 reservedOwners.remove(room);
             } else {
-                room.addHuman(player, auth.hash(token), now());
+                PlayerSpec joining = player;
+                lobbyChange(room, () -> room.addHuman(joining, auth.hash(token), now()));
             }
             changed(room);
             return new JoinReceipt(room.code(), token, player.color(), player.profileId(), snapshotFor(room, player.profileId()));
@@ -175,7 +185,7 @@ public final class OnlineRoomService implements AutoCloseable {
         OnlineRoom room = room(code);
         synchronized (room) {
             UUID id = member(room, token);
-            room.setReady(id, ready, now()); changed(room);
+            lobbyChange(room, () -> room.setReady(id, ready, now())); changed(room);
             return snapshotFor(room, id);
         }
     }
@@ -185,7 +195,7 @@ public final class OnlineRoomService implements AutoCloseable {
         synchronized (room) {
             UUID id = member(room, token);
             if (matches.containsKey(room)) throw new IllegalStateException("Tournament lobby is fixed.");
-            room.updateLobby(id, lobby, now()); changed(room);
+            lobbyChange(room, () -> room.updateLobby(id, lobby, now())); changed(room);
             return snapshotFor(room, id);
         }
     }
@@ -197,8 +207,26 @@ public final class OnlineRoomService implements AutoCloseable {
             SessionSpec spec = room.sessionSpecForStart(id);
             GameEngine engine = factory.create(spec);
             MatchBinding binding = matches.get(room);
-            if (binding != null) tournaments.bindGame(binding.tournamentId(), binding.matchId(), engine.snapshot().gameId());
-            room.start(id, engine, now());
+            if (registry.durable()) {
+                var before = room.lobbyState();
+                room.start(id, engine, now());
+                try {
+                    persistence.save(room);
+                    if (binding != null) tournaments.bindGame(binding.tournamentId(), binding.matchId(), engine.snapshot().gameId());
+                } catch (RuntimeException failure) {
+                    room.restoreLobbyState(before);
+                    // A failed tournament binding must not leave a started room on disk.
+                    try { persistence.delete(room.code()); } catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
+                    throw failure;
+                }
+                // The started manifest takes precedence even if deleting the old lobby fails.
+                try { registry.deleteLobby(room.code()); } catch (RuntimeException cleanup) {
+                    System.getLogger(getClass().getName()).log(System.Logger.Level.WARNING, "Old waiting-room file retained.");
+                }
+            } else {
+                if (binding != null) tournaments.bindGame(binding.tournamentId(), binding.matchId(), engine.snapshot().gameId());
+                room.start(id, engine, now());
+            }
             attach(room);
             changed(room);
             return snapshotFor(room, id);
@@ -252,7 +280,11 @@ public final class OnlineRoomService implements AutoCloseable {
             synchronized (room) {
                 if (!registry.contains(room)) continue;
                 UUID id = member(room, token);
-                room.setConnected(id, true, now());
+                if (room.started()) room.setConnected(id, true, now());
+                else {
+                    restoreLobbyMatchBinding(room);
+                    lobbyChange(room, () -> room.setConnected(id, true, now()));
+                }
                 if (room.started()) {
                     restoreMatchBinding(room);
                     attach(room);
@@ -274,6 +306,13 @@ public final class OnlineRoomService implements AutoCloseable {
         UUID gameId = engine(room).snapshot().gameId();
         for (var tournament : tournaments.list()) {
             for (var match : tournament.matches()) {
+                if (room.code().equals(match.roomCode()) && registry.durable() && match.gameId() == null && !match.finished()
+                        && tournaments.matchSpec(tournament.tournamentId(), match.matchId(), GameMode.ONLINE).equals(engine(room).spec())) {
+                    // Recovery after a crash between initial room save and tournament binding.
+                    tournaments.bindGame(tournament.tournamentId(), match.matchId(), gameId);
+                    matches.put(room, new MatchBinding(tournament.tournamentId(), match.matchId()));
+                    return;
+                }
                 if (room.code().equals(match.roomCode()) && gameId.equals(match.gameId())) {
                     matches.put(room, new MatchBinding(tournament.tournamentId(), match.matchId()));
                     return;
@@ -292,7 +331,7 @@ public final class OnlineRoomService implements AutoCloseable {
                     if (binding != null) tournaments.unbindOnlineRoom(binding.tournamentId(), binding.matchId(), room.code());
                     registry.remove(room.code()); matches.remove(room); reservedOwners.remove(room);
                 }
-                else room.leaveLobby(id, now());
+                else lobbyChange(room, () -> room.leaveLobby(id, now()));
             } else {
                 GameEngine engine = engine(room);
                 // Commit the disconnect only once the engine has accepted the pause.
@@ -495,8 +534,9 @@ public final class OnlineRoomService implements AutoCloseable {
         RoomSnapshot[] initial = new RoomSnapshot[1];
         OnlineRoom room = registry.create(owner, new LobbySpec(spec.difficulty(), 2, List.of()),
                 auth.hash(token), candidate -> {
-                    if (!hostPlays) candidate.setConnected(owner.profileId(), false, now());
+                    if (!hostPlays) { candidate.setConnected(owner.profileId(), false, now()); candidate.reserveOwner(); }
                     initial[0] = candidate.snapshotFor(owner.profileId(), true);
+                }, candidate -> {
                     tournaments.bindOnlineRoom(tournamentId, matchId, candidate.code());
                     matches.put(candidate, new MatchBinding(tournamentId, matchId));
                     if (!hostPlays) reservedOwners.add(candidate);
@@ -518,10 +558,23 @@ public final class OnlineRoomService implements AutoCloseable {
                 // Publish the same tournament metadata on GET/poll before the first reconnect.
                 restoreMatchBinding(room);
                 trackStorage(room, engine(room).snapshot().gameId());
+            } else if (registry.durable()) {
+                restoreLobbyMatchBinding(room);
             }
         }
         releaseMissingTournamentLobbies();
         coordinator.recoverPending();
+    }
+
+    private void restoreLobbyMatchBinding(OnlineRoom room) {
+        if (!registry.durable() || matches.containsKey(room)) return;
+        for (var tournament : tournaments.list()) for (var match : tournament.matches()) {
+            if (room.code().equals(match.roomCode()) && match.gameId() == null && !match.finished()) {
+                matches.put(room, new MatchBinding(tournament.tournamentId(), match.matchId()));
+                if (room.reservedOwner()) reservedOwners.add(room);
+                return;
+            }
+        }
     }
 
     private void releaseMissingTournamentLobbies() {
@@ -533,7 +586,7 @@ public final class OnlineRoomService implements AutoCloseable {
             String code = match.roomCode();
             // A capacity-limited restore can leave a valid room on disk. Read failures
             // must propagate, never count as proof that a reservation can be removed.
-            if (registry.find(code).isPresent() || persistence.hasSavedCode(code)) continue;
+            if (registry.find(code).isPresent() || persistence.hasSavedCode(code) || registry.hasSavedLobby(code)) continue;
             tournaments.unbindOnlineRoom(tournament.tournamentId(), match.matchId(), code);
         }
     }
@@ -553,7 +606,8 @@ public final class OnlineRoomService implements AutoCloseable {
                         try {
                             if (room.started() && !terminal(room.engine().snapshot()) && !room.engine().snapshot().paused())
                                 system(room.engine(), CommandType.PAUSE);
-                            expired.forEach(seat -> room.setConnected(seat.profileId(), false, now));
+                            if (room.started()) expired.forEach(seat -> room.setConnected(seat.profileId(), false, now));
+                            else lobbyChange(room, () -> expired.forEach(seat -> room.setConnected(seat.profileId(), false, now)));
                             changed(room);
                         } catch (RuntimeException failure) {
                             // Do not consume the timeout if a competing command prevented pausing.
@@ -676,6 +730,19 @@ public final class OnlineRoomService implements AutoCloseable {
                 catch (RuntimeException cleanup) {
                     if (failure == null) failure = cleanup;
                     else failure.addSuppressed(cleanup);
+                }
+            }
+            if (registry.durable()) {
+                // Flush current room manifests after the runners have stopped.
+                for (OnlineRoom room : registry.roomsSnapshot()) {
+                    synchronized (room) {
+                        try {
+                            if (room.started() && !room.engine().snapshot().abandoned()) persistence.save(room);
+                            else if (!room.started()) registry.saveLobby(room);
+                        } catch (RuntimeException cleanup) {
+                            if (failure == null) failure = cleanup; else failure.addSuppressed(cleanup);
+                        }
+                    }
                 }
             }
         } finally {
