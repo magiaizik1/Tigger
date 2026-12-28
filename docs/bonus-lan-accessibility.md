@@ -25,6 +25,7 @@ binary SHA-256 of each file in the respective directory.
 | Full online game with human/bot, reconnect and restart | BLOCKED: manual end-to-end acceptance pending |
 | Five color modes, 100/150/200%, visible keyboard focus and zoom | BLOCKED: no graphical display in this run |
 | Speech, sound, reduced motion, real screen reader | BLOCKED: physical sound and accessibility review pending |
+| Four-player tournament, restart and final ranking | BLOCKED: physical acceptance flow pending |
 
 ## Remaining acceptance procedure
 
@@ -39,6 +40,13 @@ binary SHA-256 of each file in the respective directory.
    Enter/Space and arrows, visible focus, keyboard-only play and practice,
    reduced motion, actual narration and sound. A waiting player must not
    receive an unavailable command instruction.
+3. Finish local and online games naturally. Verify podium, durable final
+   save, history, learning report, achievements and replay. Finish a four
+   player tournament naturally, including restart before a match starts,
+   round advancement, final ranking and achievements.
+4. Record each result with the device, test steps, observed outcome, time,
+   tester and final SHA. Mark missing execution BLOCKED, not PASS. Use clean
+   test profiles; exclude credentials, private learner data and databases.
 
 The loopback and automated checks do not establish physical LAN or manual
 accessibility acceptance.
