@@ -18,7 +18,6 @@ import java.awt.Color;
 import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.Font;
-import java.awt.GradientPaint;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.GridBagConstraints;
@@ -28,17 +27,15 @@ import java.awt.Insets;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.event.ActionListener;
-import java.awt.event.FocusAdapter;
-import java.awt.event.FocusEvent;
 import java.awt.event.KeyEvent;
-import java.awt.geom.RoundRectangle2D;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 
-import static View.GameGuidePanel.*;
+import static View.GameGuidePanel.label;
+import static View.NavigationButtonStyle.*;
 
 /**
  * Entry screen for local and online play, learning, personal settings and
@@ -114,14 +111,11 @@ public class StartView extends JPanel {
     }
 
     private JPanel createEntryPanel() {
-        JPanel entry = new JPanel(new BorderLayout(0, 12));
-        entry.setOpaque(false);
-        entry.setMinimumSize(new Dimension(250, 220));
-        entry.setPreferredSize(new Dimension(630, 650));
         MenuBody menu = new MenuBody();
+        ArtworkPanel artwork = new ArtworkPanel();
         menu.addHero(new HeroPanel());
-        menu.addSection("Play", newGameButton, onlineButton, resumeButton,
-                replayButton, tournamentButton);
+        menu.addSection("Play", newGameButton, onlineButton);
+        menu.addSection("Continue or compete", resumeButton, replayButton, tournamentButton);
         menu.addSection("Learn", practiceButton, tutorialButton);
         menu.addSection("Preferences", profileButton, accessibilityButton);
         menu.addSection("Records and administration", historyButton, adminButton);
@@ -135,6 +129,35 @@ public class StartView extends JPanel {
         scroll.setBorder(BorderFactory.createEmptyBorder());
         scroll.getVerticalScrollBar().setUnitIncrement(24);
         scroll.getAccessibleContext().setAccessibleName("Game and learning menu");
+
+        JPanel entry = new JPanel(new BorderLayout(12, 12)) {
+            private boolean side;
+            @Override public void doLayout() {
+                // Keep the entire artwork visible at any width. Move it into
+                // the scrollable menu when side-by-side would squeeze the controls.
+                boolean wide = getWidth() >= menu.minimumReadableWidth() + 205;
+                if (wide != side || artwork.getParent() == null) {
+                    side = wide;
+                    if (side) {
+                        menu.remove(artwork);
+                        add(artwork, BorderLayout.WEST);
+                    } else {
+                        remove(artwork);
+                        menu.add(artwork, 0);
+                    }
+                    menu.invalidate();
+                }
+                // Allocate spare width to the illustration without sacrificing
+                // the menu's minimum readable width or its two-column layout.
+                artwork.sideWidth = side ? Math.max(200, Math.min(330,
+                        getWidth() - menu.twoColumnWidth() - 30)) : 200;
+                super.doLayout();
+            }
+        };
+        entry.setOpaque(false);
+        entry.setMinimumSize(new Dimension(250, 220));
+        entry.setPreferredSize(new Dimension(630, 650));
+        menu.add(artwork, 0);
         entry.add(scroll, BorderLayout.CENTER);
         return entry;
     }
@@ -152,16 +175,11 @@ public class StartView extends JPanel {
                 return new Dimension(Math.max(160, preferred.width), Math.max(BUTTON_HEIGHT, preferred.height));
             }
         };
-        button.setFont(button.getFont().deriveFont(Font.BOLD, (float) UiTheme.BUTTON));
+        if (primary) NavigationButtonStyle.primary(button);
+        else if (mnemonic == KeyEvent.VK_O) NavigationButtonStyle.online(button);
+        else NavigationButtonStyle.shell(button);
         button.setHorizontalAlignment(SwingConstants.LEADING);
         button.setMnemonic(mnemonic);
-        button.setOpaque(true);
-        button.setBackground(primary ? GOLD : SURFACE);
-        button.setForeground(primary ? BACKGROUND : TEXT);
-        button.setFocusPainted(true);
-        button.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(primary ? new Color(255, 226, 169) : UiTheme.FIELD_BORDER),
-                BorderFactory.createEmptyBorder(8, 12, 8, 12)));
         button.putClientProperty("actionDescription", description);
         button.getAccessibleContext().setAccessibleName(text);
         button.getAccessibleContext().setAccessibleDescription(description);
@@ -174,13 +192,6 @@ public class StartView extends JPanel {
             updateAvailabilityDescription(button, false);
         }
 
-        button.addFocusListener(new FocusAdapter() {
-            @Override
-            public void focusGained(FocusEvent event) {
-                button.scrollRectToVisible(new Rectangle(0, 0,
-                        button.getWidth(), button.getHeight()));
-            }
-        });
         return button;
     }
 
@@ -288,19 +299,6 @@ public class StartView extends JPanel {
         super.doLayout();
     }
 
-    @Override
-    protected void paintComponent(Graphics graphics) {
-        super.paintComponent(graphics);
-        Graphics2D g = (Graphics2D) graphics.create();
-        try {
-            g.setPaint(new GradientPaint(0, 0, new Color(40, 49, 84),
-                    getWidth(), getHeight(), BACKGROUND));
-            g.fillRect(0, 0, getWidth(), getHeight());
-        } finally {
-            g.dispose();
-        }
-    }
-
     /**
      * A scrollable menu whose section grids adapt to the viewport width.
      * No horizontal scroll is needed when the window becomes narrower.
@@ -309,6 +307,7 @@ public class StartView extends JPanel {
         private static final int GRID_GAP = 8;
         private final List<JPanel> grids = new ArrayList<>();
         private final List<JPanel> sections = new ArrayList<>();
+        private final List<JPanel> singleColumn = new ArrayList<>();
         private HeroPanel hero;
         private int columns = 1;
 
@@ -332,11 +331,9 @@ public class StartView extends JPanel {
                 }
             };
             section.setBackground(CARD);
-            section.setBorder(BorderFactory.createCompoundBorder(
-                    BorderFactory.createLineBorder(BORDER),
-                    BorderFactory.createEmptyBorder(10, 10, 10, 10)));
+            section.setBorder(NavigationButtonStyle.cardBorder(10));
             section.setAlignmentX(Component.LEFT_ALIGNMENT);
-            JLabel heading = label(title, 15, Font.BOLD, GOLD);
+            JLabel heading = label(title, 15, Font.BOLD, PURPLE);
             heading.getAccessibleContext().setAccessibleName(title);
             section.add(heading, BorderLayout.NORTH);
 
@@ -344,6 +341,10 @@ public class StartView extends JPanel {
             grid.setOpaque(false);
             for (JButton button : buttons) grid.add(button);
             grids.add(grid);
+            if (buttons.length == 2 && buttons[0].getMnemonic() == KeyEvent.VK_N) {
+                singleColumn.add(grid);
+                ((GridLayout) grid.getLayout()).setColumns(1);
+            }
             sections.add(section);
             section.add(grid, BorderLayout.CENTER);
             add(section);
@@ -390,7 +391,7 @@ public class StartView extends JPanel {
             columns = newColumns;
             for (int i = 0; i < grids.size(); i++) {
                 JPanel grid = grids.get(i);
-                ((GridLayout) grid.getLayout()).setColumns(columns);
+                ((GridLayout) grid.getLayout()).setColumns(singleColumn.contains(grid) ? 1 : columns);
                 grid.invalidate();
                 sections.get(i).invalidate();
             }
@@ -424,36 +425,47 @@ public class StartView extends JPanel {
         @Override public boolean getScrollableTracksViewportHeight() { return false; }
     }
 
-    /** Keeps the original TIGGER artwork while leaving the menu readable. */
+    /** Text is independent of the artwork and scales with accessibility. */
     private static final class HeroPanel extends JPanel {
-        private static final BufferedImage IMAGE = loadArtwork();
-
         HeroPanel() {
-            super(new BorderLayout());
+            super();
+            setLayout(new BoxLayout(this, BoxLayout.Y_AXIS));
             setOpaque(false);
-            setBorder(BorderFactory.createEmptyBorder(12, 19, 12, 19));
+            setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
+            add(label("TIGGER", 38, Font.BOLD, PURPLE));
+            add(label("Educational Ludo", 17, Font.BOLD, BLUE));
+            add(Box.createVerticalStrut(8));
+            add(label("Welcome!", 23, Font.BOLD, TEXT));
+        }
 
-            JPanel title = new JPanel();
-            title.setOpaque(false);
-            title.setLayout(new BoxLayout(title, BoxLayout.Y_AXIS));
-            title.add(Box.createVerticalGlue());
-            title.add(label("TIGGER", 36, Font.BOLD, GOLD));
-            title.add(Box.createVerticalStrut(3));
-            title.add(label("Educational Ludo", 16, Font.PLAIN, TEXT));
-            title.add(Box.createVerticalGlue());
-            add(title, BorderLayout.WEST);
+        @Override public Dimension getMaximumSize() {
+            return new Dimension(Integer.MAX_VALUE, getPreferredSize().height);
+        }
+    }
+
+    /** Aspect-fit, never crop the original bundled artwork (including its title). */
+    static Rectangle artworkBounds(int width, int height, int sourceWidth, int sourceHeight) {
+        if (width <= 0 || height <= 0 || sourceWidth <= 0 || sourceHeight <= 0) return new Rectangle();
+        double scale = Math.min((double) width / sourceWidth, (double) height / sourceHeight);
+        int w = Math.max(1, (int) Math.floor(sourceWidth * scale));
+        int h = Math.max(1, (int) Math.floor(sourceHeight * scale));
+        return new Rectangle((width-w)/2, (height-h)/2, w, h);
+    }
+
+    private static final class ArtworkPanel extends JPanel {
+        private static final BufferedImage IMAGE = loadArtwork();
+        private int sideWidth = 200;
+
+        ArtworkPanel() {
+            setOpaque(false);
+            setAlignmentX(Component.LEFT_ALIGNMENT);
+            getAccessibleContext().setAccessibleName("Original TIGGER game artwork");
         }
 
         @Override public Dimension getPreferredSize() {
-            Dimension natural = super.getPreferredSize();
-            return new Dimension(Math.max(500, natural.width), Math.max(132, natural.height));
+            return new Dimension(sideWidth, 355);
         }
-
-        @Override public Dimension getMinimumSize() {
-            Dimension natural = super.getPreferredSize();
-            return new Dimension(Math.max(220, natural.width), Math.max(132, natural.height));
-        }
-
+        @Override public Dimension getMinimumSize() { return new Dimension(120, 120); }
         @Override public Dimension getMaximumSize() {
             return new Dimension(Integer.MAX_VALUE, getPreferredSize().height);
         }
@@ -461,48 +473,18 @@ public class StartView extends JPanel {
         private static BufferedImage loadArtwork() {
             try (InputStream input = StartView.class.getResourceAsStream("start-artwork.jpg")) {
                 return input == null ? null : ImageIO.read(input);
-            } catch (IOException exception) {
-                return null;
-            }
+            } catch (IOException exception) { return null; }
         }
 
-        @Override
-        protected void paintComponent(Graphics graphics) {
+        @Override protected void paintComponent(Graphics graphics) {
             super.paintComponent(graphics);
-            int width = getWidth();
-            int height = getHeight();
-            if (width <= 0 || height <= 0) {
-                return;
-            }
-
+            if (IMAGE == null) return;
             Graphics2D g = (Graphics2D) graphics.create();
             try {
-                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                g.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
-                        RenderingHints.VALUE_INTERPOLATION_BICUBIC);
-                g.clip(new RoundRectangle2D.Double(0, 0, width, height, 22, 22));
-                g.setColor(CARD);
-                g.fillRect(0, 0, width, height);
-
-                if (IMAGE != null && width >= 330) {
-                    // Use the artwork portion only, not its embedded title/loading strip.
-                    int sourceTop = IMAGE.getHeight() * 35 / 100;
-                    int sourceBottom = IMAGE.getHeight() * 89 / 100;
-                    int artWidth = Math.min(width * 52 / 100, 310);
-                    int artX = width - artWidth;
-                    int sourceHeight = sourceBottom - sourceTop;
-                    int displayHeight = Math.round((float) artWidth * sourceHeight / IMAGE.getWidth());
-                    int artY = (height - displayHeight) / 2;
-                    g.drawImage(IMAGE, artX, artY, width, artY + displayHeight,
-                            0, sourceTop, IMAGE.getWidth(), sourceBottom, null);
-                    g.setPaint(new GradientPaint(artX, 0, CARD,
-                            artX + Math.max(1, artWidth / 3), 0,
-                            new Color(CARD.getRed(), CARD.getGreen(), CARD.getBlue(), 0)));
-                    g.fillRect(artX, 0, artWidth, height);
-                }
-            } finally {
-                g.dispose();
-            }
+                g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+                Rectangle fit = artworkBounds(getWidth(), getHeight(), IMAGE.getWidth(), IMAGE.getHeight());
+                g.drawImage(IMAGE, fit.x, fit.y, fit.width, fit.height, null);
+            } finally { g.dispose(); }
         }
     }
 }

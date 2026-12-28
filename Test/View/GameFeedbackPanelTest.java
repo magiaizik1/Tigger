@@ -24,6 +24,76 @@ import static org.junit.jupiter.api.Assertions.*;
 class GameFeedbackPanelTest {
     private static final UUID GAME = new UUID(0, 10);
     private static final List<PlayerColor> COLORS = List.of(PlayerColor.RED, PlayerColor.BLUE, PlayerColor.GREEN, PlayerColor.YELLOW);
+    @Test void botOnlyReportRemainsUnavailableBeforeAndAfterSaveIncludingStaleHandler() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            var panel = new GameFeedbackPanel();
+            AtomicInteger calls = new AtomicInteger();
+            panel.setReportAction(calls::incrementAndGet);
+            JButton report = button(panel, "Learning report");
+            // Start with a valid human session and retain the original listener.
+            panel.render(snapshot(GAME, 1, 2, TurnPhase.WAITING_FOR_ROLL, false, false), List.of());
+            assertTrue(report.isEnabled());
+            report.doClick(0);
+            assertEquals(1, calls.get());
+            var oldHandler = report.getActionListeners()[0];
+            UUID bots = new UUID(0, 50);
+            panel.render(withHumans(snapshot(bots, 1, 3, TurnPhase.WAITING_FOR_ROLL, false, false), 0), List.of());
+            assertFalse(report.isEnabled());
+            oldHandler.actionPerformed(new java.awt.event.ActionEvent(report, 0, "stale"));
+            assertEquals(1, calls.get());
+            panel.render(withHumans(snapshot(bots, 2, 3, TurnPhase.GAME_FINISHED, false, false), 0), List.of());
+            panel.showSavePending(bots, 2);
+            assertFalse(report.isEnabled());
+            panel.showSaveError(bots, 2, "disk error");
+            assertFalse(report.isEnabled());
+            panel.showSaveSuccess(bots, 2);
+            assertFalse(report.isEnabled());
+            // Even manually changing the Swing flag cannot bypass the current session guard.
+            report.setEnabled(true);
+            oldHandler.actionPerformed(new java.awt.event.ActionEvent(report, 0, "stale"));
+            assertEquals(1, calls.get());
+        });
+    }
+
+    @Test void mixedGameReportRequiresCurrentConfirmedTerminalSaveAndRemainsAccessible() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            var panel = new GameFeedbackPanel();
+            AtomicInteger calls = new AtomicInteger();
+            panel.setReportAction(calls::incrementAndGet);
+            var report = button(panel, "Learning report");
+            panel.render(withHumans(snapshot(GAME, 3, 4, TurnPhase.WAITING_FOR_ROLL, false, false), 1), List.of());
+            assertTrue(report.isEnabled());
+            panel.render(withHumans(snapshot(GAME, 4, 4, TurnPhase.GAME_FINISHED, false, false), 1), List.of());
+            panel.showSavePending(GAME, 4);
+            panel.showSaveSuccess(GAME, 3); // delayed acknowledgement, not this version
+            assertFalse(report.isEnabled());
+            panel.showSaveError(GAME, 4, "retry");
+            assertFalse(report.isEnabled());
+            panel.showSaveSuccess(GAME, 4);
+            panel.setAccessProfile(new AccessProfile(200, 100, AccessProfile.ColorMode.MONOCHROME,
+                    true, false, false, true, true, AccessProfile.TimingMode.STANDARD));
+            assertTrue(report.isEnabled());
+            assertTrue(report.isFocusable());
+            report.doClick(0);
+            assertEquals(1, calls.get());
+        });
+    }
+
+    private static GameSnapshot withHumans(GameSnapshot frame, int humans) {
+        List<PlayerDto> players = new ArrayList<>();
+        for (int i = 0; i < frame.players().size(); i++) {
+            PlayerDto player = frame.players().get(i);
+            players.add(new PlayerDto(player.profileId(), player.name(), player.color(),
+                    i < humans ? PlayerKind.HUMAN : PlayerKind.BOT,
+                    player.avatarId(), player.tokenStyle(), player.finishedTokens()));
+        }
+        return new GameSnapshot(frame.gameId(), frame.version(), frame.difficulty(), players,
+                frame.cells(), frame.tokens(), frame.activePlayer(), frame.phase(), frame.roll(),
+                frame.legalMoves(), frame.allowedCommands(), frame.pending(), frame.lastAnswer(),
+                frame.lastAnswerEventId(), frame.ranking(), frame.paused(), frame.abandoned(),
+                frame.elapsedMillis(), frame.notice(), frame.startedAt(), frame.lastRoll(), frame.saveStatus());
+    }
+
     @Test void podiumRespectsRecordedOrderAndSkipsIncompleteOrAbandonedResults() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             for (int count = 2; count <= 4; count++) {

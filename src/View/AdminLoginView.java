@@ -29,22 +29,28 @@ import java.util.function.Consumer;
  */
 public class AdminLoginView extends JPanel {
 
-    private static final Color BACKGROUND = UiTheme.BACKGROUND;
+    private static final Color BACKGROUND = NavigationButtonStyle.BACKGROUND;
 
-    private static final Color CARD = UiTheme.CARD;
+    private static final Color CARD = NavigationButtonStyle.CARD;
 
-    private static final Color FIELD = UiTheme.INPUT;
+    private static final Color FIELD = NavigationButtonStyle.INPUT;
 
-    private static final Color GOLD = UiTheme.GOLD;
+    private static final Color GOLD = NavigationButtonStyle.GOLD;
 
-    private static final Color TEXT = UiTheme.TEXT;
+    private static final Color TEXT = NavigationButtonStyle.TEXT;
 
-    private static final Color MUTED = UiTheme.MUTED;
+    private static final Color MUTED = NavigationButtonStyle.MUTED;
 
-    private static final Color ERROR = UiTheme.ERROR;
+    private static final Color ERROR = NavigationButtonStyle.ERROR;
 
     private final JPasswordField passwordField =
-            new JPasswordField(20);
+            new JPasswordField(20) {
+                @Override public Dimension getPreferredSize() {
+                    Dimension natural = super.getPreferredSize();
+                    return new Dimension(Math.max(300, natural.width), Math.max(40, natural.height));
+                }
+                @Override public Dimension getMaximumSize() { return getPreferredSize(); }
+            };
 
     private final JButton loginButton =
             new JButton("LOGIN");
@@ -80,7 +86,7 @@ public class AdminLoginView extends JPanel {
                 new BoxLayout(content, BoxLayout.Y_AXIS));
 
         JLabel title = createLabel(
-                "TIGGER", 44, Font.BOLD, GOLD);
+                "TIGGER", 36, Font.BOLD, NavigationButtonStyle.PURPLE);
 
         JLabel subtitle = createLabel(
                 "ADMIN LOGIN", 20, Font.BOLD, TEXT);
@@ -98,7 +104,16 @@ public class AdminLoginView extends JPanel {
 
         content.add(createLoginForm());
 
-        add(content);
+        JPanel centered = new JPanel(new GridBagLayout());
+        centered.setOpaque(false);
+        centered.add(content);
+        javax.swing.JScrollPane scroll = new javax.swing.JScrollPane(centered);
+        scroll.setOpaque(false);
+        scroll.getViewport().setOpaque(false);
+        scroll.setBorder(BorderFactory.createEmptyBorder());
+        scroll.getVerticalScrollBar().setUnitIncrement(24);
+        setLayout(new java.awt.BorderLayout());
+        add(scroll, java.awt.BorderLayout.CENTER);
 
         // Both Enter and Login use the same submission logic.
         loginButton.addActionListener(
@@ -137,6 +152,7 @@ public class AdminLoginView extends JPanel {
         passwordField.setFont(
                 new Font(Font.SANS_SERIF, Font.PLAIN, 16));
 
+        NavigationButtonStyle.field(passwordField);
         passwordField.setBackground(FIELD);
         passwordField.setForeground(
                 TEXT);
@@ -149,16 +165,10 @@ public class AdminLoginView extends JPanel {
         passwordField.setAlignmentX(
                 Component.CENTER_ALIGNMENT);
 
-        passwordField.setPreferredSize(
-                new Dimension(300, 40));
-
-        passwordField.setMaximumSize(
-                new Dimension(300, 40));
-
         passwordField.setBorder(
                 BorderFactory.createCompoundBorder(
                         BorderFactory.createLineBorder(
-                                UiTheme.FIELD_BORDER),
+                                NavigationButtonStyle.FIELD_BORDER),
                         BorderFactory.createEmptyBorder(
                                 7, 10, 7, 10)));
 
@@ -166,7 +176,7 @@ public class AdminLoginView extends JPanel {
                 .setAccessibleName("Administrator password");
 
         styleLoginButton(loginButton);
-        NavigationButtonStyle.apply(cancelButton);
+        NavigationButtonStyle.shell(cancelButton);
 
         loginButton.setMnemonic('L');
         cancelButton.setMnemonic('C');
@@ -220,15 +230,7 @@ public class AdminLoginView extends JPanel {
     }
 
     private static void styleLoginButton(JButton button) {
-        button.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 15));
-        button.setPreferredSize(new Dimension(140, 44));
-        button.setOpaque(true);
-        button.setFocusPainted(true);
-        button.setBackground(GOLD);
-        button.setForeground(BACKGROUND);
-        button.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(255, 219, 153), 2),
-                BorderFactory.createEmptyBorder(8, 16, 8, 16)));
+        NavigationButtonStyle.primary(button);
     }
 
     /**

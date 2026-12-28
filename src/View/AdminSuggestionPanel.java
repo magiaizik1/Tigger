@@ -41,22 +41,25 @@ public final class AdminSuggestionPanel extends JPanel {
         var controls = new JPanel(new GridLayout(1, 3, 8, 0));
         controls.add(topic);
         controls.add(difficulty);
-        setBackground(UiTheme.CARD);
-        controls.setBackground(UiTheme.CARD);
-        NavigationButtonStyle.apply(suggest);
-        NavigationButtonStyle.apply(use);
+        setBackground(NavigationButtonStyle.CARD);
+        controls.setBackground(NavigationButtonStyle.CARD);
+        NavigationButtonStyle.online(suggest);
+        NavigationButtonStyle.primary(use);
+        for (var box : List.of(topic, difficulty, choices)) NavigationButtonStyle.combo(box);
         controls.add(suggest);
         topic.getAccessibleContext().setAccessibleName("Suggestion topic");
         difficulty.getAccessibleContext().setAccessibleName("Question difficulty");
         choices.getAccessibleContext().setAccessibleName("Select a draft");
         add(controls, BorderLayout.NORTH);
         var preview = new JPanel(new BorderLayout(6, 6));
+        preview.setBackground(NavigationButtonStyle.CARD);
+        preview.setBorder(NavigationButtonStyle.cardBorder(8));
         preview.add(choices, BorderLayout.NORTH);
         preview.add(new JScrollPane(detail), BorderLayout.CENTER);
         preview.add(use, BorderLayout.SOUTH);
         for (var area : List.of(detail, coverage)) {
-            area.setBackground(UiTheme.INPUT);
-            area.setForeground(UiTheme.TEXT);
+            area.setBackground(NavigationButtonStyle.INPUT);
+            area.setForeground(NavigationButtonStyle.TEXT);
             area.setFont(area.getFont().deriveFont((float) UiTheme.BODY));
             area.setEditable(false);
             area.setLineWrap(true);
@@ -66,6 +69,8 @@ public final class AdminSuggestionPanel extends JPanel {
         detail.getAccessibleContext().setAccessibleName("Draft, explanation and sources");
         coverage.getAccessibleContext().setAccessibleName("Anonymous topic coverage");
         var split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, new JScrollPane(coverage), preview);
+        split.setBorder(BorderFactory.createEmptyBorder());
+        split.setBackground(NavigationButtonStyle.BACKGROUND);
         split.setResizeWeight(0.35);
         add(split, BorderLayout.CENTER);
         suggest.addActionListener(e -> request.accept((TopicId) topic.getSelectedItem(),
