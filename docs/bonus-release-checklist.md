@@ -37,6 +37,12 @@ results below remain useful but are not final candidate evidence.
 | B15 admin analytics | Final report and role-based access acceptance pending |
 | B16 release | Candidate JAR compilation, packaging and WebLauncher loopback verified; final clean release and two-computer launch pending |
 
+- Node Web: 181 found, 181 passed, 0 failed, 0 skipped (8 test files).
+- Java 21: successful fresh compilation of production and test sources.
+- Focused A1/A2 Java tests: 43 found, 43 started, 43 passed, 0 failed,
+  0 aborted, 0 skipped.
+- Full headless JUnit scan was stopped before a completed summary; no full-suite PASS is claimed. The required graphical suite remains pending.
+
 ---
 
 ## Historical evidence (previous candidate; not final)
