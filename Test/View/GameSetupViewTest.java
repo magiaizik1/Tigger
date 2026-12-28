@@ -90,4 +90,81 @@ class GameSetupViewTest {
             assertEquals(PlayerColor.BLUE, view.getSessionSpec().players().getLast().color());
         });
     }
+
+    @Test void computerSeatHasAutomaticNameColorAndDefaultLevel() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            var view = setup();
+            var name = field(view, JTextField.class, "Player 2 name");
+            var color = field(view, JComboBox.class, "Player 2 color");
+            name.setText("");
+            field(view, JComboBox.class, "Player 2 type").setSelectedItem(PlayerKind.BOT);
+            var bot = view.getSessionSpec().players().get(1);
+            assertEquals("Computer 1", bot.name());
+            assertEquals(PlayerColor.GREEN, bot.color());
+            assertEquals(BotLevel.MEDIUM, bot.botLevel());
+            assertTrue(bot.preferredTopics().isEmpty());
+            assertEquals("default", bot.avatarId());
+            assertEquals("default", bot.tokenStyle());
+            assertFalse(name.isEnabled());
+            assertFalse(color.isEnabled());
+            assertTrue(field(view, JComboBox.class, "Player 2 bot level").isEnabled());
+            view.setBusy(true);
+            view.setBusy(false);
+            assertFalse(name.isEnabled());
+            assertFalse(color.isEnabled());
+        });
+    }
+
+    @Test void humanColorChangesReassignComputersWithoutRequiringManualChoices() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            var view = setup();
+            var count = children(view).filter(c -> c instanceof JComboBox<?> box &&
+                    box.getSelectedItem() instanceof Integer).map(c -> (JComboBox<?>) c).findFirst().orElseThrow();
+            count.setSelectedItem(4);
+            for (int i = 2; i <= 4; i++) {
+                field(view, JComboBox.class, "Player " + i + " type").setSelectedItem(PlayerKind.BOT);
+            }
+            var first = view.getSessionSpec().players();
+            assertEquals(List.of("Computer 1", "Computer 2", "Computer 3"),
+                    first.subList(1, 4).stream().map(PlayerSpec::name).toList());
+            var ids = first.subList(1, 4).stream().map(PlayerSpec::profileId).toList();
+            field(view, JComboBox.class, "Player 1 color").setSelectedItem(PlayerColor.YELLOW);
+            var updated = view.getSessionSpec().players();
+            assertEquals(List.of(PlayerColor.YELLOW, PlayerColor.RED, PlayerColor.GREEN, PlayerColor.BLUE),
+                    updated.stream().map(PlayerSpec::color).toList());
+            assertEquals(ids, updated.subList(1, 4).stream().map(PlayerSpec::profileId).toList());
+            assertEquals(PlayerColor.RED, field(view, JComboBox.class, "Player 2 color").getSelectedItem());
+        });
+    }
+
+    @Test void switchingBackToHumanRestoresProfileNameColorAndTopics() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            var view = setup();
+            var profile = new Profile(UUID.randomUUID(), "Blair", "fox", "ring", List.of(TopicId.REVIEWS));
+            view.setProfileOptions(List.of(profile));
+            var topics = new AtomicReference<>(List.<TopicId>of());
+            var panel = new JPanel();
+            view.setTopicPanel(1, panel, topics::get, topics::set);
+            var chooser = field(view, JComboBox.class, "Player 2 profile");
+            chooser.setSelectedItem(profile);
+            var color = field(view, JComboBox.class, "Player 2 color");
+            color.setSelectedItem(PlayerColor.BLUE);
+            var type = field(view, JComboBox.class, "Player 2 type");
+            var human = view.getSessionSpec().players().get(1);
+            type.setSelectedItem(PlayerKind.BOT);
+            var bot = view.getSessionSpec().players().get(1);
+            assertNotEquals(profile.profileId(), bot.profileId());
+            assertTrue(bot.preferredTopics().isEmpty());
+            assertFalse(chooser.isEnabled());
+            assertFalse(chooser.getParent().isVisible());
+            assertFalse(panel.getParent().isVisible());
+            type.setSelectedItem(PlayerKind.HUMAN);
+            assertEquals(human, view.getSessionSpec().players().get(1));
+            assertEquals("Blair", field(view, JTextField.class, "Player 2 name").getText());
+            assertTrue(color.isEnabled());
+            assertTrue(chooser.isEnabled());
+            assertTrue(chooser.getParent().isVisible());
+            assertTrue(panel.getParent().isVisible());
+        });
+    }
 }

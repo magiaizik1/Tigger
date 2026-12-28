@@ -80,10 +80,12 @@ in a release archive.
 
 ## 2. Gameplay
 
-1. Select **New Game**, choose two to four players, enter non-empty player names,
-   assign distinct colors and choose the difficulty. Select human or computer for
-   each seat, with independent Easy, Medium or Hard bot difficulty, and select
-   a saved player profile and up to three ranked study topics where applicable.
+1. Select **New Game**, choose two to four players and the game difficulty.
+   Select human or computer for each seat. Human players enter their names, choose
+   distinct colors and optionally select a saved profile and up to three ranked
+   study topics. Computer players receive automatic names, unused colors and default
+   appearance, with independent Easy, Medium (default) or Hard bot difficulty.
+   In the online lobby, choose the number of computer players instead of their colors.
 2. Roll the dice on the active player's turn and select one legal token.
 3. Follow the on-screen instructions for questions, surprises, opponent selection
    and additional rolls.

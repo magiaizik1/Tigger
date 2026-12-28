@@ -47,6 +47,7 @@ import java.awt.RenderingHints;
 import java.awt.event.ActionListener;
 
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 
 /**
@@ -100,6 +101,7 @@ public class GameSetupView extends JPanel {
 
     /** Keep the original setup usable until the host enables session creation. */
     private boolean sessionMode;
+    private boolean updatingBotDefaults;
 
     private final class Seat {
         final UUID guestId = UUID.randomUUID();
@@ -108,6 +110,7 @@ public class GameSetupView extends JPanel {
         final JComboBox<BotLevel> level = new JComboBox<>(BotLevel.values());
         final JComboBox<Profile> profile = new JComboBox<>();
         final JPanel topics = new JPanel(new BorderLayout());
+        JPanel profileField;
         final int index;
         Supplier<List<TopicId>> readTopics;
         Consumer<List<TopicId>> writeTopics;
@@ -115,6 +118,7 @@ public class GameSetupView extends JPanel {
         List<TopicId> guestTopics = List.of();
         Profile selected;
         boolean refreshing;
+        boolean wasBot;
 
         Seat(int index) {
             this.index = index;
@@ -133,13 +137,23 @@ public class GameSetupView extends JPanel {
                 }
             });
             for (var box : List.of(kind, level, profile)) styleComboBox(box);
+            level.setSelectedItem(BotLevel.MEDIUM);
             String prefix = "Player " + (index + 1);
             kind.getAccessibleContext().setAccessibleName(prefix + " type");
             level.getAccessibleContext().setAccessibleName(prefix + " bot level");
             profile.getAccessibleContext().setAccessibleName(prefix + " profile");
             kind.addActionListener(e -> {
-                if (isBot() && selected != null) profile.setSelectedIndex(0);
-                updateEnabled();
+                boolean bot = isBot();
+                if (bot != wasBot && index < nameFields.size()) {
+                    if (bot) {
+                        rememberHumanFields(index);
+                    } else {
+                        nameFields.get(index).setText(savedNames.get(index));
+                        colorSelectors.get(index).setSelectedItem(savedColors.get(index));
+                    }
+                }
+                wasBot = bot;
+                refreshBotDefaults();
             });
             profile.addActionListener(e -> {
                 if (!refreshing) select((Profile) profile.getSelectedItem());
@@ -151,13 +165,14 @@ public class GameSetupView extends JPanel {
         void select(Profile next) {
             if (Objects.equals(selected, next)) return;
             if (selected == null && next != null) {
-                guestName = index < nameFields.size() ? nameFields.get(index).getText() : savedNames.get(index);
+                guestName = !isBot() && index < nameFields.size()
+                        ? nameFields.get(index).getText() : savedNames.get(index);
                 if (readTopics != null) guestTopics = List.copyOf(readTopics.get());
             }
             selected = next;
             String name = next == null ? guestName : next.name();
             savedNames.set(index, name);
-            if (index < nameFields.size()) nameFields.get(index).setText(name);
+            if (!isBot() && index < nameFields.size()) nameFields.get(index).setText(name);
             if (writeTopics != null) writeTopics.accept(next == null ? guestTopics : next.preferredTopics());
         }
 
@@ -165,6 +180,12 @@ public class GameSetupView extends JPanel {
             kind.setEnabled(!busy);
             level.setEnabled(!busy && isBot());
             profile.setEnabled(!busy && !isBot());
+            if (profileField != null) profileField.setVisible(!isBot());
+            topics.setVisible(!isBot());
+            if (index < nameFields.size()) {
+                nameFields.get(index).setEnabled(!busy && !isBot());
+                colorSelectors.get(index).setEnabled(!busy && !isBot());
+            }
         }
 
         JPanel controls() {
@@ -174,7 +195,8 @@ public class GameSetupView extends JPanel {
             options.setOpaque(false);
             options.add(createLabeledField("TYPE", kind));
             options.add(createLabeledField("BOT LEVEL", level));
-            options.add(createLabeledField("PROFILE", profile));
+            profileField = createLabeledField("PROFILE", profile);
+            options.add(profileField);
             panel.add(options, BorderLayout.NORTH);
             panel.add(topics, BorderLayout.CENTER);
             updateEnabled();
@@ -184,7 +206,7 @@ public class GameSetupView extends JPanel {
         PlayerSpec spec(PlayerConfig config) {
             Profile p = isBot() ? null : selected;
             UUID id = isBot() ? botId : p == null ? guestId : p.profileId();
-            List<TopicId> ranked = readTopics != null ? readTopics.get()
+            List<TopicId> ranked = isBot() ? List.of() : readTopics != null ? readTopics.get()
                     : p == null ? List.of() : p.preferredTopics();
             return new PlayerSpec(id, config.getName(), config.getColor(), (PlayerKind) kind.getSelectedItem(),
                     isBot() ? (BotLevel) level.getSelectedItem() : null, ranked,
@@ -193,6 +215,7 @@ public class GameSetupView extends JPanel {
     }
 
     public SessionSpec getSessionSpec() {
+        refreshBotDefaults();
         var configs = getPlayerConfigs();
         var players = new ArrayList<PlayerSpec>();
         for (int i = 0; i < configs.size(); i++) players.add(seats.get(i).spec(configs.get(i)));
@@ -490,10 +513,7 @@ public class GameSetupView extends JPanel {
      */
     private void rebuildPlayerFields(int count) {
         for (int i = 0; i < nameFields.size(); i++) {
-            savedNames.set(i, nameFields.get(i).getText());
-            savedColors.set(
-                    i,
-                    (PlayerColor) colorSelectors.get(i).getSelectedItem());
+            if (!sessionMode || !seats.get(i).isBot()) rememberHumanFields(i);
         }
 
         PlayerColor[] availableColors = PlayerColor.values();
@@ -543,8 +563,45 @@ public class GameSetupView extends JPanel {
                     i + 1, nameField, colorSelector));
         }
 
+        refreshBotDefaults();
         playersPanel.revalidate();
         playersPanel.repaint();
+    }
+
+    private void rememberHumanFields(int index) {
+        savedNames.set(index, nameFields.get(index).getText());
+        savedColors.set(index, (PlayerColor) colorSelectors.get(index).getSelectedItem());
+    }
+
+    /** Human colors take priority. Give visible computer seats deterministic unused colors. */
+    private void refreshBotDefaults() {
+        if (!sessionMode || updatingBotDefaults) return;
+        updatingBotDefaults = true;
+        try {
+            var used = EnumSet.noneOf(PlayerColor.class);
+            for (int i = 0; i < colorSelectors.size(); i++) {
+                if (!seats.get(i).isBot()) {
+                    var color = (PlayerColor) colorSelectors.get(i).getSelectedItem();
+                    if (color != null) used.add(color);
+                }
+            }
+            int computer = 0;
+            for (int i = 0; i < colorSelectors.size(); i++) {
+                Seat seat = seats.get(i);
+                if (seat.isBot()) {
+                    nameFields.get(i).setText("Computer " + (++computer));
+                    for (PlayerColor color : PlayerColor.values()) {
+                        if (used.add(color)) {
+                            colorSelectors.get(i).setSelectedItem(color);
+                            break;
+                        }
+                    }
+                }
+                seat.updateEnabled();
+            }
+        } finally {
+            updatingBotDefaults = false;
+        }
     }
 
     private JPanel createPlayerCard(
@@ -589,11 +646,12 @@ public class GameSetupView extends JPanel {
         card.add(fields, BorderLayout.CENTER);
         if (sessionMode) card.add(seats.get(playerNumber - 1).controls(), BorderLayout.SOUTH);
 
-        // Color selection updates decoration only.
-        // Duplicate-color validation remains in GameSettings.
+        // Human color changes reassign computer colors; human conflicts still
+        // use the existing validation in GameSettings.
         colorSelector.addActionListener(event -> {
             card.setAccentColor(colorFor(
                     (PlayerColor) colorSelector.getSelectedItem()));
+            refreshBotDefaults();
         });
 
         return card;
@@ -711,8 +769,10 @@ public class GameSetupView extends JPanel {
         playerCountComboBox.setEnabled(!busy);
         difficultyComboBox.setEnabled(!busy);
         setupChoices.forEach(choice -> choice.setEnabled(!busy));
-        nameFields.forEach(field -> field.setEnabled(!busy));
-        colorSelectors.forEach(field -> field.setEnabled(!busy));
+        if (!sessionMode) {
+            nameFields.forEach(field -> field.setEnabled(!busy));
+            colorSelectors.forEach(field -> field.setEnabled(!busy));
+        }
     }
 
     /**
