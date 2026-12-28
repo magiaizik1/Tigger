@@ -1312,17 +1312,17 @@ public class BoardView extends JPanel implements GameStateListener {
             g.setColor(active ? GOLD : accessProfile.highContrast() ? Color.WHITE : darkColor(color));
             g.setStroke(new BasicStroke(active ? (float)(2.5 + (accessProfile.reducedMotion() ? 0 : .7 * Math.sin(pulsePhase))) : 1.5f));
             g.draw(castle);
-            g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, Math.max(10, (int)(unit * .38))));
+            g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, Math.max(7, (int)(unit * .38))));
             g.setColor(accessProfile.highContrast() ? Color.WHITE : contrast(seat));
             PlayerDto player = players.get(color);
-            String caption = (active ? "TURN: " : "") + color.name();
+            String caption = (active && unit >= 20 ? "TURN: " : "") + color.name();
             drawCenteredText(g, caption, new Point2D.Double(cx, cy - 1.79 * unit));
             String name = player == null ? "Not playing" : player.name();
             while (g.getFontMetrics().stringWidth(name) > 4.15 * unit && name.length() > 2) {
                 name = name.substring(0, name.offsetByCodePoints(0, name.codePointCount(0, name.length()) - 1));
             }
             drawCenteredText(g, name, new Point2D.Double(cx, cy + 1.48 * unit));
-            if (player != null && !avatar(player).equals("default")) {
+            if (unit >= 25 && player != null && !avatar(player).equals("default")) {
                 drawCenteredText(g, avatar(player), new Point2D.Double(cx, cy + 1.94 * unit));
             }
             for (int slot = 0; slot < 4; slot++) {
