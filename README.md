@@ -295,7 +295,15 @@ MEDIUM and HARD require at least 30 valid questions and every required difficult
 EASY does not require the question bank. The runtime minimum is distinct from the
 submission requirement of at least 40 original questions. The bundled release
 seed currently includes 42 questions. Existing installations keep their saved
-questions; evaluate the release seed using an isolated fresh user-home directory.
+questions; on startup, exact unclassified rows from known historical bundled
+seed revisions are upgraded to reviewed current questions. The lookup resource
+`Model/legacy-question-variants.tsv` contains distinct changed eight-field rows
+from seed commits `08c5d0d`, `60292f6`, `5c70d14`, `b7048b2`, `796cafb`,
+`717b2db`, `1dc6fbb`, `815e1df`, and `08f03fe`. Each replacement requires
+matching ID, difficulty, text, all four options, correct index and empty
+classification/source metadata. Unrecognized edits, classified rows, custom
+questions and deleted IDs are preserved; do not reset the database to upgrade it.
+Evaluate the release seed using an isolated fresh user-home directory.
 The administrator policy warns before a change introduces or worsens a
 readiness deficit and requires explicit confirmation. If bank readiness changes
 before a mutation commits, the mutation is rejected and must be reviewed again.
@@ -414,7 +422,7 @@ $sources = @(Get-ChildItem src -Recurse -Filter '*.java' -File -ErrorAction Stop
     ForEach-Object { $_.FullName })
 & javac --release 21 -encoding UTF-8 -cp "lib/*" -d $build $sources
 if ($LASTEXITCODE -ne 0) { throw "Compilation failed" }
-$requiredResources = @('Model/questions.tsv', 'Model/corpus/passages.tsv',
+$requiredResources = @('Model/questions.tsv', 'Model/legacy-question-variants.tsv', 'Model/corpus/passages.tsv',
     'Model/corpus/explanations.tsv', 'Model/corpus/suggestions.tsv',
     'View/start-artwork.jpg', 'Web/static/index.html', 'Web/static/styles.css',
     'Web/static/api.js', 'Web/static/lobby.js', 'Web/static/game.js',

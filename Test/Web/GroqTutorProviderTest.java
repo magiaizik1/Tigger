@@ -7,6 +7,7 @@ import org.junit.jupiter.api.*;
 import java.net.*;
 import java.net.http.*;
 import java.nio.file.Path;
+import java.nio.ByteBuffer;
 import org.junit.jupiter.api.io.TempDir;
 import Model.ExtraContracts.PracticeSnapshot;
 import java.nio.charset.StandardCharsets;
@@ -14,6 +15,7 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicBoolean;
 import static org.junit.jupiter.api.Assertions.*;
 
 class GroqTutorProviderTest {
@@ -31,6 +33,7 @@ class GroqTutorProviderTest {
     private volatile int status = 200;
     private volatile String response = success("White-box testing examines internal code paths.");
     private volatile CountDownLatch waitFor;
+    private volatile CountDownLatch holdBody;
 
     @BeforeEach void start() throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -47,8 +50,14 @@ class GroqTutorProviderTest {
                     catch (InterruptedException e) { Thread.currentThread().interrupt(); return; }
                 }
                 byte[] data = response.getBytes(StandardCharsets.UTF_8);
-                exchange.sendResponseHeaders(status, data.length);
+                CountDownLatch hold = holdBody;
+                exchange.sendResponseHeaders(status, hold == null ? data.length : 0);
                 exchange.getResponseBody().write(data);
+                exchange.getResponseBody().flush();
+                if (hold != null) {
+                    try { hold.await(10, TimeUnit.SECONDS); }
+                    catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                }
             }
         });
         server.start();
@@ -56,6 +65,7 @@ class GroqTutorProviderTest {
 
     @AfterEach void stop() {
         if (waitFor != null) waitFor.countDown();
+        if (holdBody != null) holdBody.countDown();
         server.stop(0);
         workers.shutdownNow();
     }
@@ -151,6 +161,59 @@ class GroqTutorProviderTest {
         var reply = assertTimeoutPreemptively(Duration.ofSeconds(2),
                 () -> tutor.ask(profile, question, ask("Why?")));
         assertTrue(reply.grounded());
+    }
+
+    @Test void subscriberCancelsBeforeCopyingAnOversizedBatch() throws Exception {
+        var subscriber = new GroqTutorProvider.BoundedBodySubscriber();
+        var cancelled = new AtomicBoolean();
+        subscriber.onSubscribe(new Flow.Subscription() {
+            public void request(long n) {}
+            public void cancel() { cancelled.set(true); }
+        });
+        var first = ByteBuffer.allocate(GroqTutorProvider.MAX_RESPONSE_BYTES - 1);
+        subscriber.onNext(List.of(first));
+        assertFalse(cancelled.get());
+        var overflow = ByteBuffer.wrap(new byte[]{1, 2});
+        subscriber.onNext(List.of(overflow));
+        assertTrue(cancelled.get());
+        assertEquals(0, overflow.position(), "Oversized data must not be copied");
+        assertThrows(ExecutionException.class, () -> subscriber.getBody().toCompletableFuture().get());
+    }
+
+    @Test void exactByteLimitStillAcceptsAValidResponse() {
+        String valid = success("A short explanation.");
+        response = valid + " ".repeat(GroqTutorProvider.MAX_RESPONSE_BYTES - valid.getBytes(StandardCharsets.UTF_8).length);
+        var reply = new TutorService(provider(Duration.ofSeconds(3))).ask(profile, question, ask("Why?"));
+        assertFalse(reply.grounded());
+        assertTrue(reply.answer().contains("A short explanation."));
+    }
+
+    @Test void oversizedChunkedResponseFallsBackBeforeEndOfStream() {
+        // Valid JSON if completed, but the server deliberately holds the stream open.
+        response = success("A short explanation.") + " ".repeat(GroqTutorProvider.MAX_RESPONSE_BYTES + 1);
+        holdBody = new CountDownLatch(1);
+        var tutor = new TutorService(provider(Duration.ofSeconds(8)));
+        try {
+            var reply = assertTimeoutPreemptively(Duration.ofSeconds(3),
+                    () -> tutor.ask(profile, question, ask("Why?")));
+            assertTrue(reply.grounded());
+            assertEquals(question.getSources(), reply.sources());
+            assertTrue(reply.answer().startsWith("AI temporarily unavailable"));
+            assertEquals(1, calls.get());
+            assertTrue(tutor.ask(profile, question, ask("Why?")).grounded());
+            assertEquals(1, calls.get(), "Cooldown avoids another oversized response");
+        } finally { holdBody.countDown(); }
+    }
+
+    @Test void oversizedFixedLengthResponseUsesReviewedFallback() {
+        String valid = success("A short explanation.");
+        // This response is below the old character limit but exceeds the actual UTF-8 byte budget.
+        response = valid.substring(0, valid.length() - 1) + ",\"padding\":\"" + "א".repeat(35_000) + "\"}";
+        assertTrue(response.length() < GroqTutorProvider.MAX_RESPONSE_BYTES);
+        assertTrue(response.getBytes(StandardCharsets.UTF_8).length > GroqTutorProvider.MAX_RESPONSE_BYTES);
+        var reply = new TutorService(provider(Duration.ofSeconds(3))).ask(profile, question, ask("Why?"));
+        assertTrue(reply.grounded());
+        assertEquals(question.getSources(), reply.sources());
     }
 
     @Test void webPracticeCallsGroqOnlyAfterAnAuthenticatedAnswer() throws Exception {

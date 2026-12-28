@@ -11,6 +11,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -93,7 +95,36 @@ public final class FileQuestionRepository implements QuestionRepository {
                 new InputStreamReader(resource, StandardCharsets.UTF_8.newDecoder()));
     }
 
-    private Question parseQuestion(String line, int lineNumber) {
+    /**
+     * Exact eight-field variants from historical bundled seeds, not a playable bank.
+     * IDs can repeat across revisions; every full row must be distinct.
+     */
+    static Map<Integer, List<Question>> loadLegacyVariants() {
+        String resource = "legacy-question-variants.tsv";
+        try (InputStream input = FileQuestionRepository.class.getResourceAsStream(resource)) {
+            if (input == null) throw new IOException("Historical question variants are missing.");
+            var variants = new HashMap<Integer, List<Question>>();
+            var seen = new HashSet<String>();
+            try (var reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8.newDecoder()))) {
+                int lineNumber = 0;
+                for (String line; (line = reader.readLine()) != null;) {
+                    lineNumber++;
+                    if (line.isBlank()) continue;
+                    if (line.split("\t", -1).length != 8 || !seen.add(line))
+                        throw new StorageException("Invalid historical question variant on line " + lineNumber);
+                    Question question = parseQuestion(line, lineNumber);
+                    variants.computeIfAbsent(question.getId(), ignored -> new ArrayList<>()).add(question);
+                }
+            }
+            if (variants.isEmpty()) throw new StorageException("Historical question variants are empty.");
+            variants.replaceAll((id, questions) -> List.copyOf(questions));
+            return Map.copyOf(variants);
+        } catch (IOException failure) {
+            throw new StorageException("Cannot read historical question variants.", failure);
+        }
+    }
+
+    private static Question parseQuestion(String line, int lineNumber) {
         // Preserve trailing empty fields so Question can reject a missing final option.
         String[] fields = line.split("\t", -1);
 

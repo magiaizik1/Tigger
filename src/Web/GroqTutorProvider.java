@@ -4,8 +4,11 @@ import Model.*;
 import Model.LearningContracts.TutorReply;
 import Model.LearningContracts.TutorRequest;
 
+import java.io.ByteArrayOutputStream;
 import java.net.URI;
 import java.net.http.*;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
@@ -16,6 +19,7 @@ public final class GroqTutorProvider implements TutorProvider {
     private static final URI ENDPOINT = URI.create("https://api.groq.com/openai/v1/chat/completions");
     private static final String MODEL = "openai/gpt-oss-120b";
     private static final Duration DEADLINE = Duration.ofSeconds(8);
+    static final int MAX_RESPONSE_BYTES = 65_536;
     private static final String FALLBACK_LABEL = "AI temporarily unavailable — local tutor:\n";
     private static final String INSTRUCTIONS = """
             You are TIGGER's software engineering study tutor. Explain concepts clearly and concisely
@@ -111,14 +115,14 @@ public final class GroqTutorProvider implements TutorProvider {
                 .header("Authorization", "Bearer " + key)
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body)).build();
-        var pending = client.sendAsync(http, HttpResponse.BodyHandlers.ofString());
+        var pending = client.sendAsync(http, ignored -> new BoundedBodySubscriber());
         HttpResponse<String> response;
         try {
             response = pending.get(deadline.toMillis(), TimeUnit.MILLISECONDS);
         } finally {
             if (!pending.isDone()) pending.cancel(true);
         }
-        if (response.statusCode() != 200 || response.body().length() > 65_536)
+        if (response.statusCode() != 200)
             throw new IllegalStateException("Tutor API unavailable.");
         Object parsed = json.parseTree(response.body());
         if (!(parsed instanceof Map<?, ?> envelope)
@@ -131,6 +135,51 @@ public final class GroqTutorProvider implements TutorProvider {
                 || result.contains(key))
             throw new IllegalArgumentException("Invalid tutor response.");
         return result.strip();
+    }
+
+    /** Enforce a byte limit on both fixed-length and chunked responses before copying them. */
+    static final class BoundedBodySubscriber implements HttpResponse.BodySubscriber<String> {
+        private final CompletableFuture<String> body = new CompletableFuture<>();
+        private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        private Flow.Subscription subscription;
+
+        @Override public CompletionStage<String> getBody() { return body; }
+
+        @Override public void onSubscribe(Flow.Subscription incoming) {
+            if (subscription != null) {
+                incoming.cancel();
+                return;
+            }
+            subscription = incoming;
+            incoming.request(1);
+        }
+
+        @Override public void onNext(List<ByteBuffer> buffers) {
+            if (body.isDone()) return;
+            int remaining = MAX_RESPONSE_BYTES - bytes.size();
+            for (ByteBuffer buffer : buffers) {
+                if (buffer.remaining() > remaining) {
+                    subscription.cancel();
+                    body.completeExceptionally(new IllegalStateException("Tutor response exceeds byte limit."));
+                    return;
+                }
+                remaining -= buffer.remaining();
+            }
+            for (ByteBuffer buffer : buffers) {
+                byte[] data = new byte[buffer.remaining()];
+                buffer.get(data);
+                bytes.writeBytes(data);
+            }
+            subscription.request(1);
+        }
+
+        @Override public void onError(Throwable failure) {
+            body.completeExceptionally(failure);
+        }
+
+        @Override public void onComplete() {
+            if (!body.isDone()) body.complete(bytes.toString(StandardCharsets.UTF_8));
+        }
     }
 
     private static Map<String, String> message(String role, String content) {

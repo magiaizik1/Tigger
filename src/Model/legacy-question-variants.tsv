@@ -1,0 +1,73 @@
+1	EASY	0	What does MVC stand for?	Model View Controller	Main Version Code	Multiple View Class	Model Variable Compiler
+2	EASY	1	Which Agile framework uses sprints?	Waterfall	Scrum	V-Model	Big Bang
+2	EASY	1	Which framework organizes work into fixed-length Sprints and defines a Scrum Master role?	Kanban	Scrum	Waterfall	Extreme Programming
+3	EASY	0	What is a unit test?	A test of one small component	A production release	A UI design	A customer survey
+3	EASY	2	What is a unit test?	A UI design	A production release	A test of one small component	A customer survey
+4	EASY	1	What does Git primarily track?	CPU usage	Code changes	Database speed	Screen size
+4	EASY	3	What does Git primarily track?	CPU usage	Screen size	Database speed	Code changes
+4	EASY	3	What does Git record in a project's commit history?	Live memory usage	Every keystroke in the editor	All local test runs	Snapshots of tracked files and their history
+5	EASY	0	Which role prioritizes a Scrum product backlog?	Product Owner	Scrum Master	Tester	Database Admin
+5	EASY	0	Who is accountable for ordering the Product Backlog in Scrum?	Product Owner	Scrum Master	Test lead	Release manager
+5	EASY	2	Which role prioritizes a Scrum product backlog?	Tester	Scrum Master	Product Owner	Database Admin
+6	EASY	0	What is a software requirement?	A desired system behavior or constraint	A compiled file	A bug report only	A hardware driver
+6	EASY	1	What is a software requirement?	A compiled file	A desired system behavior or constraint	A bug report only	A hardware driver
+7	EASY	1	Which diagram shows actors and use cases?	Class diagram	Use case diagram	ER diagram	State table
+7	EASY	2	Which diagram shows actors and use cases?	Class diagram	ER diagram	Use case diagram	State table
+8	EASY	1	What does QA stand for?	Quick Algorithm	Quality Assurance	Query Access	Queue Analysis
+8	EASY	3	What does QA stand for?	Quick Algorithm	Queue Analysis	Query Access	Quality Assurance
+9	EASY	0	Which is a functional requirement?	The app allows login	The app loads in 2 seconds	The code is maintainable	The UI has high contrast
+10	EASY	1	What is a bug?	A feature request	An unintended defect	A design pattern	A sprint goal
+10	EASY	1	What is a software defect?	A proposed enhancement	A flaw that can cause incorrect behavior	An accepted design trade-off	A scheduled release
+11	MEDIUM	0	Tax rules and invoice layouts change independently. Which principle most directly supports separating these responsibilities?	Single Responsibility	Open/Closed	Dependency Inversion	Interface Segregation
+11	MEDIUM	0	Which SOLID principle states that a class should have one reason to change?	Single Responsibility	Open/Closed	Dependency Inversion	Interface Segregation
+11	MEDIUM	1	Which SOLID principle states that a class should have one reason to change?	Open/Closed	Single Responsibility	Dependency Inversion	Interface Segregation
+12	MEDIUM	1	What is the primary purpose of the Observer pattern?	Copy objects	Notify subscribers of state changes	Hide constructors	Store SQL queries
+13	MEDIUM	0	Which testing technique focuses on boundary values?	Boundary Value Analysis	Pair programming	Refactoring	Deployment
+13	MEDIUM	2	Which testing technique focuses on boundary values?	Refactoring	Pair programming	Boundary Value Analysis	Deployment
+14	MEDIUM	2	In MVC, which component usually handles user input?	Model	View	Controller	Database
+14	MEDIUM	3	In MVC, which component usually handles user input?	Model	View	Database	Controller
+15	MEDIUM	0	What is a regression test?	A test that checks existing behavior after changes	A test only for databases	A test before requirements	A test of UI colors
+16	MEDIUM	0	What does a UML sequence diagram emphasize?	Object interactions over time	Database indexes	Project budgets	Color palettes
+16	MEDIUM	1	What does a UML sequence diagram emphasize?	Database indexes	Object interactions over time	Project budgets	Color palettes
+17	MEDIUM	1	What is a sprint retrospective for?	Estimating hardware	Improving team process	Deploying servers	Writing user passwords
+17	MEDIUM	2	A team wants to discuss why reviews stalled and agree on a process improvement for the next Sprint. Which Scrum event fits best?	Sprint Planning	Sprint Review	Sprint Retrospective	Daily Scrum
+17	MEDIUM	2	What is a sprint retrospective for?	Estimating hardware	Deploying servers	Improving team process	Writing user passwords
+18	MEDIUM	1	Which pattern ensures one shared instance?	Factory Method	Singleton	Adapter	Strategy
+18	MEDIUM	3	Which pattern ensures one shared instance?	Factory Method	Strategy	Adapter	Singleton
+19	MEDIUM	0	A customer requests a feature for a future Sprint. Where should the Product Owner record and order it alongside other proposed product changes?	Product Backlog	Current Sprint Goal	Definition of Done	Increment
+19	MEDIUM	0	Which artifact lists prioritized product work?	Product backlog	Burnup chart	Test log	Release binary
+20	MEDIUM	0	What is the purpose of acceptance testing?	Verify user needs are met	Measure CPU temperature	Choose a font	Count code lines
+20	MEDIUM	1	What is the purpose of acceptance testing?	Measure CPU temperature	Verify user needs are met	Choose a font	Count code lines
+21	HARD	0	A report generator constructs a database client directly. Tests need an in-memory substitute. Which design achieves this without changing report logic?	Inject a data source interface implemented by both clients	Add a test flag to the SQL client	Subclass the report generator and copy its algorithm	Store the database client in a global singleton
+21	HARD	0	What does Dependency Inversion recommend?	Depend on abstractions rather than concrete classes	Use global variables	Avoid interfaces	Couple modules tightly
+22	HARD	1	Discount rules must be selectable per order without subclassing Order. New rules should not require editing its calculation method. Which design fits?	Store one global discount in a Singleton	Delegate to a Strategy supplied for each order	Wrap all rules in a Facade with a fixed switch	Clone the order using Prototype before pricing
+22	HARD	1	Which pattern selects interchangeable algorithms at runtime?	Singleton	Strategy	Facade	Prototype
+23	HARD	0	In white-box testing, branch coverage measures what?	Distinct decision outcomes executed	UI pixels	Number of users	Elapsed time
+23	HARD	2	A validation decision has true and false outcomes. Every statement ran in a test suite, but the decision was always true. What closes the branch coverage gap?	Assert more fields when the decision is true	Run the same test with more iterations	Add an input that makes the decision false	Execute a different method that also validates input
+24	HARD	1	Which SOLID principle says clients should not depend on unused methods?	Liskov Substitution	Interface Segregation	Single Responsibility	Open/Closed
+24	HARD	3	A read-only report must implement update and delete methods that always throw. Which change lets the report depend only on the operations it uses?	Make update and delete silently return	Catch the exceptions in each caller	Replace the report interface with a concrete base class	Split the interface into read and write contracts
+24	HARD	3	A report reader only calls find(). It depends on a large interface that also declares save() and delete(). Which change applies Interface Segregation to remove unused dependencies?	Return null from save()	Catch write errors in the reader	Move all three methods to one abstract class	Split read and write interfaces and give the reader only the read interface
+25	HARD	0	A read-only file is passed to code that expects every FileStore to support writes. The write operation throws. Which change preserves substitutability?	Use a read-only contract and a separate writable contract	Catch the exception and report success	Require all callers to check the concrete type	Keep the contract and document that writes sometimes fail
+25	HARD	0	A sorter promises to accept any list of integers and return all its values in ascending order, preserving duplicates. Which replacement satisfies this contract for every valid input?	Sort a copy and keep every occurrence	Sort only lists with at least two values	Return the sorted set of distinct values	Sort by absolute value instead of numeric value
+25	HARD	0	What does the Liskov Substitution Principle require?	Subtypes preserve expected behavior	Classes use one file	Objects avoid inheritance	All methods are static
+26	HARD	1	A legacy service reports degrees Fahrenheit. A new client expects a Celsius interface. Neither class can change. Which design reuses the service and meets the client contract?	Decorate the Fahrenheit interface with logging	Provide a Celsius adapter that delegates and converts units	Notify observers with the unchanged Fahrenheit value	Cache the Fahrenheit value in a singleton
+26	HARD	1	Which pattern converts one interface into another expected interface?	Decorator	Adapter	Observer	Command
+26	HARD	2	Which pattern converts one interface into another expected interface?	Decorator	Observer	Adapter	Command
+27	HARD	0	What is a risk of shared mutable state?	Race conditions	Better encapsulation	Guaranteed determinism	No test requirements
+27	HARD	2	Two threads each increment a shared counter once. Both read 5 before either writes, and the final value is 6. What explains this result?	A deadlock between the threads	A counter overflow	A lost update from a non-atomic read-modify-write	An exception before either write
+27	HARD	2	What is a risk of shared mutable state?	Guaranteed determinism	Better encapsulation	Race conditions	No test requirements
+28	HARD	0	What is the main goal of a traceability matrix?	Link requirements to implementation and tests	Store credentials	Measure CPU load	Generate UI icons
+28	HARD	3	A changed requirement affects several modules. The team must identify linked tests and spot requirements with no tests. Which record supports both tasks?	A list of commits ordered by date	A summary of total branch coverage	A dependency graph of modules alone	A matrix linking requirement IDs to modules and test cases
+28	HARD	3	What is the main goal of a traceability matrix?	Generate UI icons	Store credentials	Measure CPU load	Link requirements to implementation and tests
+29	HARD	0	Which test design technique partitions inputs into representative classes?	Equivalence Partitioning	Mutation	Profiling	Pair programming
+30	HARD	0	What is the purpose of mocking in unit tests?	Replace dependencies with controlled substitutes	Compile faster	Encrypt source	Avoid assertions
+30	HARD	1	A payment must be retried once after a timeout. Which unit test verifies recovery and catches any extra requests without a network connection?	Call the live service twice	Mock a timeout then success and verify exactly two calls and a successful result	Stub immediate success and check the result	Simulate a timeout and check only the first request
+30	HARD	1	What is the purpose of mocking in unit tests?	Compile faster	Replace dependencies with controlled substitutes	Encrypt source	Avoid assertions
+31	MEDIUM	0	A form accepts ages 18–65 inclusive. Which values test both limits and the adjacent invalid values?	17, 18, 65, 66	20, 30, 40, 50	18, 30, 50, 65	1, 10, 70, 100
+31	MEDIUM	2	A form accepts ages 18–65 inclusive. Which values test both limits and the adjacent invalid values?	18, 30, 50, 65	20, 30, 40, 50	17, 18, 65, 66	1, 10, 70, 100
+32	HARD	2	A price display and an audit log both need updates whenever prices change. Which pattern lets them subscribe without the price model knowing their concrete classes?	Adapter	Singleton	Observer	Builder
+35	EASY	0	Which artifact describes what a software system must do?	A requirements specification	A compiled class file	A deployment password	A source code formatter
+36	HARD	2	In an MVC game, which design best prevents the View from changing game rules directly?	Let the View modify tokens and write the database	Let the Controller paint the board and choose all rules	Let the View forward input to the Controller, which invokes validated Model operations	Let the repository render the interface and advance turns
+37	MEDIUM	1	During a code review, a developer identifies a defect without executing the program. What type of testing is being performed?	Dynamic testing	Static testing	Performance testing	Acceptance testing
+38	HARD	3	A method executes a conditional block only when x > 10. Which pair of inputs guarantees coverage of both outcomes of the condition?	11 and 20	5 and 10	12 and 15	10 and 11
+42	HARD	2	A question bank update fails after some rows have been written. Which design best preserves the previously saved valid bank?	Ignore the failure and display a success message	Commit each row separately and retry only the failed row	Perform the entire update in one transaction and roll it back on failure	Delete the existing bank and rebuild it from default questions
