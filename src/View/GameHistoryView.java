@@ -71,12 +71,23 @@ public class GameHistoryView extends JPanel {
         resultsTable.getRowSorter().setSortKeys(List.of(new RowSorter.SortKey(2, SortOrder.DESCENDING)));
         String[] headings = {"Game ID", "Difficulty", "Game started", "1st · Winner", "2nd place",
                 "3rd place", "4th place", "Duration"};
-        int[] widths = {276, 96, 168, 132, 118, 118, 118, 90};
+        int[] widths = {120, 96, 168, 132, 118, 118, 118, 90};
         for (int i = 0; i < widths.length; i++) {
             var column = resultsTable.getColumnModel().getColumn(i);
             column.setPreferredWidth(widths[i]);
             column.setHeaderValue(headings[i]);
         }
+        resultsTable.getColumnModel().getColumn(0).setCellRenderer(new javax.swing.table.DefaultTableCellRenderer() {
+            @Override public Component getTableCellRendererComponent(JTable table, Object value,
+                    boolean selected, boolean focus, int row, int column) {
+                super.getTableCellRendererComponent(table, value, selected, focus, row, column);
+                String full = value == null ? "" : value.toString();
+                setText(full.length() > 12 ? full.substring(0, 8) + "…" : full);
+                setToolTipText(full);
+                getAccessibleContext().setAccessibleName(full);
+                return this;
+            }
+        });
         resultsTable.getTableHeader().setReorderingAllowed(false);
         resultsTable.getTableHeader().setBackground(PURPLE);
         resultsTable.getTableHeader().setForeground(Color.WHITE);
