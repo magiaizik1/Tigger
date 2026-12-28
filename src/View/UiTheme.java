@@ -66,15 +66,21 @@ final class UiTheme {
                         g.setStroke(new BasicStroke(1f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_ROUND,
                                 10f, new float[]{4f, 3f}, 0f));
                     }
+                    boolean focused = b.isEnabled() && b.isFocusPainted() && b.isFocusOwner();
                     g.setColor(contrast ? (b.isEnabled() ? Color.WHITE : CONTRAST_DISABLED)
-                            : b.isFocusOwner() ? ROYAL_BLUE : LIGHT_BORDER);
+                            : focused ? ROYAL_BLUE : LIGHT_BORDER);
                     g.drawRoundRect(0, 0, b.getWidth()-1, b.getHeight()-1, 16, 16);
-                    if (b.isFocusOwner() && b.isEnabled()) {
+                    if (focused) {
                         g.setColor(contrast || Color.WHITE.equals(b.getForeground()) ? Color.WHITE : PLUM);
                         g.drawRoundRect(2, 2, b.getWidth()-5, b.getHeight()-5, 12, 12);
                     }
                 } finally { g.dispose(); }
                 super.paint(graphics, component);
+            }
+
+            @Override protected void paintFocus(Graphics g, AbstractButton b, Rectangle viewRect,
+                                                Rectangle textRect, Rectangle iconRect) {
+                // Focus is drawn by the two-line outline in paint().
             }
 
             @Override protected void paintText(Graphics g, AbstractButton b, Rectangle r, String text) {
@@ -85,7 +91,7 @@ final class UiTheme {
         });
         button.setOpaque(false);
         button.setContentAreaFilled(false);
-        button.setFocusPainted(false); // Painted with a two-line focus outline above.
+        button.setFocusPainted(true); // Keep Swing focus painting enabled; the custom UI draws it.
         button.setRolloverEnabled(true);
         button.setFont(button.getFont().deriveFont(Font.BOLD, (float) BUTTON));
         button.setBorder(BorderFactory.createEmptyBorder(13, 12, 13, 12));
