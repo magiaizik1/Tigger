@@ -97,14 +97,18 @@ public final class RoomRegistry {
             String code = nextCode();
             if (rooms.containsKey(code) || persistence != null && persistence.hasSavedCode(code) || lobbies != null && lobbies.exists(code)) continue;
             OnlineRoom candidate = new OnlineRoom(code, owner, lobby, ownerHash, now);
-            initialize.accept(candidate);
-            saveLobby(candidate);
-            try { afterSave.accept(candidate); }
-            catch (RuntimeException failure) {
-                try { deleteLobby(code); } catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
-                throw failure;
+            synchronized (candidate) {
+                initialize.accept(candidate);
+                saveLobby(candidate);
+                try { afterSave.accept(candidate); }
+                catch (RuntimeException failure) {
+                    try { deleteLobby(code); } catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
+                    throw failure;
+                }
+                // The match cleanup sweep also holds this monitor. It must
+                // not see a restriction registered before the live room itself.
+                rooms.put(code, candidate);
             }
-            rooms.put(code, candidate);
             return candidate;
         }
         throw new IllegalStateException("Could not allocate a unique room code.");
@@ -115,7 +119,8 @@ public final class RoomRegistry {
         return normalized == null ? Optional.empty() : Optional.ofNullable(rooms.get(normalized));
     }
 
-    /** Removes the live index only. Durable saves require an explicit deletion. */
+    /** Remove the live room only after deleting its waiting-room manifest.
+     * Started-game saves are retained. A failed manifest deletion leaves the room indexed. */
     public void remove(String code) {
         find(code).ifPresent(room -> {
             synchronized (room) {
@@ -194,6 +199,13 @@ public final class RoomRegistry {
 
     /** Authenticate an archived room before allocating a live slot. */
     synchronized OnlineRoom recover(String code, String token, RoomAuthenticator auth) {
+        return recover(code, token, auth, room -> {});
+    }
+
+    /** Install recovered access restrictions before exposing a restored room to joiners. */
+    synchronized OnlineRoom recover(String code, String token, RoomAuthenticator auth,
+                                   Consumer<OnlineRoom> beforePublish) {
+        Objects.requireNonNull(beforePublish);
         Optional<OnlineRoom> existing = find(code);
         if (existing.isPresent()) return existing.get();
         if (persistence == null || normalizedCode(code) == null) throw new java.util.NoSuchElementException("Room not found.");
@@ -217,7 +229,10 @@ public final class RoomRegistry {
         // an expiry sweep could immediately archive the still-idle restored room.
         restored.setConnected(member, true, clock.instant());
         if (!restored.started()) saveLobby(restored);
-        rooms.putIfAbsent(restored.code(), restored);
+        synchronized (restored) {
+            beforePublish.accept(restored);
+            rooms.putIfAbsent(restored.code(), restored);
+        }
         return rooms.get(restored.code());
     }
 
