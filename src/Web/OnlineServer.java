@@ -36,6 +36,10 @@ public final class OnlineServer implements AutoCloseable {
             Map.entry("/avatars/cat.png", "image/png"),
             Map.entry("/extras.js", "text/javascript; charset=utf-8"));
     private final OnlineRoomService rooms;
+    private boolean trustedLoopbackProxy;
+
+    /** Enable only when the Java listener is private to the TLS proxy. */
+    void trustLoopbackProxy() { trustedLoopbackProxy = true; }
     private final RoomEventStream stream;
     private final OnlineJsonCodec codec;
     private final WebProfileSessionService profiles;
@@ -423,7 +427,22 @@ public final class OnlineServer implements AutoCloseable {
                 profile.preferredTopics(),profile.avatarId(),profile.tokenStyle());
     }
     private Profile profile(HttpExchange x){return profiles.requireProfile(bearer(x));}
-    private void limit(HttpExchange x,String category){rooms.checkJoinAttempt(category+":"+x.getRemoteAddress().getAddress().getHostAddress());}
+    private void limit(HttpExchange x,String category){
+        InetAddress peer = x.getRemoteAddress().getAddress();
+        String client = peer.getHostAddress();
+        // The bundled proxy overwrites X-Real-IP. Never trust direct client headers.
+        if (trustedLoopbackProxy && peer.isLoopbackAddress()) {
+            List<String> headers = x.getRequestHeaders().get("X-Real-IP");
+            if (headers != null && headers.size() == 1) {
+                String value = headers.getFirst();
+                if (value.length() <= 45 && (value.matches("[0-9.]+") || value.matches("[0-9a-fA-F:.]+") && value.contains(":"))) {
+                    try { client = InetAddress.getByName(value).getHostAddress(); }
+                    catch (UnknownHostException invalid) { /* Retain the conservative peer bucket. */ }
+                }
+            }
+        }
+        rooms.checkJoinAttempt(category + ":" + client);
+    }
     private String bearer(HttpExchange x){
         List<String> values=x.getRequestHeaders().get("Authorization");
         if(values==null||values.size()!=1||!values.getFirst().matches("Bearer [A-Za-z0-9_-]{43}"))
