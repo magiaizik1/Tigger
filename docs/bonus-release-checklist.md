@@ -1,5 +1,65 @@
 # Bonus release checklist
 
+## A3 acceptance verification — provisional record
+
+Evidence date: 27 December 2026 (Asia/Jerusalem).
+Candidate: the supplied `tigger7(20261227-180748).zip` plus the five
+Web source/test files fetched from merged PR #108 at main
+`3aa7772be771ef26a485208bd4eaf778d34b4c4d`. At inspection, PR #111
+(README only) was still open. The archive predates the PR #108 merge;
+the complete candidate tree was not independently verified byte-for-byte
+against a fresh checkout of main.
+
+Candidate source SHA-256: `377ed5be72f800a75aefaca862f2aad6eb6d40d04577e3efe3692a384f5a67e9`.
+Candidate test SHA-256: `bf07c01445abd8ffd397c73883022cf34e31e8369f1918c1c3f963c935229a67`.
+These are reproducibility identifiers for the local candidate, not Git tree IDs.
+They digest the sorted project-relative paths (UTF-8, NUL separator) and
+binary SHA-256 of each file in the respective directory.
+
+**Release status: BLOCKED pending final graphical and physical acceptance,
+a clean final main checkout, and completion of PR #111.** The historical
+results below remain useful but are not final candidate evidence.
+
+| Requirement | Current evidence / remaining gate |
+| --- | --- |
+| B01 local/bot gameplay | Full physical end-to-end game pending |
+| B02 online | Web suite passed; two-device LAN and complete live game pending |
+| B03 accessibility | Web regression suite passed; physical keyboard, screen reader, narration and audio pending |
+| B04 dice, cards, podium | Graphical review and performance measurement pending |
+| B05 tutor and source | Final acceptance of tutor interactions and historical source evidence pending review |
+| B06 admin suggestions | Final functional acceptance pending |
+| B07/B08 adaptation/report | Focused LearningAnalyticsService regression passed as part of the 43-test A1/A2 run; final game/report acceptance pending |
+| B09 practice | Web regression suite passed; manual keyboard focus and learning flow pending |
+| B10 profile and achievements | Web regression suite passed; physical profile switching and achievements pending |
+| B11 tutorial | Complete visual and keyboard review pending |
+| B12/B13 persistence/replay | Web recovery regressions passed; restart, final save and full replay on physical devices pending |
+| B14 tournament | Complete real four-player tournament with restart and ranking pending |
+| B15 admin analytics | Final report and role-based access acceptance pending |
+| B16 release | Candidate JAR compilation, packaging and WebLauncher loopback verified; final clean release and two-computer launch pending |
+
+- Node Web: 181 found, 181 passed, 0 failed, 0 skipped (8 test files).
+- Java 21: successful fresh compilation of production and test sources.
+- Focused A1/A2 Java tests: 43 found, 43 started, 43 passed, 0 failed,
+  0 aborted, 0 skipped.
+- Full headless JUnit scan was stopped before a completed summary; no full-suite PASS is claimed. The required graphical suite remains pending.
+- Candidate JAR: 23/23 non-Java production resources present.
+  WebLauncher started from a directory containing a space; HTTP GET / returned 200.
+  SHA-256: `85026cbcd685900cae460c60128859e0d955283b23227ae0ef9366c45231c182`.
+  Desktop startup and launch on two independent computers remain unverified.
+- Full graphical JUnit run, PR-01/02/03 metrics, physical LAN, real audio,
+  manual accessibility and complete local/online/tournament flows must still
+  be recorded on the final merged version.
+- Do not ship the provisional JAR or label the release PASS until the
+  outstanding gates are executed and evidence is recorded. Do not include
+  credentials, test databases or learner data.
+
+See `bonus-desktop-acceptance.md` and `bonus-lan-accessibility.md`
+for the remaining acceptance instructions.
+
+---
+
+## Historical evidence (previous candidate; not final)
+
 27 December 2026. Candidate changes are based on main `daa8255b8eca1bbbc7f603dd662c463ec03a639c`
 and the prior Roni commit `8e9cd2899e109a260ace1a8d2774f49f496cc8a5`.
 There was no other open integration PR at inspection time. Final source tree:
