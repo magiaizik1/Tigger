@@ -38,7 +38,7 @@ public class QuestionAdminView extends JPanel {
     private final JButton deleteButton = new JButton("Delete");
     private final JButton clearButton = new JButton("New / Clear");
     private final JButton logoutButton = new JButton("Logout");
-    private final JLabel statusLabel = new JLabel(" ");
+    private final ContrastStatusLabel statusLabel = new ContrastStatusLabel();
     private final JTabbedPane tabs = new JTabbedPane();
     private final JPanel management = panel(new BorderLayout(0, 8));
     private final JComboBox<String> filterTopic = new JComboBox<>();
@@ -147,7 +147,7 @@ public class QuestionAdminView extends JPanel {
         commandRow.add(clearButton, BorderLayout.WEST);
         commandRow.add(actions, BorderLayout.CENTER);
         footer.add(commandRow, BorderLayout.NORTH);
-        statusLabel.setForeground(MUTED);
+        statusLabel.setStatusForeground(MUTED);
         statusLabel.putClientProperty("html.disable", Boolean.TRUE);
         footer.add(statusLabel, BorderLayout.SOUTH);
         management.add(footer, BorderLayout.SOUTH);
@@ -310,13 +310,13 @@ public class QuestionAdminView extends JPanel {
         questionBankAvailable = true;
         updateButtons();
         statusLabel.setToolTipText(null);
-        statusLabel.setForeground(MUTED);
+        statusLabel.setStatusForeground(MUTED);
         statusLabel.setText(this.questions.isEmpty() ? "No questions." : this.questions.size() + " questions.");
     }
 
-    public void showError(String message) { statusLabel.setForeground(Color.BLACK.equals(getBackground()) ? Color.WHITE : NavigationButtonStyle.ERROR); statusLabel.setText("Error: " + message); statusLabel.setToolTipText(message); }
-    public void showSuccess(String message) { statusLabel.setForeground(TEXT); statusLabel.setText(message); statusLabel.setToolTipText(message); }
-    public void showLoading() { statusLabel.setForeground(MUTED); statusLabel.setText("Loading questions..."); statusLabel.setToolTipText(null); }
+    public void showError(String message) { statusLabel.setStatusForeground(NavigationButtonStyle.ERROR); statusLabel.setText("Error: " + message); statusLabel.setToolTipText(message); }
+    public void showSuccess(String message) { statusLabel.setStatusForeground(TEXT); statusLabel.setText(message); statusLabel.setToolTipText(message); }
+    public void showLoading() { statusLabel.setStatusForeground(MUTED); statusLabel.setText("Loading questions..."); statusLabel.setToolTipText(null); }
     public void setBusy(boolean busy) {
         this.busy = busy;
         questionsTable.setEnabled(!busy);

@@ -58,8 +58,8 @@ public class AdminLoginView extends JPanel {
     private final JButton cancelButton =
             new JButton("CANCEL");
 
-    private final JLabel statusLabel =
-            new JLabel(" ");
+    private final ContrastStatusLabel statusLabel =
+            new ContrastStatusLabel();
 
     private Consumer<char[]> loginAction;
     private Runnable cancelAction;
@@ -184,7 +184,7 @@ public class AdminLoginView extends JPanel {
         statusLabel.setFont(
                 new Font(Font.SANS_SERIF, Font.PLAIN, 13));
 
-        statusLabel.setForeground(ERROR);
+        statusLabel.setStatusForeground(ERROR);
 
         statusLabel.setAlignmentX(
                 Component.CENTER_ALIGNMENT);
@@ -309,7 +309,7 @@ public class AdminLoginView extends JPanel {
             message = "Login failed. Please try again.";
         }
 
-        statusLabel.setForeground(ERROR);
+        statusLabel.setStatusForeground(ERROR);
         statusLabel.setText(message);
         statusLabel.setToolTipText(message);
     }
@@ -326,7 +326,7 @@ public class AdminLoginView extends JPanel {
 
             clearPassword();
 
-            statusLabel.setForeground(MUTED);
+            statusLabel.setStatusForeground(MUTED);
             statusLabel.setText("Signing in...");
             statusLabel.setToolTipText(null);
 

@@ -18,7 +18,7 @@ public class GameHistoryView extends JPanel {
     private final GameHistoryTableModel tableModel;
     private final JTable resultsTable;
     private List<GameResult> displayedResults = List.of();
-    private final JLabel statusLabel = new JLabel(" ");
+    private final ContrastStatusLabel statusLabel = new ContrastStatusLabel();
     private final JButton refreshButton = new JButton("Refresh");
     private final JButton backButton = new JButton("Back");
     private Runnable refreshAction, backAction;
@@ -116,7 +116,7 @@ public class GameHistoryView extends JPanel {
         NavigationButtonStyle.shell(backButton);
         actions.add(refreshButton);
         actions.add(backButton);
-        statusLabel.setForeground(MUTED);
+        statusLabel.setStatusForeground(MUTED);
         statusLabel.getAccessibleContext().setAccessibleName("History status");
         footer.add(statusLabel, BorderLayout.CENTER);
         footer.add(actions, BorderLayout.EAST);
@@ -130,12 +130,12 @@ public class GameHistoryView extends JPanel {
         }
         displayedResults = List.copyOf(results);
         tableModel.setResults(displayedResults);
-        statusLabel.setForeground(MUTED);
+        statusLabel.setStatusForeground(MUTED);
         statusLabel.setText(results.size() + (results.size() == 1 ? " saved game." : " saved games."));
         refreshButton.setEnabled(true);
     }
     public void showError(String message) {
-        statusLabel.setForeground(Color.BLACK.equals(getBackground()) ? Color.WHITE : NavigationButtonStyle.ERROR);
+        statusLabel.setStatusForeground(NavigationButtonStyle.ERROR);
         statusLabel.setText("Error: " + message);
         refreshButton.setEnabled(true);
     }
@@ -145,11 +145,12 @@ public class GameHistoryView extends JPanel {
         }
         displayedResults = List.of();
         tableModel.setResults(displayedResults);
-        statusLabel.setForeground(MUTED);
+        statusLabel.setStatusForeground(MUTED);
         statusLabel.setText("Loading history...");
         refreshButton.setEnabled(false);
     }
     public void showEmptyState() {
+        statusLabel.setStatusForeground(MUTED);
         statusLabel.setText("No completed games have been saved.");
         refreshButton.setEnabled(true);
     }

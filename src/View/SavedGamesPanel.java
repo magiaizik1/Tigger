@@ -262,6 +262,9 @@ public final class SavedGamesPanel extends JPanel {
         Objects.requireNonNull(profile, "Accessibility profile is required");
         onEdt(() -> {
             board.setAccessProfile(profile);
+            recordedDice.setAccessProfile(profile);
+            // Replay always presents settled evidence, even when live animation is enabled.
+            recordedDice.setReducedMotion(true);
             for (var entry : originalColors.entrySet()) {
                 entry.getKey().setBackground(profile.highContrast() ? Color.BLACK : entry.getValue()[0]);
                 entry.getKey().setForeground(profile.highContrast() ? Color.WHITE : entry.getValue()[1]);

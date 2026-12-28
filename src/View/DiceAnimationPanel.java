@@ -1,6 +1,7 @@
 package View;
 
 import Model.RollKind;
+import Model.AccessProfile;
 import Model.BonusContracts.RollDto;
 import Model.Difficulty;
 
@@ -202,6 +203,38 @@ public final class DiceAnimationPanel extends JPanel {
             setAnimationProgress(0.0);
             animation.start();
         }
+    }
+
+    /** Scale both dice, including the multiplier while it is detached. */
+    public void setAccessProfile(AccessProfile profile) {
+        Objects.requireNonNull(profile, "Accessibility profile");
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> setAccessProfile(profile));
+            return;
+        }
+        boolean contrast = profile.highContrast();
+        setBackground(contrast ? Color.BLACK : CARD);
+        setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(contrast ? Color.WHITE : BORDER, 1, true),
+                BorderFactory.createEmptyBorder(8, 8, 8, 8)));
+        status.setFont(status.getFont().deriveFont(15f * profile.textPercent()/100));
+        status.setForeground(contrast ? Color.WHITE : GOLD);
+        for (JLabel label : java.util.List.of(commonSteps, homeSteps)) {
+            label.setFont(label.getFont().deriveFont(13f * profile.textPercent()/100));
+            label.setForeground(contrast ? Color.WHITE : MUTED);
+        }
+        for (DieDisplay die : java.util.List.of(regular, multiplier)) {
+            die.setBackground(contrast ? Color.BLACK : SURFACE);
+            die.caption.setFont(die.caption.getFont().deriveFont(14f * profile.textPercent()/100));
+            die.caption.setForeground(contrast ? Color.WHITE : TEXT);
+            die.face.highContrast = contrast;
+            die.face.repaint();
+        }
+        // At enlarged text sizes allow enough vertical space for stacked faces.
+        setPreferredSize(new Dimension(340, 192 + (profile.textPercent()-100)));
+        setReducedMotion(profile.reducedMotion());
+        revalidate();
+        repaint();
     }
 
     /** Allows the accessibility coordinator to bypass movement immediately. */
@@ -484,6 +517,7 @@ public final class DiceAnimationPanel extends JPanel {
         private DieStyle style;
         private double angle;
         private double lift;
+        private boolean highContrast;
 
         DieFace(DieStyle style) {
             this.style = style;
@@ -522,7 +556,7 @@ public final class DiceAnimationPanel extends JPanel {
                 double radius = size * .22;
                 RoundRectangle2D face = new RoundRectangle2D.Double(0, 0, size, size, radius, radius);
                 if (value == null) {
-                    g.setColor(MUTED);
+                    g.setColor(highContrast ? Color.WHITE : MUTED);
                     g.setStroke(new BasicStroke(1.5f, BasicStroke.CAP_ROUND,
                             BasicStroke.JOIN_ROUND, 10, new float[]{4, 4}, 0));
                     g.draw(face);
@@ -534,13 +568,13 @@ public final class DiceAnimationPanel extends JPanel {
                 // flickering texture or perspective that could obscure pips.
                 g.setColor(new Color(0, 0, 0, 65));
                 g.fill(new RoundRectangle2D.Double(1, 5, size, size, radius, radius));
-                g.setColor(style.edge);
+                g.setColor(highContrast ? Color.WHITE : style.edge);
                 g.fill(new RoundRectangle2D.Double(0, 3, size, size, radius, radius));
-                g.setPaint(new GradientPaint(0, 0, style.light, (float) size,
+                g.setPaint(highContrast ? Color.WHITE : new GradientPaint(0, 0, style.light, (float) size,
                         (float) size, style.dark));
                 g.fill(face);
                 g.setStroke(new BasicStroke(1.2f));
-                g.setColor(style.edge);
+                g.setColor(highContrast ? Color.WHITE : style.edge);
                 g.draw(face);
                 double diameter = size * .15;
                 for (int position : PIPS[value]) {

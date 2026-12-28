@@ -145,6 +145,85 @@ class DesktopShellStylingTest {
         }
     }
 
+    @Test void questionStatusUpdatesPreserveContrastAndRestoreLatestColor(@TempDir Path dir) throws Exception {
+        try (SpeechService speech = new SpeechService(); SoundService sound = new SoundService()) {
+            var accessibility = new AccessibilityCoordinator(new AccessibilityPreferences(dir.resolve("access.properties")), speech, sound);
+            SwingUtilities.invokeAndWait(() -> {
+                var view = new QuestionAdminView();
+                view.showError("Initial error");
+                accessibility.applyTo(view, highContrast());
+                view.showLoading();
+                assertStatus(view, "Loading questions...", Color.WHITE);
+                view.setQuestions(List.of());
+                assertStatus(view, "No questions.", Color.WHITE);
+                view.showError("Storage unavailable");
+                assertStatus(view, "Error: Storage unavailable", Color.WHITE);
+                view.showSuccess("Saved question");
+                assertStatus(view, "Saved question", Color.WHITE);
+                accessibility.applyTo(view, AccessProfile.defaults());
+                assertStatus(view, "Saved question", NavigationButtonStyle.TEXT);
+                view.showError("Storage unavailable");
+                assertStatus(view, "Error: Storage unavailable", NavigationButtonStyle.ERROR);
+            });
+        }
+    }
+
+    @Test void historyStatusUpdatesPreserveContrastAndRestoreLatestColor(@TempDir Path dir) throws Exception {
+        try (SpeechService speech = new SpeechService(); SoundService sound = new SoundService()) {
+            var accessibility = new AccessibilityCoordinator(new AccessibilityPreferences(dir.resolve("access.properties")), speech, sound);
+            SwingUtilities.invokeAndWait(() -> {
+                var view = new GameHistoryView();
+                view.showError("Initial error");
+                accessibility.applyTo(view, highContrast());
+                view.showLoading();
+                assertStatus(view, "Loading history...", Color.WHITE);
+                view.setResults(List.of());
+                assertStatus(view, "0 saved games.", Color.WHITE);
+                view.showError("Storage unavailable");
+                assertStatus(view, "Error: Storage unavailable", Color.WHITE);
+                view.showEmptyState();
+                assertStatus(view, "No completed games have been saved.", Color.WHITE);
+                accessibility.applyTo(view, AccessProfile.defaults());
+                assertStatus(view, "No completed games have been saved.", NavigationButtonStyle.MUTED);
+                view.showError("Storage unavailable");
+                assertStatus(view, "Error: Storage unavailable", NavigationButtonStyle.ERROR);
+            });
+        }
+    }
+
+    @Test void loginStatusUpdatesPreserveContrastAndRestoreLatestColor(@TempDir Path dir) throws Exception {
+        try (SpeechService speech = new SpeechService(); SoundService sound = new SoundService()) {
+            var accessibility = new AccessibilityCoordinator(new AccessibilityPreferences(dir.resolve("access.properties")), speech, sound);
+            SwingUtilities.invokeAndWait(() -> {
+                var view = new AdminLoginView();
+                view.setBusy(true);
+                accessibility.applyTo(view, highContrast());
+                view.showError("Invalid password");
+                assertStatus(view, "Invalid password", Color.WHITE);
+                view.setBusy(true);
+                assertStatus(view, "Signing in...", Color.WHITE);
+                view.showError("Retry later");
+                assertStatus(view, "Retry later", Color.WHITE);
+                accessibility.applyTo(view, AccessProfile.defaults());
+                assertStatus(view, "Retry later", NavigationButtonStyle.ERROR);
+                view.setBusy(true);
+                assertStatus(view, "Signing in...", NavigationButtonStyle.MUTED);
+            });
+        }
+    }
+
+    private static AccessProfile highContrast() {
+        return new AccessProfile(150, 100, AccessProfile.ColorMode.STANDARD,
+                true, false, false, true, true, AccessProfile.TimingMode.STANDARD);
+    }
+
+    private static void assertStatus(Component root, String message, Color expected) {
+        JLabel label = all(root).filter(JLabel.class::isInstance).map(JLabel.class::cast)
+                .filter(candidate -> message.equals(candidate.getText())).findFirst().orElseThrow();
+        assertEquals(expected, label.getForeground(), message);
+        if (Color.WHITE.equals(expected)) assertEquals(Color.BLACK, label.getBackground(), message);
+    }
+
     private static void layout(Component component) {
         if (component instanceof Container parent) {
             parent.doLayout();
