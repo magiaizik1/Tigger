@@ -41,12 +41,12 @@ import java.awt.geom.RoundRectangle2D;
 public final class DiceAnimationPanel extends JPanel {
     private static final int ANIMATION_MILLIS = 420;
     private static final int FRAME_MILLIS = 16;
-    private static final Color CARD = new Color(28, 37, 58);
-    private static final Color SURFACE = new Color(37, 48, 71);
-    private static final Color BORDER = new Color(65, 82, 112);
-    private static final Color TEXT = new Color(247, 246, 248);
-    private static final Color MUTED = new Color(187, 200, 222);
-    private static final Color GOLD = new Color(255, 205, 119);
+    private static final Color CARD = UiTheme.PAPER;
+    private static final Color SURFACE = UiTheme.LIGHT_SURFACE;
+    private static final Color BORDER = UiTheme.LIGHT_BORDER;
+    private static final Color TEXT = UiTheme.PLUM;
+    private static final Color MUTED = UiTheme.DARK_MUTED;
+    private static final Color GOLD = UiTheme.GOLD_INK;
 
     private final JLabel status;
     private final JLabel commonSteps;
@@ -68,7 +68,7 @@ public final class DiceAnimationPanel extends JPanel {
         super(new BorderLayout(0, 5));
         setBackground(CARD);
         setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(BORDER),
+                BorderFactory.createLineBorder(BORDER, 1, true),
                 BorderFactory.createEmptyBorder(8, 8, 8, 8)));
         setPreferredSize(new Dimension(340, 192));
         setMinimumSize(new Dimension(230, 158));
@@ -141,7 +141,7 @@ public final class DiceAnimationPanel extends JPanel {
         displayRoll(roll, false, true);
     }
 
-    /** Atomic snapshot adapter: use snapshot.roll() and snapshot.difficulty(). */
+    /** Atomic roll adapter: use the snapshot lastRoll evidence and its dice difficulty. */
     public void showRoll(RollDto roll, Difficulty sessionDifficulty) {
         Objects.requireNonNull(sessionDifficulty, "Session difficulty");
         if (!SwingUtilities.isEventDispatchThread()) {
@@ -170,8 +170,13 @@ public final class DiceAnimationPanel extends JPanel {
             SwingUtilities.invokeLater(() -> showEventRoll(roll, sessionDifficulty, eventId, animate));
             return;
         }
-        setDifficulty(sessionDifficulty);
-        if (shownEvents.add(eventId)) displayRoll(roll, true, animate);
+        if (shownEvents.contains(eventId)) return;
+        if (difficulty != sessionDifficulty) {
+            stopAnimation();
+            difficulty = sessionDifficulty;
+        }
+        shownEvents.add(eventId);
+        displayRoll(roll, true, animate);
     }
 
     private void displayRoll(RollDto roll, boolean force, boolean animate) {

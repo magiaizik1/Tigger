@@ -50,7 +50,8 @@ class GameViewSnapshotTest {
             GameView view = new GameView();
             view.setAccessProfile(profile());
             view.renderSnapshot(frame(GAME,1,PlayerColor.RED,TurnPhase.WAITING_FOR_SELECTION,false,
-                    Set.of(CommandType.SELECT_TOKEN),ROLL),List.of());
+                    Set.of(CommandType.SELECT_TOKEN),ROLL,
+                    evidence(1, Difficulty.HARD, CommandType.SPECIAL_ROLL, 5, 4)),List.of());
             assertTrue(visibleLabel(view,"Ofri's turn"));
             assertTrue(visibleLabel(view,"Time: 01:05"));
             assertTrue(visibleLabel(view,"Common path: 15"));
@@ -253,16 +254,185 @@ class GameViewSnapshotTest {
         });
     }
 
+    @Test void lastRollWinsOverLegalRollEvenWhenTheTurnChanges() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            GameView view = new GameView();
+            view.setAccessProfile(profile());
+            LastRollDto first = evidence(1, Difficulty.HARD, CommandType.ROLL, 5, 3);
+            view.renderSnapshot(frame(GAME,1,PlayerColor.RED,TurnPhase.WAITING_FOR_SELECTION,
+                    false,Set.of(CommandType.SELECT_TOKEN),first.roll(),first),List.of(dice(first)));
+            assertTrue(visibleLabel(view,"Regular die: 5"));
+            assertTrue(visibleLabel(view,"UltraBoost: 3"));
+
+            // No move: legal roll is cleared, and the active seat already changed.
+            LastRollDto second = evidence(2, Difficulty.HARD, CommandType.ROLL, 1, 1);
+            view.renderSnapshot(frame(GAME,2,PlayerColor.BLUE,TurnPhase.WAITING_FOR_ROLL,
+                    false,Set.of(CommandType.ROLL),null,second),List.of(dice(second)));
+            assertTrue(visibleLabel(view,"Regular die: 1"));
+            assertTrue(visibleLabel(view,"Last roll: RED"));
+            assertTrue(visibleLabel(view,"UltraBoost: 1"));
+            assertTrue(visibleLabel(view,"Common path: 0"));
+            assertFalse(visibleLabel(view,"Regular die: 5"));
+
+            // Third consecutive six can likewise end the turn without a legal roll.
+            LastRollDto third = evidence(3, Difficulty.HARD, CommandType.ROLL, 6, 5);
+            view.renderSnapshot(frame(GAME,3,PlayerColor.RED,TurnPhase.WAITING_FOR_ROLL,
+                    false,Set.of(CommandType.ROLL),null,third),List.of(dice(third)));
+            assertTrue(visibleLabel(view,"Regular die: 6"));
+            assertTrue(visibleLabel(view,"UltraBoost: 5"));
+            // Pause and a duplicate notification do not lose the confirmed evidence.
+            view.renderSnapshot(frame(GAME,4,PlayerColor.RED,TurnPhase.WAITING_FOR_ROLL,
+                    true,Set.of(CommandType.RESUME),null,third),List.of(dice(third)));
+            assertTrue(visibleLabel(view,"Regular die: 6"));
+        });
+    }
+
+    @Test void restoredOpponentRollUsesOneDieAndMissingEvidenceClearsDisplay() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            GameView view = new GameView();
+            LastRollDto opponent = evidence(5, Difficulty.EASY, CommandType.OPPONENT_ROLL, 3, null);
+            view.renderSnapshot(frame(GAME,6,PlayerColor.RED,TurnPhase.WAITING_FOR_SELECTION,
+                    false,Set.of(CommandType.SELECT_TOKEN),ROLL,opponent),List.of());
+            assertTrue(visibleLabel(view,"Regular die: 3"));
+            assertFalse(visibleLabel(view,"UltraBoost: 3"));
+            assertFalse(visibleLabel(view,"Boost: 3"));
+            assertTrue(visibleLabel(view,"Common path: 3"));
+            assertTrue(visibleLabel(view,"Roll result"));
+
+            // A frame with no trustworthy dice evidence must not infer from the legal roll.
+            view.renderSnapshot(frame(GAME,7,PlayerColor.RED,TurnPhase.WAITING_FOR_SELECTION,
+                    false,Set.of(CommandType.SELECT_TOKEN),ROLL),List.of());
+            assertTrue(visibleLabel(view,"No roll yet"));
+            assertTrue(visibleLabel(view,"Regular die: —"));
+            view.renderSnapshot(frame(OTHER,0,PlayerColor.RED,TurnPhase.WAITING_FOR_ROLL,
+                    false,Set.of(CommandType.ROLL),null),List.of());
+            assertTrue(visibleLabel(view,"No roll yet"));
+        });
+    }
+
+    @Test void equalDiceEventsAnimateOnceEachAndReplaySettlesImmediately() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            GameView view = new GameView();
+            LastRollDto first = evidence(1, Difficulty.HARD, CommandType.ROLL, 4, 2);
+            view.renderSnapshot(frame(GAME,0,PlayerColor.RED,TurnPhase.WAITING_FOR_ROLL,
+                    false,Set.of(CommandType.ROLL),null),List.of());
+            var firstFrame = frame(GAME,1,PlayerColor.BLUE,TurnPhase.WAITING_FOR_ROLL,
+                    false,Set.of(CommandType.ROLL),null,first);
+            view.renderSnapshot(firstFrame,List.of(dice(first)));
+            assertTrue(visibleLabel(view,"Showing roll..."));
+            view.setAccessProfile(profile()); // reduce motion settles the first event
+            assertTrue(visibleLabel(view,"Roll result"));
+            view.setAccessProfile(AccessProfile.defaults());
+            view.renderSnapshot(firstFrame,List.of(dice(first)));
+            assertTrue(visibleLabel(view,"Roll result"));
+
+            LastRollDto second = evidence(2, Difficulty.HARD, CommandType.ROLL, 4, 2);
+            view.renderSnapshot(frame(GAME,2,PlayerColor.RED,TurnPhase.WAITING_FOR_ROLL,
+                    false,Set.of(CommandType.ROLL),null,second),List.of(dice(second)));
+            assertTrue(visibleLabel(view,"Showing roll..."));
+            view.setAccessProfile(profile());
+            assertTrue(visibleLabel(view,"Regular die: 4"));
+
+            GameView restored = new GameView();
+            restored.renderSnapshot(frame(GAME,2,PlayerColor.RED,TurnPhase.WAITING_FOR_ROLL,
+                    false,Set.of(CommandType.ROLL),null,second),List.of(dice(second)));
+            assertTrue(visibleLabel(restored,"Roll result"));
+        });
+    }
+
+    @Test void highContrastAndScalingApplyToDetachedMultiplierAndRestoreColors() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            GameView view = new GameView();
+            view.renderSnapshot(frame(GAME,1,PlayerColor.RED,TurnPhase.WAITING_FOR_ROLL,
+                    false,Set.of(CommandType.ROLL),null),List.of());
+            view.setAccessProfile(new AccessProfile(200,100,AccessProfile.ColorMode.STANDARD,
+                    true,false,false,true,true,AccessProfile.TimingMode.STANDARD));
+            LastRollDto evidence = evidence(2,Difficulty.HARD,CommandType.ROLL,4,3);
+            view.renderSnapshot(frame(GAME,2,PlayerColor.BLUE,TurnPhase.WAITING_FOR_ROLL,
+                    false,Set.of(CommandType.ROLL),null,evidence),List.of(dice(evidence)));
+            JLabel multiplier = all(view).stream().filter(JLabel.class::isInstance).map(JLabel.class::cast)
+                    .filter(label -> "UltraBoost: 3".equals(label.getText())).findFirst().orElseThrow();
+            assertEquals(28f,multiplier.getFont().getSize2D());
+            assertEquals(java.awt.Color.WHITE,multiplier.getForeground());
+            assertEquals(java.awt.Color.BLACK,view.getBackground());
+            view.setAccessProfile(AccessProfile.defaults());
+            assertEquals(14f,multiplier.getFont().getSize2D());
+            assertEquals(UiTheme.PLUM,multiplier.getForeground());
+            assertEquals(UiTheme.CREAM,view.getBackground());
+        });
+    }
+
+    @Test void highContrastKeepsMotionCheckboxReadableAndRestoresActionStates() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            GameView view = new GameView();
+            view.setRollAction(() -> {});
+            view.setPauseAction(() -> {});
+            view.setResumeAction(() -> {});
+            view.renderSnapshot(frame(GAME, 1, PlayerColor.RED, TurnPhase.WAITING_FOR_ROLL,
+                    false, Set.of(CommandType.ROLL, CommandType.PAUSE), null), List.of());
+            JCheckBox motion = all(view).stream().filter(JCheckBox.class::isInstance)
+                    .map(JCheckBox.class::cast).filter(c -> "Reduce motion".equals(c.getText()))
+                    .findFirst().orElseThrow();
+            var originalColor = motion.getForeground();
+            var originalFont = motion.getFont();
+            JButton pause = button(view, "Pause"), resume = button(view, "Resume");
+            assertTrue(pause.isEnabled());
+            assertFalse(resume.isEnabled());
+
+            view.setAccessProfile(new AccessProfile(200, 100, AccessProfile.ColorMode.STANDARD,
+                    true, false, false, false, true, AccessProfile.TimingMode.STANDARD));
+            assertEquals(java.awt.Color.WHITE, motion.getForeground());
+            assertEquals(originalFont.getSize2D() * 2, motion.getFont().getSize2D());
+            assertEquals(java.awt.Color.WHITE, pause.getForeground());
+            assertEquals(UiTheme.CONTRAST_DISABLED, resume.getForeground());
+            motion.doClick(0);
+            assertTrue(motion.isSelected());
+
+            view.renderSnapshot(frame(GAME, 2, PlayerColor.RED, TurnPhase.WAITING_FOR_ROLL,
+                    true, Set.of(CommandType.RESUME), null), List.of());
+            assertFalse(pause.isEnabled());
+            assertTrue(resume.isEnabled());
+            assertEquals(UiTheme.CONTRAST_DISABLED, pause.getForeground());
+            assertEquals(java.awt.Color.WHITE, resume.getForeground());
+            assertEquals(java.awt.Color.WHITE, motion.getForeground());
+
+            view.setAccessProfile(AccessProfile.defaults());
+            assertEquals(originalColor, motion.getForeground());
+            assertEquals(originalFont, motion.getFont());
+            assertTrue(motion.isSelected());
+            assertEquals(UiTheme.LIGHT_SURFACE, pause.getBackground());
+            assertEquals(UiTheme.DARK_MUTED, pause.getForeground());
+            assertEquals(UiTheme.ROYAL_BLUE, resume.getBackground());
+            assertEquals(java.awt.Color.WHITE, resume.getForeground());
+        });
+    }
+
+    private static LastRollDto evidence(long version, Difficulty difficulty, CommandType command,
+                                        int regular, Integer multiplier) {
+        RollKind kind = command == CommandType.SPECIAL_ROLL ? RollKind.SPECIAL : RollKind.NORMAL;
+        var model = new DiceRollResult(difficulty, regular, multiplier, kind);
+        return new LastRollDto(UUID.randomUUID(),version,PlayerColor.RED,command,difficulty,
+                new RollDto(regular,multiplier,kind,model.getCommonPathSteps(),model.getHomePathSteps()));
+    }
+
+    private static GameEvent dice(LastRollDto roll) {
+        return new GameEvent(roll.eventId(),EventKind.DICE,roll.actor(),null,null,"Dice rolled",null);
+    }
+
     private static AccessProfile profile() {
         return new AccessProfile(100,100,AccessProfile.ColorMode.DEUTAN,false,false,false,true,true,
                 AccessProfile.TimingMode.FLEXIBLE);
     }
     private static GameSnapshot frame(UUID id,long version,PlayerColor active,TurnPhase phase,boolean paused,
                                       Set<CommandType> allowed,RollDto roll) {
+        return frame(id,version,active,phase,paused,allowed,roll,null);
+    }
+    private static GameSnapshot frame(UUID id,long version,PlayerColor active,TurnPhase phase,boolean paused,
+                                      Set<CommandType> allowed,RollDto roll,LastRollDto lastRoll) {
         return new GameSnapshot(id,version,Difficulty.HARD,List.of(HUMAN,BOT),List.of(),TOKENS,active,phase,roll,
                 phase == TurnPhase.WAITING_FOR_SELECTION ? MOVES : List.of(),allowed,null,null,null,
                 phase == TurnPhase.GAME_FINISHED ? List.of(PlayerColor.RED,PlayerColor.BLUE) : List.of(),
-                paused,false,65000,null,Instant.EPOCH);
+                paused,false,65000,null,Instant.EPOCH,lastRoll,null);
     }
     private static List<Component> all(Container root) {
         List<Component> result = new ArrayList<>();

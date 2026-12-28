@@ -128,7 +128,7 @@ public class BoardView extends JPanel implements GameStateListener {
         refreshBoard();
     }
 
-    private static final Color BACKGROUND = new Color(22, 28, 46);
+    private static final Color BACKGROUND = UiTheme.CREAM;
     private static final Color GOLD = new Color(238, 185, 94);
     private static final Color INK = new Color(35, 44, 58);
     private static final Color NORMAL_CELL = new Color(248, 243, 231);
@@ -291,7 +291,7 @@ public class BoardView extends JPanel implements GameStateListener {
             }
             if (board == null) {
                 tokenHitAreas.clear();
-                g.setColor(GOLD);
+                g.setColor(accessProfile.highContrast() ? Color.WHITE : UiTheme.GOLD_INK);
                 g.drawString(
                         "Board will appear after game setup",
                         20,

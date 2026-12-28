@@ -24,21 +24,13 @@ public final class OpponentSelectionView extends JPanel {
 
     private static final long serialVersionUID = 1L;
 
-    private static final Color BACKGROUND = UiTheme.BACKGROUND;
+    private static final Color CARD = UiTheme.PAPER;
 
-    private static final Color CARD = UiTheme.CARD;
+    private static final Color TEXT = UiTheme.PLUM;
 
-    private static final Color TEXT = UiTheme.TEXT;
+    private static final Color MUTED = UiTheme.DARK_MUTED;
 
-    private static final Color MUTED = UiTheme.MUTED;
-
-    private static final Color GOLD = UiTheme.GOLD;
-
-    private static final Color BORDER = UiTheme.BORDER;
-
-    private static final Color BUTTON_TEXT = UiTheme.BACKGROUND;
-
-    private static final Color DISABLED = UiTheme.SURFACE;
+    private static final Color BORDER = UiTheme.LIGHT_BORDER;
 
     /**
      * Compatibility constructor for a guaranteed non-empty list.
@@ -161,7 +153,7 @@ public final class OpponentSelectionView extends JPanel {
 
         panel.setBorder(
                 BorderFactory.createCompoundBorder(
-                        BorderFactory.createLineBorder(BORDER),
+                        BorderFactory.createLineBorder(BORDER, 1, true),
                         BorderFactory.createEmptyBorder(
                                 12, 14, 12, 14)));
     }
@@ -202,19 +194,7 @@ public final class OpponentSelectionView extends JPanel {
             button.getAccessibleContext().setAccessibleDescription(label);
         }
 
-        button.setOpaque(true);
-
-        button.setFont(
-                new Font(
-                        Font.SANS_SERIF,
-                        Font.BOLD,
-                        UiTheme.BUTTON));
-
-        button.setBorder(
-                BorderFactory.createCompoundBorder(
-                        BorderFactory.createLineBorder(BORDER),
-                        BorderFactory.createEmptyBorder(
-                                12, 16, 12, 16)));
+        UiTheme.styleGameButton(button);
 
         setButtonEnabled(button, true, primary);
 
@@ -252,15 +232,7 @@ public final class OpponentSelectionView extends JPanel {
 
         button.setEnabled(enabled);
 
-        button.setBackground(
-                !enabled
-                        ? DISABLED
-                        : primary ? GOLD : BACKGROUND);
-
-        button.setForeground(
-                !enabled
-                        ? MUTED
-                        : primary ? BUTTON_TEXT : TEXT);
+        UiTheme.gameButtonColors(button, primary, false);
     }
 
     private static <T> List<T> requireChoices(

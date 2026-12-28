@@ -10,7 +10,7 @@ import Model.BonusContracts.PlayerDto;
 import Model.BonusContracts.PlayerKind;
 import Model.BonusContracts.TokenDto;
 import Model.BonusContracts.MoveDto;
-import Model.BonusContracts.RollDto;
+import Model.BonusContracts.LastRollDto;
 import Model.Game;
 import Model.GameResult;
 import Model.GameStateListener;
@@ -37,7 +37,6 @@ import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Dimension;
-import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
@@ -53,7 +52,6 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Map;
 import java.util.IdentityHashMap;
-import java.util.HashSet;
 import java.util.UUID;
 import java.awt.Container;
 import java.util.Set;
@@ -79,10 +77,10 @@ public class GameView extends JPanel implements GameStateListener {
     private AccessProfile accessProfile = AccessProfile.defaults();
     private final GameFeedbackPanel bonusFeedback = new GameFeedbackPanel();
     private final DiceAnimationPanel bonusDice = new DiceAnimationPanel();
+    private final JLabel bonusRollOwner = new JLabel("Last roll");
     // Presentation only: the current legal roll may be cleared by the engine
     // when a turn completes. Retain the last available authoritative result.
-    private RollDto lastDisplayedSnapshotRoll;
-    private final Set<UUID> displayedDiceEvents = new HashSet<>();
+    private LastRollDto lastDisplayedSnapshotRoll;
     private final JPanel bonusControls = transparentPanel(new BorderLayout(4, 3));
     private final JButton pauseButton = new JButton("Pause");
     private final JButton resumeButton = new JButton("Resume");
@@ -92,6 +90,7 @@ public class GameView extends JPanel implements GameStateListener {
     private final JScrollPane zoomBoard = new JScrollPane();
     private final Map<Component, Font> baseFonts = new IdentityHashMap<>();
     private final Map<Component, Color> baseForegrounds = new IdentityHashMap<>();
+    private final Map<Component, Color> baseBackgrounds = new IdentityHashMap<>();
     private final Integer[] bonusTokenIds = new Integer[Player.TOKEN_COUNT];
     private JPanel legacyDiceResults;
     private Runnable pauseAction, resumeAction, saveAction, accessibilityAction;
@@ -180,15 +179,17 @@ public class GameView extends JPanel implements GameStateListener {
     }
 
 
-    private static final Color BACKGROUND = GameGuidePanel.BACKGROUND;
-    private static final Color CARD = GameGuidePanel.CARD;
-    private static final Color TEXT = GameGuidePanel.TEXT;
-    private static final Color MUTED = GameGuidePanel.MUTED;
-    private static final Color GOLD = GameGuidePanel.GOLD;
-    private static final Color BORDER = GameGuidePanel.BORDER;
+    private static final Color BACKGROUND = UiTheme.CREAM;
+    private static final Color CARD = UiTheme.PAPER;
+    private static final Color TEXT = UiTheme.PLUM;
+    private static final Color MUTED = UiTheme.DARK_MUTED;
+    private static final Color GOLD = UiTheme.GOLD_INK;
+    private static final Color BORDER = UiTheme.LIGHT_BORDER;
 
     private final BoardView boardView;
     private final JPanel playerCard;
+    private final JPanel playerDetails;
+    private final JPanel buttonPanel;
 
     private final JLabel currentPlayerLabel;
     private final JLabel playerColorLabel;
@@ -213,9 +214,9 @@ public class GameView extends JPanel implements GameStateListener {
     private final JPanel controls;
     private final JPanel playPanel;
     private final JScrollPane compactControls = new JScrollPane(
-            JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+            JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);
     private final JScrollPane sidebar = new JScrollPane(
-            JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+            JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);
     private final JPanel eventHost;
     private boolean controlsOnSide;
 
@@ -297,10 +298,8 @@ public class GameView extends JPanel implements GameStateListener {
         rollButton.setIcon(new DieIcon(5, 0, false, 30));
         rollButton.setIconTextGap(5);
         rollButton.setCursor(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR));
-        rollButton.setPreferredSize(new Dimension(158, 46));
-        rollButton.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(BORDER),
-                BorderFactory.createEmptyBorder(4, 6, 4, 6)));
+        UiTheme.styleGameButton(rollButton);
+
         rollButton.setToolTipText(
                 "Roll when the current turn allows it.");
 
@@ -333,10 +332,10 @@ public class GameView extends JPanel implements GameStateListener {
         metadata.add(difficultyLabel, BorderLayout.SOUTH);
 
         playerCard.add(identity, BorderLayout.CENTER);
-        JPanel details = transparentPanel(new BorderLayout(8, 0));
-        details.add(motion, BorderLayout.WEST);
-        details.add(metadata, BorderLayout.EAST);
-        playerCard.add(details, BorderLayout.EAST);
+        playerDetails = transparentPanel(new BorderLayout(8, 0));
+        playerDetails.add(motion, BorderLayout.WEST);
+        playerDetails.add(metadata, BorderLayout.EAST);
+        playerCard.add(playerDetails, BorderLayout.EAST);
 
         boardCard = createCard();
         boardCard.setLayout(new BorderLayout());
@@ -359,10 +358,9 @@ public class GameView extends JPanel implements GameStateListener {
         results.add(diceValues, BorderLayout.CENTER);
         results.add(stepsLabel, BorderLayout.SOUTH);
 
-        JPanel buttonPanel = transparentPanel(
-                new FlowLayout(FlowLayout.CENTER, 6, 4));
+        buttonPanel = transparentPanel(new GridLayout(1, 0, 6, 6));
         buttonPanel.add(rollButton);
-        NavigationButtonStyle.apply(gameBack);
+        UiTheme.styleGameButton(gameBack);
         buttonPanel.add(gameBack);
         gameBack.addActionListener(e -> {
             if (returnToMenuAction != null) returnToMenuAction.run();
@@ -371,7 +369,13 @@ public class GameView extends JPanel implements GameStateListener {
 
         legacyDiceResults = results;
         JPanel diceDisplay = transparentPanel(new BorderLayout());
-        diceDisplay.add(results, BorderLayout.NORTH);
+        JPanel diceHeader = transparentPanel(new BorderLayout());
+        diceHeader.add(results, BorderLayout.CENTER);
+        bonusRollOwner.setFont(bonusRollOwner.getFont().deriveFont(Font.BOLD, 14f));
+        bonusRollOwner.setForeground(UiTheme.ROYAL_BLUE);
+        bonusRollOwner.setVisible(false);
+        diceHeader.add(bonusRollOwner, BorderLayout.SOUTH);
+        diceDisplay.add(diceHeader, BorderLayout.NORTH);
         diceDisplay.add(bonusDice, BorderLayout.CENTER);
         diceCard.add(diceDisplay, BorderLayout.CENTER);
         bonusDice.setVisible(false);
@@ -389,9 +393,9 @@ public class GameView extends JPanel implements GameStateListener {
         statusCard.add(messages, BorderLayout.CENTER);
         JPanel allActions = transparentPanel(new BorderLayout());
         allActions.add(buttonPanel, BorderLayout.NORTH);
-        JPanel bonusButtons = transparentPanel(new GridLayout(2,2,6,3));
+        JPanel bonusButtons = transparentPanel(new GridLayout(0,2,6,6));
         for (JButton button : List.of(pauseButton, resumeButton, saveButton, accessButton)) {
-            NavigationButtonStyle.apply(button);
+            UiTheme.styleGameButton(button);
             bonusButtons.add(button);
         }
         bonusControls.add(bonusButtons, BorderLayout.CENTER);
@@ -413,8 +417,8 @@ public class GameView extends JPanel implements GameStateListener {
         for (int i = 0; i < tokenButtons.length; i++) {
             int index = i;
             JButton choice = new JButton(String.valueOf(i + 1));
-            choice.setBackground(CARD);
-            choice.setForeground(GOLD);
+            UiTheme.styleGameButton(choice);
+            UiTheme.gameButtonColors(choice, false, false);
             choice.setToolTipText("Select token " + (i + 1));
             choice.getAccessibleContext().setAccessibleName(choice.getToolTipText());
             choice.setEnabled(false);
@@ -448,7 +452,7 @@ public class GameView extends JPanel implements GameStateListener {
         playPanel.add(eventHost, BorderLayout.CENTER);
         controls.add(playPanel, BorderLayout.NORTH);
         JPanel help = transparentPanel(new BorderLayout(0, 4));
-        NavigationButtonStyle.apply(rulesButton);
+        UiTheme.styleGameButton(rulesButton);
         rulesButton.addActionListener(e -> showRules(!guide.isVisible()));
         help.add(rulesButton, BorderLayout.NORTH);
         help.add(guide, BorderLayout.CENTER);
@@ -486,7 +490,7 @@ public class GameView extends JPanel implements GameStateListener {
         resultPanel.add(new JScrollPane(resultText), BorderLayout.CENTER);
         JPanel resultFooter = transparentPanel(new BorderLayout(8, 8));
         resultFooter.add(saveStatus, BorderLayout.CENTER);
-        NavigationButtonStyle.apply(resultBack);
+        UiTheme.styleGameButton(resultBack);
         resultFooter.add(resultBack, BorderLayout.EAST);
         resultPanel.add(resultFooter, BorderLayout.SOUTH);
         resultBack.addActionListener(e -> {
@@ -494,6 +498,8 @@ public class GameView extends JPanel implements GameStateListener {
         });
 
         rememberFonts(this);
+        rememberFonts(resultPanel);
+        refreshActionColors();
         updateDiceLabels();
         applyControlAvailability();
 
@@ -519,6 +525,15 @@ public class GameView extends JPanel implements GameStateListener {
     public void doLayout() {
         if (resultDisplayed || bonusResultDisplayed) { super.doLayout(); return; }
         boolean useSidebar = getWidth() >= 740;
+        // At enlarged text sizes keep the metadata below the player name instead of
+        // occupying the entire horizontal header and hiding the active player.
+        BorderLayout headerLayout = (BorderLayout) playerCard.getLayout();
+        String detailPosition = getWidth() < 740 || accessProfile.textPercent() > 100
+                ? BorderLayout.SOUTH : BorderLayout.EAST;
+        if (!detailPosition.equals(headerLayout.getConstraints(playerDetails))) {
+            playerCard.remove(playerDetails);
+            playerCard.add(playerDetails, detailPosition);
+        }
         if (useSidebar != controlsOnSide) {
             controlsOnSide = useSidebar;
             if (useSidebar) {
@@ -534,10 +549,15 @@ public class GameView extends JPanel implements GameStateListener {
             }
         }
         boolean hasEvent = eventHost.getComponentCount() > 0;
-        int width = useSidebar ? Math.clamp(getWidth() - 420, 350, 442)
+        int width = useSidebar ? Math.clamp(getWidth() - 420, 350, accessProfile.textPercent() > 100 ? 540 : 442)
                 : Math.max(0, getWidth() - getInsets().left - getInsets().right);
-        if (bonusSnapshot != null && rosterWidth != width) {
-            rosterWidth = width;
+        int usableWidth = Math.max(1, width - 20);
+        GridLayout actionLayout = (GridLayout) buttonPanel.getLayout();
+        int columns = rollButton.getPreferredSize().width + gameBack.getPreferredSize().width + 40 <= usableWidth ? 2 : 1;
+        actionLayout.setRows(columns == 2 ? 1 : 0);
+        actionLayout.setColumns(columns);
+        if (bonusSnapshot != null && rosterWidth != usableWidth) {
+            rosterWidth = usableWidth;
             sizePlayerCards();
         }
         int eventHeight = 0;
@@ -545,17 +565,19 @@ public class GameView extends JPanel implements GameStateListener {
             eventHeight = useSidebar ? Math.min(360, getHeight() * 42 / 100)
                     : Math.max(200, eventHost.getLayout().preferredLayoutSize(eventHost).height);
         }
-        setPreferredSizeIfChanged(eventHost, new Dimension(width, eventHeight));
+        setPreferredSizeIfChanged(eventHost, new Dimension(usableWidth, eventHeight));
         // Reserve space for the legend even when an event fills the side column.
         // Both layouts can scroll rather than clipping controls below the event.
         int contentHeight = playPanel.getPreferredSize().height + rulesButton.getPreferredSize().height
                 + (guide.isVisible() ? 300 : 8)
                 + (roster.isVisible() ? roster.getPreferredSize().height + 8 : 0);
-        setPreferredSizeIfChanged(controls, new Dimension(width, contentHeight));
+        int contentWidth = Math.max(usableWidth, playPanel.getMinimumSize().width);
+        setPreferredSizeIfChanged(controls, new Dimension(contentWidth, contentHeight));
         if (useSidebar) {
             setPreferredSizeIfChanged(sidebar, new Dimension(width, 0));
         } else {
-            int dockHeight = Math.min(getHeight() / 2, hasEvent ? 330 : 235);
+            int dockHeight = Math.min(getHeight() / 2, (hasEvent ? 330 : 235)
+                    + accessProfile.textPercent() - 100);
             setPreferredSizeIfChanged(compactControls, new Dimension(width, dockHeight));
         }
         super.doLayout();
@@ -563,6 +585,7 @@ public class GameView extends JPanel implements GameStateListener {
 
     private void showRules(boolean visible) {
         guide.setVisible(visible);
+        if (visible) guide.scrollToStart();
         rulesButton.setText(visible ? "Hide rules" : "Show rules");
         rulesButton.getAccessibleContext().setAccessibleDescription(
                 visible ? "Hide game rules and board legend" : "Show game rules and board legend");
@@ -581,7 +604,10 @@ public class GameView extends JPanel implements GameStateListener {
         @Override public int getScrollableBlockIncrement(Rectangle r, int orientation, int direction) {
             return Math.max(18, r.height - 18);
         }
-        @Override public boolean getScrollableTracksViewportWidth() { return true; }
+        @Override public boolean getScrollableTracksViewportWidth() {
+            return getParent() instanceof javax.swing.JViewport viewport
+                    && viewport.getExtentSize().width >= getPreferredSize().width;
+        }
         @Override public boolean getScrollableTracksViewportHeight() { return false; }
     }
 
@@ -610,17 +636,17 @@ public class GameView extends JPanel implements GameStateListener {
         JPanel panel = new JPanel();
         panel.setBackground(CARD);
         panel.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(BORDER),
-                BorderFactory.createEmptyBorder(6, 8, 6, 8)));
+                BorderFactory.createLineBorder(BORDER, 1, true),
+                BorderFactory.createEmptyBorder(10, 12, 10, 12)));
         return panel;
     }
 
     private static Color playerAccent(PlayerColor color) {
         return switch (color) {
-            case RED -> new Color(255, 125, 133);
-            case GREEN -> new Color(106, 224, 157);
-            case BLUE -> new Color(139, 181, 255);
-            case YELLOW -> new Color(255, 217, 108);
+            case RED -> new Color(0xA82F3D);
+            case GREEN -> new Color(0x176B43);
+            case BLUE -> UiTheme.ROYAL_BLUE;
+            case YELLOW -> UiTheme.GOLD_INK;
         };
     }
 
@@ -709,7 +735,7 @@ public class GameView extends JPanel implements GameStateListener {
     }
 
     private void updatePlayerLabels(Player player) {
-        Color accent = player == null
+        Color accent = accessProfile.highContrast() ? Color.WHITE : player == null
                 ? GOLD : playerAccent(player.getColor());
 
         currentPlayerLabel.setText(player == null
@@ -1022,8 +1048,7 @@ public class GameView extends JPanel implements GameStateListener {
             JButton button = tokenButtons[i];
             button.setEnabled(token != null && !token.isFinished());
             boolean highlighted = token != null && eligibleTokenIds.contains(token.getId());
-            button.setBackground(highlighted ? GOLD : CARD);
-            button.setForeground(highlighted ? BACKGROUND : GOLD);
+            UiTheme.gameButtonColors(button, highlighted, accessProfile.highContrast());
         }
     }
 
@@ -1044,9 +1069,7 @@ public class GameView extends JPanel implements GameStateListener {
         updateTokenButtons();
 
         rollButton.setText(diceAnimating ? "ROLLING..." : "ROLL DICE");
-        rollButton.setBackground(canRoll ? GOLD : new Color(65, 74, 94));
-        rollButton.setForeground(canRoll
-                ? new Color(55, 32, 17) : MUTED);
+        refreshActionColors();
 
         if (diceAnimating) {
             instructionLabel.setText("Rolling the dice...");
@@ -1314,6 +1337,7 @@ private void animateDiceRoll() {
         saveStatus.setText(message);
         saveStatus.setToolTipText(message);
         resultBack.setEnabled(!pending && returnToMenuAction != null);
+        refreshActionColors();
     }
     public boolean isSavePending() { return bonusSnapshot != null ? bonusSaving : savePending; }
     public boolean isResultDisplayed() { return resultDisplayed || bonusResultDisplayed; }
@@ -1326,6 +1350,7 @@ private void animateDiceRoll() {
         bonusFeedback.setReturnAction(action);
         gameBack.setEnabled(action != null && !bonusSaving);
         resultBack.setEnabled(action != null && !savePending);
+        refreshActionColors();
     }
     public void resetResultDisplay() {
         if (!SwingUtilities.isEventDispatchThread()) {
@@ -1399,6 +1424,7 @@ private void animateDiceRoll() {
             bonusControls.setVisible(true);
             legacyDiceResults.setVisible(false);
             bonusDice.setVisible(true);
+            bonusRollOwner.setVisible(true);
             boardView.setReadOnly(false);
             boardView.renderSnapshot(state);
             updateZoom();
@@ -1421,7 +1447,7 @@ private void animateDiceRoll() {
 
     private void resetSnapshotDice() {
         lastDisplayedSnapshotRoll = null;
-        displayedDiceEvents.clear();
+        bonusRollOwner.setText("Last roll");
         bonusDice.reset();
     }
 
@@ -1429,34 +1455,34 @@ private void animateDiceRoll() {
                                     List<GameEvent> events, boolean newGame) {
         boolean motionReduced = reducedMotion || accessProfile.reducedMotion() || state.paused();
         bonusDice.setReducedMotion(motionReduced);
-        boolean newDiceEvent = false;
-        for (GameEvent event : events) {
-            if (event.kind() == EventKind.DICE && displayedDiceEvents.add(event.eventId())) {
-                newDiceEvent = true;
-            }
+        LastRollDto latest = state.lastRoll();
+        if (latest == null) {
+            // A snapshot without physical throw evidence must never display a
+            // previous turn's numbers or infer them from movement legality.
+            if (lastDisplayedSnapshotRoll != null) resetSnapshotDice();
+            return;
         }
-        RollDto roll = state.roll();
-        // A null current roll is not a reset signal: it describes move legality,
-        // not the last settled dice display. Do not invent missing dice values.
-        if (roll == null) return;
+        // The active seat can already be the next player; identify the thrower
+        // independently so the displayed dice are not mistaken for a new turn.
+        bonusRollOwner.setText("Last roll: " + latest.actor());
+        if (latest.equals(lastDisplayedSnapshotRoll)) return;
 
-        // The legacy event contract does not carry the opponent's roll DTO.
-        // Do not animate the preceding legal roll as if it were an opponent roll.
-        boolean opponentRoll = !newGame && previous.allowedCommands().contains(CommandType.OPPONENT_ROLL);
-        boolean animate = !newGame && newDiceEvent && !opponentRoll && !state.paused();
-        boolean changed = !Objects.equals(lastDisplayedSnapshotRoll, roll);
-        if (!changed && !animate) return;
-
-        lastDisplayedSnapshotRoll = roll;
-        // Loading or refreshing a snapshot without a new event shows the result
-        // immediately. Only a previously unseen roll event starts animation.
-        if (!animate) bonusDice.setReducedMotion(true);
-        // A distinct event can legitimately contain the same numbers as the
-        // preceding roll. The animation panel's current API uses object identity.
-        RollDto display = animate ? new RollDto(roll.regular(), roll.multiplier(), roll.kind(),
-                roll.commonSteps(), roll.homeSteps()) : roll;
-        bonusDice.showRoll(display, state.difficulty());
-        if (!animate) bonusDice.setReducedMotion(motionReduced);
+        boolean forwardEvent = !newGame && latest.version() > previous.version()
+                && events.stream().anyMatch(event -> event.kind() == EventKind.DICE
+                        && event.eventId().equals(latest.eventId()));
+        // An authoritative recovery at the same snapshot version may replace
+        // previously shown evidence. Reset the presentation cache, not the game.
+        if (lastDisplayedSnapshotRoll != null
+                && latest.version() <= lastDisplayedSnapshotRoll.version()) {
+            bonusDice.reset();
+            forwardEvent = false;
+        }
+        lastDisplayedSnapshotRoll = latest;
+        if (forwardEvent && !motionReduced) {
+            bonusDice.showRoll(latest.roll(), latest.diceDifficulty(), latest.eventId());
+        } else {
+            bonusDice.showSettledRoll(latest.roll(), latest.diceDifficulty(), latest.eventId());
+        }
     }
 
     public void setPauseAction(Runnable action) { onEdt(() -> { pauseAction = action; applyControlAvailability(); }); }
@@ -1477,16 +1503,26 @@ private void animateDiceRoll() {
             accessProfile = profile;
             boardView.setAccessProfile(profile);
             bonusFeedback.setAccessProfile(profile);
+            guide.setAccessProfile(profile);
+            bonusDice.setAccessProfile(profile);
             bonusDice.setReducedMotion(reducedMotion || profile.reducedMotion()
                     || bonusSnapshot != null && bonusSnapshot.paused());
             baseFonts.forEach((component, font) -> component.setFont(
                     font.deriveFont(font.getSize2D() * profile.textPercent()/100f)));
             baseForegrounds.forEach((component, color) -> {
-                // Keep disabled buttons and ordinary Swing look-and-feel legible.
-                if (component instanceof JLabel || component instanceof JTextArea)
+                // Gameplay buttons are styled separately according to availability.
+                if (component instanceof JLabel || component instanceof JTextArea
+                        || component instanceof javax.swing.JCheckBox)
                     component.setForeground(profile.highContrast() ? Color.WHITE : color);
             });
+            baseBackgrounds.forEach((component, color) ->
+                    component.setBackground(profile.highContrast() ? Color.BLACK : color));
+            setBackground(profile.highContrast() ? Color.BLACK : BACKGROUND);
+            resultPanel.setBackground(getBackground());
             if (bonusSnapshot != null) { updateZoom(); updateSnapshotPlayer(); }
+            else updatePlayerLabels(displayedPlayer);
+            applyControlAvailability();
+            refreshActionColors();
             syncTurnPulse();
             revalidate();
             repaint();
@@ -1495,9 +1531,20 @@ private void animateDiceRoll() {
 
     private void rememberFonts(Container container) {
         for (Component component : container.getComponents()) {
+            if (component == guide || component == bonusDice || component == boardView
+                    || component == eventHost || component == bonusFeedback) continue;
+            if (component.getBackground() != null && !(component instanceof JButton))
+                baseBackgrounds.putIfAbsent(component, component.getBackground());
             if (component.getFont() != null) baseFonts.putIfAbsent(component, component.getFont());
             if (component.getForeground() != null) baseForegrounds.putIfAbsent(component, component.getForeground());
             if (component instanceof Container nested) rememberFonts(nested);
+        }
+    }
+
+    private void refreshActionColors() {
+        for (JButton button : List.of(rollButton, gameBack, pauseButton, resumeButton,
+                saveButton, accessButton, rulesButton, resultBack)) {
+            UiTheme.gameButtonColors(button, button == rollButton, accessProfile.highContrast());
         }
     }
 
@@ -1532,8 +1579,8 @@ private void animateDiceRoll() {
         for (PlayerDto player : bonusSnapshot.players()) {
             boolean current = player.color() == actor;
             JPanel card = new JPanel(new BorderLayout(12, 0));
-            card.setBackground(contrast ? Color.BLACK : UiTheme.SURFACE);
-            Color border = contrast ? Color.WHITE : current ? GOLD : BORDER;
+            card.setBackground(contrast ? Color.BLACK : UiTheme.PAPER);
+            Color border = contrast ? Color.WHITE : current ? UiTheme.ROYAL_BLUE : BORDER;
             card.setBorder(BorderFactory.createCompoundBorder(
                     BorderFactory.createLineBorder(border, current ? 3 : 1, true),
                     BorderFactory.createEmptyBorder(8, 8, 8, 8)));
@@ -1551,7 +1598,7 @@ private void animateDiceRoll() {
             text.setLineWrap(true);
             text.setWrapStyleWord(true);
             text.setFont(text.getFont().deriveFont(current ? Font.BOLD : Font.PLAIN, UiTheme.BODY * scale / 100f));
-            text.setForeground(contrast ? Color.WHITE : current ? GOLD : TEXT);
+            text.setForeground(contrast ? Color.WHITE : current ? UiTheme.ROYAL_BLUE : TEXT);
             text.getAccessibleContext().setAccessibleName(name + ", " + player.color() + ", " + role
                     + ", " + count + " of 4 finished");
             card.add(text, BorderLayout.CENTER);
@@ -1570,7 +1617,7 @@ private void animateDiceRoll() {
         renderPlayerCards(ended || bonusSnapshot.paused() ? null : color);
         PlayerDto player = bonusSnapshot.players().stream()
                 .filter(p -> p.color() == color).findFirst().orElse(null);
-        Color accent = color == null ? GOLD : snapshotAccent(color);
+        Color accent = accessProfile.highContrast() ? Color.WHITE : color == null ? GOLD : snapshotAccent(color);
         String name = player == null ? (color == null ? "Waiting for players" : color.name())
                 : player.name() + (player.kind() == PlayerKind.BOT ? " (Computer)" : "");
         currentPlayerLabel.setText(color == null ? name : name + "'s turn");
@@ -1581,7 +1628,7 @@ private void animateDiceRoll() {
         playerColorLabel.setForeground(accent);
         turnBeacon.setAccent(accent);
         playerCard.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0,5,0,0,accent),
-                BorderFactory.createEmptyBorder(6,8,6,8)));
+                BorderFactory.createEmptyBorder(10,12,10,12)));
     }
 
     private Color snapshotAccent(PlayerColor color) {
@@ -1589,10 +1636,10 @@ private void animateDiceRoll() {
         int index = switch (color) { case RED -> 0; case BLUE -> 1; case GREEN -> 2; case YELLOW -> 3; };
         int[] palette = switch (accessProfile.colorMode()) {
             case STANDARD -> null;
-            case PROTAN -> new int[]{0xffa76b,0x6bb9ff,0x69dcb1,0xf0e442};
-            case DEUTAN -> new int[]{0xe6b44c,0x6bb9ff,0xf2a4dc,0x91d6f5};
-            case TRITAN -> new int[]{0xffa76b,0x69dcb1,0xf2a4dc,0xf0e442};
-            case MONOCHROME -> new int[]{0xbdbdbd,0xd5d5d5,0xe8e8e8,0xffffff};
+            case PROTAN -> new int[]{0x8E471E,0x245B82,0x226A56,0x786000};
+            case DEUTAN -> new int[]{0x805819,0x245B82,0x8B3B71,0x28667B};
+            case TRITAN -> new int[]{0x8E471E,0x226A56,0x8B3B71,0x786000};
+            case MONOCHROME -> new int[]{0x333333,0x484848,0x555555,0x626262};
         };
         return palette == null ? playerAccent(color) : new Color(palette[index]);
     }
@@ -1642,8 +1689,7 @@ private void animateDiceRoll() {
             button.setText(String.valueOf(i+1));
             button.setToolTipText(token == null ? "Token " + (i+1) : token.owner() + " token " + (i+1));
             button.getAccessibleContext().setAccessibleName(button.getToolTipText());
-            button.setBackground(allowed ? GOLD : CARD);
-            button.setForeground(allowed ? BACKGROUND : GOLD);
+            UiTheme.gameButtonColors(button, allowed, accessProfile.highContrast());
         }
     }
 
@@ -1653,8 +1699,7 @@ private void animateDiceRoll() {
         boolean canSelect = !snapshotTokenIds().isEmpty() && tokenAction != null;
         rollButton.setEnabled(canRoll);
         rollButton.setText(observedSpecialTurn ? "ROLL ULTRABOOST" : "ROLL DICE");
-        rollButton.setBackground(canRoll ? GOLD : new Color(65,74,94));
-        rollButton.setForeground(canRoll ? new Color(55,32,17) : MUTED);
+
         boardView.setEnabled(canSelect);
         updateSnapshotTokenButtons();
         pauseButton.setEnabled(active && localInputEnabled && !bonusSnapshot.paused()
@@ -1668,6 +1713,7 @@ private void animateDiceRoll() {
                 : canSelect ? "Choose a highlighted token." : canRoll ? "Roll the dice."
                 : bonusSnapshot.phase() == TurnPhase.WAITING_FOR_EVENT ? "Follow the question or surprise below."
                 : "Please wait for the next action.";
+        refreshActionColors();
         if (accessProfile.keyboardHints() && canSelect) instruction += " Use arrow keys and Enter.";
         instructionLabel.setText(instruction);
     }
@@ -1729,6 +1775,7 @@ private void animateDiceRoll() {
         bonusFeedback.clearSession();
         resetSnapshotDice();
         bonusDice.setVisible(false);
+        bonusRollOwner.setVisible(false);
         legacyDiceResults.setVisible(true);
         bonusControls.setVisible(false);
         boardView.setReadOnly(false);
