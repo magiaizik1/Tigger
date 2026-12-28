@@ -880,7 +880,12 @@ async function startApp(shell) {
         stop();
         root.replaceChildren();
         say('Verifying profile…');
-        if(!others.has(receipt.profile?.profileId))storageSet(PROFILE_KEY,receipt);
+        if(!others.has(receipt.profile?.profileId) && !storageSet(PROFILE_KEY,receipt)){
+            verification=null;
+            say('Browser storage is unavailable. Keep this tab open, enable or free storage, then retry saving your profile.');
+            const retry=button(doc,'Retry saving profile',()=>selectProfile(receipt));
+            root.replaceChildren(retry); retry.focus(); return;
+        }
         const result=await verifyProfile(api,receipt,verification.signal);
         if(selection!==profileEpoch)return;
         verification=null;
@@ -888,20 +893,19 @@ async function startApp(shell) {
         const restoring=others.has(id) || storageGet(SEAT_KEY+'.'+id);
         const restoreFailed=result.receipt && restoring
             && !restoreProfileSession(result.receipt,others);
-        if(result.state==='pending' || restoreFailed){
-            say(restoreFailed
+        const saveFailed=result.receipt && !restoring && !storageSet(PROFILE_KEY,result.receipt);
+        if(result.state==='pending' || restoreFailed || saveFailed){
+            say(saveFailed ? 'Could not save the verified profile. Keep this tab open and retry after freeing browser storage.' : restoreFailed
                 ? 'Could not restore your session. Your saved seat is safe. Free up browser storage and retry.'
                 : 'Profile verification is temporarily unavailable. Your saved seat has been kept.');
-            const retry=button(doc,'Retry verification',()=>selectProfile(receipt));
+            const retry=button(doc,saveFailed ? 'Retry saving profile' : 'Retry verification',()=>selectProfile(receipt));
             root.replaceChildren(retry);
             retry.focus();
             return;
         }
         pending=null;
         profile=result.receipt??null;
-        if(profile){
-            if(!restoring)storageSet(PROFILE_KEY,profile);
-        } else {
+        if(!profile){
             storageRemove(PROFILE_KEY);
             if(others.delete(id))saveOthers();
         }
