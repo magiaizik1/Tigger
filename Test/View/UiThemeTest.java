@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import javax.swing.*;
 import java.awt.Color;
 import java.awt.event.ActionListener;
+import java.awt.image.BufferedImage;
 import static org.junit.jupiter.api.Assertions.*;
 
 class UiThemeTest {
@@ -27,11 +28,65 @@ class UiThemeTest {
             assertEquals(1,clicks.get());
             UiTheme.gameButtonColors(button,true,true);
             assertEquals(Color.BLACK,button.getBackground());
-            assertEquals(Color.WHITE,button.getForeground());
+            assertEquals(UiTheme.CONTRAST_DISABLED,button.getForeground());
             button.setEnabled(true);
             UiTheme.gameButtonColors(button,false,false);
             assertEquals(UiTheme.ROYAL_BLUE,button.getBackground());
         });
+    }
+
+    @Test void highContrastDistinguishesAvailableActionsAndRestoresDefaultPaint() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            for (boolean primary : new boolean[]{true, false}) {
+                JButton button = new JButton("Action");
+                UiTheme.styleGameButton(button);
+                button.setSize(150, 44);
+                UiTheme.gameButtonColors(button, primary, false);
+                BufferedImage normalEnabled = paint(button);
+                button.setEnabled(false);
+                UiTheme.gameButtonColors(button, primary, false);
+                BufferedImage normalDisabled = paint(button);
+
+                UiTheme.gameButtonColors(button, primary, true);
+                assertEquals(Color.BLACK, button.getBackground());
+                assertEquals(UiTheme.CONTRAST_DISABLED, button.getForeground());
+                BufferedImage contrastDisabled = paint(button);
+                button.setEnabled(true);
+                UiTheme.gameButtonColors(button, primary, true);
+                assertEquals(Color.WHITE, button.getForeground());
+                BufferedImage contrastEnabled = paint(button);
+
+                // At the straight top edge, enabled has a continuous line;
+                // disabled has visible gaps in its dashed border.
+                boolean hasGap = false;
+                for (int x = 20; x < 130; x++) {
+                    if ((contrastDisabled.getRGB(x, 0) & 0xffffff) == 0
+                            && (contrastEnabled.getRGB(x, 0) & 0xffffff) != 0) {
+                        hasGap = true;
+                    }
+                }
+                assertTrue(hasGap, "Unavailable action must have a visibly different outline");
+
+                UiTheme.gameButtonColors(button, primary, false);
+                assertSamePixels(normalEnabled, paint(button));
+                button.setEnabled(false);
+                UiTheme.gameButtonColors(button, primary, false);
+                assertSamePixels(normalDisabled, paint(button));
+            }
+        });
+    }
+
+    private static BufferedImage paint(JButton button) {
+        BufferedImage image = new BufferedImage(button.getWidth(), button.getHeight(), BufferedImage.TYPE_INT_RGB);
+        var graphics = image.createGraphics();
+        try { button.paint(graphics); } finally { graphics.dispose(); }
+        return image;
+    }
+
+    private static void assertSamePixels(BufferedImage before, BufferedImage after) {
+        int width = before.getWidth(), height = before.getHeight();
+        assertArrayEquals(before.getRGB(0, 0, width, height, null, 0, width),
+                after.getRGB(0, 0, width, height, null, 0, width));
     }
 
     @Test void baseColorsAndNavigationPreserveActions() throws Exception {

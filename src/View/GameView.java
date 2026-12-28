@@ -1510,8 +1510,9 @@ private void animateDiceRoll() {
             baseFonts.forEach((component, font) -> component.setFont(
                     font.deriveFont(font.getSize2D() * profile.textPercent()/100f)));
             baseForegrounds.forEach((component, color) -> {
-                // Keep disabled buttons and ordinary Swing look-and-feel legible.
-                if (component instanceof JLabel || component instanceof JTextArea)
+                // Gameplay buttons are styled separately according to availability.
+                if (component instanceof JLabel || component instanceof JTextArea
+                        || component instanceof javax.swing.JCheckBox)
                     component.setForeground(profile.highContrast() ? Color.WHITE : color);
             });
             baseBackgrounds.forEach((component, color) ->

@@ -5,6 +5,7 @@ import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.plaf.basic.BasicButtonUI;
 import javax.swing.plaf.basic.BasicGraphicsUtils;
+import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Font;
 import java.awt.Graphics;
@@ -39,6 +40,7 @@ final class UiTheme {
     static final Color ERROR = new Color(0xFFB4B8);
     static final Color SETUP_ERROR = new Color(0xFFA5A5);
     static final Color DISABLED = new Color(0xB8ADCA);
+    static final Color CONTRAST_DISABLED = new Color(0xB8B8B8);
     static final int BODY = 14, HEADING = 24, SUBHEADING = 18, BUTTON = 15, ACTION_HEIGHT = 44;
 
     /** A lightweight Swing button skin; retains the original model, actions and keyboard bindings. */
@@ -59,7 +61,13 @@ final class UiTheme {
                     }
                     g.setColor(fill);
                     g.fillRoundRect(0, 0, b.getWidth(), b.getHeight(), 16, 16);
-                    g.setColor(contrast ? Color.WHITE : b.isFocusOwner() ? ROYAL_BLUE : LIGHT_BORDER);
+                    // A dashed outline distinguishes unavailable actions even without color.
+                    if (contrast && !b.isEnabled()) {
+                        g.setStroke(new BasicStroke(1f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_ROUND,
+                                10f, new float[]{4f, 3f}, 0f));
+                    }
+                    g.setColor(contrast ? (b.isEnabled() ? Color.WHITE : CONTRAST_DISABLED)
+                            : b.isFocusOwner() ? ROYAL_BLUE : LIGHT_BORDER);
                     g.drawRoundRect(0, 0, b.getWidth()-1, b.getHeight()-1, 16, 16);
                     if (b.isFocusOwner() && b.isEnabled()) {
                         g.setColor(contrast || Color.WHITE.equals(b.getForeground()) ? Color.WHITE : PLUM);
@@ -92,7 +100,8 @@ final class UiTheme {
     static void gameButtonColors(JButton button, boolean primary, boolean contrast) {
         button.setBackground(contrast ? Color.BLACK : !button.isEnabled() ? LIGHT_SURFACE
                 : primary ? ACTION_GOLD : ROYAL_BLUE);
-        button.setForeground(contrast ? Color.WHITE : !button.isEnabled() ? DARK_MUTED
+        button.setForeground(contrast ? (button.isEnabled() ? Color.WHITE : CONTRAST_DISABLED)
+                : !button.isEnabled() ? DARK_MUTED
                 : primary ? PLUM : Color.WHITE);
     }
 }

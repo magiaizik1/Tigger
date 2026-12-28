@@ -362,6 +362,51 @@ class GameViewSnapshotTest {
         });
     }
 
+    @Test void highContrastKeepsMotionCheckboxReadableAndRestoresActionStates() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            GameView view = new GameView();
+            view.setRollAction(() -> {});
+            view.setPauseAction(() -> {});
+            view.setResumeAction(() -> {});
+            view.renderSnapshot(frame(GAME, 1, PlayerColor.RED, TurnPhase.WAITING_FOR_ROLL,
+                    false, Set.of(CommandType.ROLL, CommandType.PAUSE), null), List.of());
+            JCheckBox motion = all(view).stream().filter(JCheckBox.class::isInstance)
+                    .map(JCheckBox.class::cast).filter(c -> "Reduce motion".equals(c.getText()))
+                    .findFirst().orElseThrow();
+            var originalColor = motion.getForeground();
+            var originalFont = motion.getFont();
+            JButton pause = button(view, "Pause"), resume = button(view, "Resume");
+            assertTrue(pause.isEnabled());
+            assertFalse(resume.isEnabled());
+
+            view.setAccessProfile(new AccessProfile(200, 100, AccessProfile.ColorMode.STANDARD,
+                    true, false, false, false, true, AccessProfile.TimingMode.STANDARD));
+            assertEquals(java.awt.Color.WHITE, motion.getForeground());
+            assertEquals(originalFont.getSize2D() * 2, motion.getFont().getSize2D());
+            assertEquals(java.awt.Color.WHITE, pause.getForeground());
+            assertEquals(UiTheme.CONTRAST_DISABLED, resume.getForeground());
+            motion.doClick(0);
+            assertTrue(motion.isSelected());
+
+            view.renderSnapshot(frame(GAME, 2, PlayerColor.RED, TurnPhase.WAITING_FOR_ROLL,
+                    true, Set.of(CommandType.RESUME), null), List.of());
+            assertFalse(pause.isEnabled());
+            assertTrue(resume.isEnabled());
+            assertEquals(UiTheme.CONTRAST_DISABLED, pause.getForeground());
+            assertEquals(java.awt.Color.WHITE, resume.getForeground());
+            assertEquals(java.awt.Color.WHITE, motion.getForeground());
+
+            view.setAccessProfile(AccessProfile.defaults());
+            assertEquals(originalColor, motion.getForeground());
+            assertEquals(originalFont, motion.getFont());
+            assertTrue(motion.isSelected());
+            assertEquals(UiTheme.LIGHT_SURFACE, pause.getBackground());
+            assertEquals(UiTheme.DARK_MUTED, pause.getForeground());
+            assertEquals(UiTheme.ROYAL_BLUE, resume.getBackground());
+            assertEquals(java.awt.Color.WHITE, resume.getForeground());
+        });
+    }
+
     private static LastRollDto evidence(long version, Difficulty difficulty, CommandType command,
                                         int regular, Integer multiplier) {
         RollKind kind = command == CommandType.SPECIAL_ROLL ? RollKind.SPECIAL : RollKind.NORMAL;
