@@ -137,6 +137,132 @@ class CloudOnlineRecoveryTest {
         }
     }
 
+    /** Create a two-player match with an authenticated seat owner, independent of seeding. */
+    private record WaitingMatch(UUID host, UUID tournament, UUID match, JoinReceipt owner, PlayerSpec guest) {}
+
+    private WaitingMatch waitingMatch(OnlineServerTest.Fixture fixture) throws Exception {
+        UUID host = UUID.randomUUID();
+        UUID tournament = fixture.tournaments.createOnline(host, Difficulty.EASY).tournamentId();
+        String invite = fixture.tournaments.inviteCode(tournament, host);
+        for (int i = 0; i < 4; i++) {
+            fixture.tournaments.join(tournament, invite, new Profile(i == 0 ? host : UUID.randomUUID(),
+                    "Entrant " + i, "default", "default", List.of()));
+        }
+        fixture.tournaments.start(tournament, host);
+        UUID match = fixture.tournaments.nextMatch(tournament).orElseThrow().matchId();
+        List<PlayerSpec> participants = fixture.tournaments.matchSpec(tournament, match, GameMode.ONLINE).players();
+        JoinReceipt created = fixture.rooms.createMatchRoom(tournament, match, host);
+        JoinReceipt owner = created.token() != null ? created : fixture.rooms.join(created.code(), participants.getFirst());
+        PlayerSpec guest = participants.stream().filter(p -> !p.profileId().equals(owner.profileId())).findFirst().orElseThrow();
+        return new WaitingMatch(host, tournament, match, owner, guest);
+    }
+
+    private PlayerSpec outsider(PlayerSpec guest) {
+        return new PlayerSpec(UUID.randomUUID(), "Outsider", guest.color(), PlayerKind.HUMAN, null,
+                List.of(), "default", "default");
+    }
+
+    @Test void failedTournamentLobbyDeletionKeepsBindingAndRejectsOutsidersAfterRestart() throws Exception {
+        WaitingMatch match;
+        Path lobby;
+        try (var first = new OnlineServerTest.Fixture(data, OnlineServerTest.completeQuestionBank())) {
+            first.registry.enableDurableLobbies(data.resolve("lobbies"));
+            match = waitingMatch(first);
+            String code = match.owner().code();
+            lobby = data.resolve("lobbies").resolve(code + ".lobby");
+
+            // Replace the file temporarily with a nonempty directory so the actual
+            // Files.deleteIfExists call fails deterministically on any OS.
+            Path backup = data.resolve("original-lobby.backup");
+            Files.move(lobby, backup);
+            try {
+                Files.createDirectory(lobby);
+                Files.writeString(lobby.resolve("blocked"), "inject deletion failure");
+                assertThrows(StorageException.class, () -> first.rooms.leave(code, match.owner().token()));
+                assertTrue(first.registry.find(code).isPresent());
+                assertEquals(code, first.tournaments.nextMatch(match.tournament()).orElseThrow().roomCode(),
+                        "A still-restorable room must retain its tournament binding");
+                assertTrue(first.rooms.get(code, match.owner().token()).lobbyLocked());
+                assertThrows(SecurityException.class, () -> first.rooms.join(code, outsider(match.guest())));
+            } finally {
+                Files.deleteIfExists(lobby.resolve("blocked"));
+                Files.deleteIfExists(lobby);
+                Files.move(backup, lobby);
+            }
+        }
+        try (var restarted = new OnlineServerTest.Fixture(data, OnlineServerTest.completeQuestionBank())) {
+            restarted.registry.enableDurableLobbies(data.resolve("lobbies"));
+            restarted.rooms.restoreSavedRooms();
+            String code = match.owner().code();
+            assertTrue(Files.isRegularFile(lobby));
+            assertEquals(code, restarted.tournaments.nextMatch(match.tournament()).orElseThrow().roomCode());
+            assertTrue(restarted.rooms.reconnect(code, match.owner().token()).lobbyLocked());
+            assertThrows(SecurityException.class, () -> restarted.rooms.join(code, outsider(match.guest())));
+            assertThrows(IllegalStateException.class, () -> restarted.rooms.updateLobby(code, match.owner().token(),
+                    new LobbySpec(Difficulty.HARD, 3, List.of())));
+            assertTrue(restarted.rooms.join(code, match.guest()).room().lobbyLocked());
+
+            // Once storage is healthy, leave can be retried and the match reopened.
+            restarted.rooms.leave(code, match.owner().token());
+            assertFalse(Files.exists(lobby));
+            assertTrue(restarted.registry.find(code).isEmpty());
+            assertNull(restarted.tournaments.nextMatch(match.tournament()).orElseThrow().roomCode());
+            assertNotNull(restarted.rooms.createMatchRoom(match.tournament(), match.match(), match.host()));
+        }
+    }
+
+    @Test void failedTournamentUnbindAfterDeletionRecoversOnRestartWithoutReopeningRoom() throws Exception {
+        WaitingMatch match;
+        Path database = data.resolve("tournaments").resolve("tournaments.sqlite");
+        try (var first = new OnlineServerTest.Fixture(data, OnlineServerTest.completeQuestionBank())) {
+            first.registry.enableDurableLobbies(data.resolve("lobbies"));
+            match = waitingMatch(first);
+            String code = match.owner().code();
+            // Block the tournament transaction after the lobby is safely deleted.
+            try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + database);
+                 var statement = connection.createStatement()) {
+                statement.executeUpdate("""
+                        CREATE TRIGGER fail_tournament_unbind BEFORE DELETE ON tournament_matches
+                        WHEN OLD.room_code IS NOT NULL
+                        BEGIN SELECT RAISE(ABORT, 'injected tournament unbind failure'); END
+                        """);
+            }
+            first.rooms.leave(code, match.owner().token());
+            assertTrue(first.registry.find(code).isEmpty());
+            assertFalse(Files.exists(data.resolve("lobbies").resolve(code + ".lobby")));
+            assertEquals(code, first.tournaments.nextMatch(match.tournament()).orElseThrow().roomCode());
+            assertThrows(NoSuchElementException.class, () -> first.rooms.join(code, outsider(match.guest())));
+        }
+        try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + database);
+             var statement = connection.createStatement()) {
+            statement.executeUpdate("DROP TRIGGER fail_tournament_unbind");
+        }
+        try (var restarted = new OnlineServerTest.Fixture(data, OnlineServerTest.completeQuestionBank())) {
+            restarted.registry.enableDurableLobbies(data.resolve("lobbies"));
+            restarted.rooms.restoreSavedRooms();
+            assertTrue(restarted.registry.find(match.owner().code()).isEmpty());
+            assertNull(restarted.tournaments.nextMatch(match.tournament()).orElseThrow().roomCode());
+            assertThrows(NoSuchElementException.class, () -> restarted.rooms.reconnect(match.owner().code(), match.owner().token()));
+            assertNotNull(restarted.rooms.createMatchRoom(match.tournament(), match.match(), match.host()));
+        }
+    }
+
+    @Test void reconnectRestoresTournamentRestrictionsBeforePublishingWaitingRoom() throws Exception {
+        WaitingMatch match;
+        try (var first = new OnlineServerTest.Fixture(data, OnlineServerTest.completeQuestionBank())) {
+            first.registry.enableDurableLobbies(data.resolve("lobbies"));
+            match = waitingMatch(first);
+        }
+        try (var restarted = new OnlineServerTest.Fixture(data, OnlineServerTest.completeQuestionBank())) {
+            restarted.registry.enableDurableLobbies(data.resolve("lobbies"));
+            // Model an on-demand restore: the manifest exists but is not indexed.
+            assertTrue(restarted.registry.find(match.owner().code()).isEmpty());
+            assertTrue(restarted.rooms.reconnect(match.owner().code(), match.owner().token()).lobbyLocked());
+            assertThrows(SecurityException.class, () -> restarted.rooms.join(match.owner().code(), outsider(match.guest())));
+            assertTrue(restarted.rooms.join(match.owner().code(), match.guest()).room().lobbyLocked());
+        }
+    }
+
     private ProfileReceipt register(URI uri, String name) throws Exception {
         return request(uri, "/api/profile/register", "POST", new OnlineServer.RegisterProfile(name,"default","default"), null, ProfileReceipt.class);
     }
