@@ -28,9 +28,11 @@ public final class DefaultQuestionRepository
 
     private DefaultQuestionRepository() {
 
-        storageDirectory = Path.of(
-                System.getProperty("user.home"),
-                ".tigger");
+        this(Path.of(System.getProperty("user.home"), ".tigger"));
+    }
+
+    private DefaultQuestionRepository(Path directory) {
+        storageDirectory = java.util.Objects.requireNonNull(directory).toAbsolutePath().normalize();
 
         databasePath =
                 storageDirectory.resolve("questions.db");
@@ -40,6 +42,11 @@ public final class DefaultQuestionRepository
 
         repository =
                 new SqliteQuestionRepository(databasePath);
+    }
+
+    /** Independent repository for an explicitly configured persistent server volume. */
+    public static DefaultQuestionRepository forDirectory(Path directory) {
+        return new DefaultQuestionRepository(directory);
     }
 
     public static DefaultQuestionRepository getInstance() {

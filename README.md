@@ -17,7 +17,7 @@ complete flow from game setup to final rankings and game history.
 - A graphical desktop environment.
 - Eclipse IDE for development (the repository is a standard Eclipse Java project).
 - The JDBC and SLF4J libraries supplied in `lib/`. No database server or internet
-  connection is required during gameplay.
+  connection is required during local gameplay. Online multiplayer requires the shared server and internet access.
 
 ### Run the packaged application
 
@@ -60,8 +60,12 @@ From the extracted release directory (with the same accompanying `lib/`):
 java -cp TIGGER.jar Web.WebLauncher --host 127.0.0.1 --port 8080
 ```
 
-Open the address printed by the launcher. **Play Online** in the desktop menu
-starts the localhost server and opens that address. For two devices on the same
+Open the address printed by the launcher for local development. **Play Online** in the desktop menu
+opens the configured shared HTTPS server; it no longer starts a different localhost server on every computer.
+Set the release address in src/Web/online.properties, or override it with the TIGGER_ONLINE_URL environment variable
+or -Dtigger.online.url=https://your-domain before -jar. Without a configured address the desktop reports a clear error.
+For cloud deployment and the external-network acceptance test, see [Cloud deployment](docs/cloud-deployment.md).
+For two devices on the same
 trusted private LAN, start the server with `--host` set to the host computer's
 private LAN address; open the printed address on each device and join a room
 using its code or the invitation link generated in the lobby. Keep the host process
@@ -74,7 +78,8 @@ The desktop stores its bonus profiles, preferences, learning history,
 achievements, saved journals and tournaments under `~/.tigger/desktop/`.
 The standalone Web launcher uses `~/.tigger/web/` for its own room data,
 profiles, checkpoints and learning history. Both use the existing question
-repository and the history CSV in the launch working directory.
+repository and the history CSV in the launch working directory in local mode.
+Cloud mode isolates all durable web storage (including questions and history) in the configured TIGGER_DATA_DIR.
 Never include a personal storage directory, credentials or populated database
 in a release archive.
 

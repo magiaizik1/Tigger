@@ -238,6 +238,29 @@ class RoomRegistryTest {
         assertEquals("BBBBBBBB", restarted.create(owner(), LOBBY, HASH).code());
     }
 
+    @Test void completedIdleRoomIsSavedBeforeExpiryAndCanReconnect() {
+        QuestionRepository bank = new QuestionRepository() {
+            public List<Question> loadAll() { return OnlineServerTest.completeQuestionBank(); }
+            public void saveAll(List<Question> questions) { throw new UnsupportedOperationException(); }
+        };
+        EngineFactory factory = new EngineFactory(bank, clock, System::nanoTime,
+                new LearningAnalyticsService(directory.resolve("learning.sqlite")));
+        RoomPersistence persistence = persistence(factory, () -> {});
+        RoomAuthenticator auth = new RoomAuthenticator(new SecureRandom(), clock);
+        RoomRegistry registry = new RoomRegistry(new SecureRandom(), clock, persistence);
+        PlayerSpec owner = owner();
+        String token = auth.newToken();
+        OnlineRoom room = registry.create(owner, LOBBY, auth.hash(token));
+        start(room, factory);
+        RoomPersistenceTest.finishGame(room.engine());
+        clock.now = clock.now.plus(Duration.ofMinutes(16));
+        assertEquals(1, registry.expireEmptyRooms(Duration.ofMinutes(15)));
+        assertTrue(persistence.hasSavedCode(room.code()));
+        OnlineRoom recovered = registry.recover(room.code(), token, auth);
+        assertEquals(TurnPhase.GAME_FINISHED, recovered.engine().snapshot().phase());
+        assertEquals(room.engine().snapshot().gameId(), recovered.engine().snapshot().gameId());
+    }
+
     private EngineFactory factory() {
         QuestionRepository bank = new QuestionRepository() {
             public List<Question> loadAll() { return List.of(); }

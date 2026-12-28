@@ -23,7 +23,7 @@ results below remain useful but are not final candidate evidence.
 | Requirement | Current evidence / remaining gate |
 | --- | --- |
 | B01 local/bot gameplay | Full physical end-to-end game pending |
-| B02 online | Web suite passed; two-device LAN and complete live game pending |
+| B02 online | Web suite passed; shared HTTPS deployment provision prepared; physical LAN / two-network internet game and complete live game pending |
 | B03 accessibility | Web regression suite passed; physical keyboard, screen reader, narration and audio pending |
 | B04 dice, cards, podium | Graphical review and performance measurement pending |
 | B05 tutor and source | Final acceptance of tutor interactions and historical source evidence pending review |
@@ -70,7 +70,7 @@ initial full run and post-correction rerun scope.
 | Check | Status | Evidence |
 | --- | --- | --- |
 | B01 local/bot gameplay | PASS automated | BonusLocalFlowTest 19/19 |
-| B02 online | BLOCKED physical gate | BonusOnlineFlowTest passed; two local rooms verified; physical LAN pending |
+| B02 online | BLOCKED deployment and physical gate | BonusOnlineFlowTest passed; two local rooms verified; deploy and run the two-network test in [cloud deployment](cloud-deployment.md) |
 | B03 accessibility | BLOCKED manual gate | BonusAccessibilityFlowTest passed; actual browser and virtual desktop checks; audio and physical keyboard/screen-reader acceptance pending |
 | B04 dice, cards and podium | BLOCKED final visual gate | UI regressions, browser layout and virtual desktop checks; complete manual review pending |
 | B05 tutor and source | PASS automated/source | Course slide 47 verified; focused tutor/metadata run passed |

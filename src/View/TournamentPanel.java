@@ -52,6 +52,7 @@ public final class TournamentPanel extends JPanel {
     private final JLabel room = label("", "tournamentRoom", 14, false);
     private final JLabel feedback = label("", "tournamentFeedback", 14, false);
 
+    private final JButton createProfiles = button("Create player profiles", "tournamentCreateProfiles", KeyEvent.VK_N);
     private final JButton create = button("Create tournament", "tournamentCreate", KeyEvent.VK_C);
     private final JButton resume = button("Resume tournament", "tournamentResume", KeyEvent.VK_R);
     private final JButton play = button("Play next match", "tournamentPlay", KeyEvent.VK_P);
@@ -79,7 +80,7 @@ public final class TournamentPanel extends JPanel {
     private BiConsumer<List<Profile>, Difficulty> createAction;
     private Consumer<UUID> playMatchAction, resumeAction, saveAction, startOnlineAction;
     private Consumer<String> roomAction;
-    private Runnable returnAction;
+    private Runnable returnAction, createProfilesAction;
 
     public TournamentPanel() {
         super(new BorderLayout(8, 8));
@@ -103,6 +104,7 @@ public final class TournamentPanel extends JPanel {
         add(scroll, BorderLayout.CENTER);
         add(footer, BorderLayout.SOUTH);
 
+        createProfiles.addActionListener(e -> { if (createProfiles.isEnabled()) runImmediate(createProfilesAction); });
         create.addActionListener(e -> {
             if (create.isEnabled()) {
                 List<Profile> ordered = List.copyOf(entrants);
@@ -176,7 +178,7 @@ public final class TournamentPanel extends JPanel {
                 label("Choose players", "tournamentEntrantsHeading", 17, true),
                 label("Select 4–8 profiles. Seed order follows the list order; the highest seeds receive any byes.",
                         "tournamentSeedHint", 14, false),
-                listScroll, selection, level, difficulty,
+                listScroll, selection, createProfiles, level, difficulty,
                 label("Saved tournaments", "tournamentSavedHeading", 17, true), saved)) addRow(setup, c);
     }
 
@@ -211,6 +213,7 @@ public final class TournamentPanel extends JPanel {
         refreshControls();
     }
 
+    public void setCreateProfilesAction(Runnable action) { createProfilesAction = action; refreshControls(); }
     public void setCreateAction(BiConsumer<List<Profile>, Difficulty> action) { createAction = action; refreshControls(); }
     public void setPlayMatchAction(Consumer<UUID> action) { playMatchAction = action; refreshControls(); }
     public void setResumeAction(Consumer<UUID> action) { resumeAction = action; refreshControls(); }
@@ -300,8 +303,10 @@ public final class TournamentPanel extends JPanel {
 
     private void updateSelection() {
         entrants = List.copyOf(profiles.getSelectedValuesList());
-        setText(selection, entrants.size() + " selected · "
-                + (entrants.size() < 4 || entrants.size() > 8 ? "Choose 4–8 players." : "Ready to create."));
+        int available = profiles.getModel().getSize();
+        setText(selection, available < 4
+                ? "Create " + (4 - available) + " more player profile(s) to start a tournament."
+                : entrants.size() + " selected · " + (entrants.size() < 4 || entrants.size() > 8 ? "Choose 4–8 players." : "Ready to create."));
         refreshControls();
         reflow();
     }
@@ -407,6 +412,8 @@ public final class TournamentPanel extends JPanel {
 
     private void refreshControls() {
         boolean setupMode = snapshot == null;
+        createProfiles.setVisible(setupMode && profiles.getModel().getSize() < 4 && createProfilesAction != null);
+        createProfiles.setEnabled(!busy && createProfiles.isVisible());
         boolean online = !setupMode && snapshot.mode() == GameMode.ONLINE;
         boolean local = !setupMode && snapshot.mode() == GameMode.LOCAL;
         boolean playable = !busy && next != null && playMatchAction != null

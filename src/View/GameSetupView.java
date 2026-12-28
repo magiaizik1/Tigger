@@ -299,7 +299,8 @@ public class GameSetupView extends JPanel {
         content.setOpaque(false);
         content.add(createHeader(), BorderLayout.NORTH);
         content.add(createForm(), BorderLayout.CENTER);
-        content.add(createFooter(), BorderLayout.SOUTH);
+        // Keep setup actions visible while long forms scroll.
+        add(createFooter(), BorderLayout.SOUTH);
 
         JScrollPane scroll = new JScrollPane(content);
         scroll.setOpaque(false);

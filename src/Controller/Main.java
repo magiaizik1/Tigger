@@ -364,7 +364,6 @@ public final class Main {
         final ScheduledExecutorService botExecutor = Executors.newSingleThreadScheduledExecutor(task -> thread(task, "tigger-desktop-bots"));
         final BotTurnRunner bots;
         final SessionEventCoordinator coordinator;
-        final WebLauncher web = new WebLauncher();
         private JFrame frame;
         private JPanel screens;
         private CardLayout cards;
@@ -382,6 +381,7 @@ public final class Main {
         private LearningReportPanel reportPanel;
         private TutorialPanel tutorialPanel;
         private TournamentPanel tournamentPanel;
+        private boolean profilesFromTournament;
         private TutorialController tutorial;
         private PracticeSession practice;
         private UUID profileId, practiceProfile, tournamentId;
@@ -549,7 +549,10 @@ public final class Main {
             profilePanel.setAccessibilityAction(this::openAccessibility);
             StudyTopicsPanel profileTopics = new StudyTopicsPanel(corpus.catalog());
             profilePanel.setTopicEditor(profileTopics, profileTopics::setPreferences, profileTopics::getPreferences);
-            screens.add(withBack(profilePanel, () -> go(START)), "profile");
+            screens.add(withBack(profilePanel, () -> {
+                if (profilesFromTournament) { profilesFromTournament = false; openTournaments(); }
+                else go(START);
+            }), "profile");
             profilePanel.setSelectAction(this::showProfile);
             profilePanel.setCreateAction(() -> {
                 String name = JOptionPane.showInputDialog(frame, "Profile name");
@@ -566,7 +569,7 @@ public final class Main {
                 }, profilePanel::showError);
             });
             profilePanel.setReportAction(() -> { if (profileId != null) openReport(profileId, () -> openProfiles()); });
-            start.setProfileAction(this::openProfiles);
+            start.setProfileAction(() -> { profilesFromTournament = false; openProfiles(); });
 
             reportPanel = new LearningReportPanel();
             reportPanel.setTopicLabeler(corpus.catalog()::label);
@@ -616,6 +619,7 @@ public final class Main {
 
             tournamentPanel = new TournamentPanel();
             screens.add(tournamentPanel, "tournament");
+            tournamentPanel.setCreateProfilesAction(() -> { profilesFromTournament = true; openProfiles(); });
             tournamentPanel.setReturnAction(() -> { tournamentId = null; go(START); });
             tournamentPanel.setCreateAction((entrants, difficulty) ->
                     work(() -> tournaments.create(entrants, difficulty), this::renderTournament, tournamentPanel::showError));
@@ -1017,7 +1021,7 @@ public final class Main {
         }
 
         private void openWeb() {
-            work(web::startLocal, address -> {
+            work(WebLauncher::sharedOnlineUri, address -> {
                 try {
                     if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
                         Desktop.getDesktop().browse(address);
@@ -1041,7 +1045,7 @@ public final class Main {
             catch (RejectedExecutionException alreadyClosed) { storage.shutdown(); }
             speech.close();
             sound.close();
-            // Drain durable writes and web resources away from the EDT. The
+            // Drain durable writes away from the EDT. The
             // non-daemon cleanup thread also keeps the JVM alive during shutdown.
             Thread cleanup = thread(() -> {
                 try {
@@ -1050,7 +1054,7 @@ public final class Main {
                                 "Desktop save recovery remains pending at shutdown.");
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
-                } finally { web.close(); }
+                }
             }, "tigger-storage-shutdown");
             cleanup.setDaemon(false);
             cleanup.start();
