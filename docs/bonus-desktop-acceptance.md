@@ -1,5 +1,33 @@
 # Desktop acceptance and performance
 
+## A3 acceptance verification — provisional record
+
+Evidence date: 27 December 2026 (Asia/Jerusalem).
+Candidate: the supplied `tigger7(20261227-180748).zip` plus the five
+Web source/test files fetched from merged PR #108 at main
+`3aa7772be771ef26a485208bd4eaf778d34b4c4d`. At inspection, PR #111
+(README only) was still open. The archive predates the PR #108 merge;
+the complete candidate tree was not independently verified byte-for-byte
+against a fresh checkout of main.
+
+Candidate source SHA-256: `377ed5be72f800a75aefaca862f2aad6eb6d40d04577e3efe3692a384f5a67e9`.
+Candidate test SHA-256: `bf07c01445abd8ffd397c73883022cf34e31e8369f1918c1c3f963c935229a67`.
+These are reproducibility identifiers for the local candidate, not Git tree IDs.
+They digest the sorted project-relative paths (UTF-8, NUL separator) and
+binary SHA-256 of each file in the respective directory.
+
+Environment: Debian GNU/Linux 13 (x86-64), OpenJDK 21.0.13.1,
+AMD EPYC 9V74, 9 logical CPUs exposed, 9.7 GiB RAM. Node 24.24.0.
+The JDK compiler module is available, but the javac launcher and release
+signature would not support `--release 21` in this runtime; fresh compilation
+therefore used the Java 21 compiler with `-source 21 -target 21`.
+An attempt to start a virtual X11 server failed because local display socket
+creation was not permitted; no graphical or physical display was available.
+
+---
+
+## Historical evidence (previous candidate; not final)
+
 Date: 27 December 2026. JDK 21.0.13.1 Debian, x86-64 virtual Linux environment,
 Intel Xeon Platinum 8573C, 9 exposed CPUs, approximately 9.7 GiB RAM.
 Display: Xvfb 1440×900×24, Java non-headless, no physical monitor or audio device.
