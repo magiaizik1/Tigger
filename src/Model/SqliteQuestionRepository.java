@@ -19,6 +19,7 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -479,42 +480,25 @@ public final class SqliteQuestionRepository
         connection.setAutoCommit(true);
     }
 
-    // Frozen eight-column seed from before the course-material revision.
-    // The SQL predicate also requires UNCLASSIFIED and empty references.
-    private static Question previousSeed(int id) {
-        return switch (id) {
-            case 22 -> new Question(22,
-                    "Discount rules must be selectable per order without subclassing Order. New rules should not require editing its calculation method. Which design fits?",
-                    List.of("Store one global discount in a Singleton",
-                            "Delegate to a Strategy supplied for each order",
-                            "Wrap all rules in a Facade with a fixed switch",
-                            "Clone the order using Prototype before pricing"),
-                    1, Difficulty.HARD);
-            case 28 -> new Question(28,
-                    "A changed requirement affects several modules. The team must identify linked tests and spot requirements with no tests. Which record supports both tasks?",
-                    List.of("A list of commits ordered by date",
-                            "A summary of total branch coverage",
-                            "A dependency graph of modules alone",
-                            "A matrix linking requirement IDs to modules and test cases"),
-                    3, Difficulty.HARD);
-            case 42 -> new Question(42,
-                    "A question bank update fails after some rows have been written. Which design best preserves the previously saved valid bank?",
-                    List.of("Ignore the failure and display a success message",
-                            "Commit each row separately and retry only the failed row",
-                            "Perform the entire update in one transaction and roll it back on failure",
-                            "Delete the existing bank and rebuild it from default questions"),
-                    2, Difficulty.HARD);
-            default -> null;
-        };
-    }
-
     /**
-     * Backfill only unchanged legacy rows. Compare the full original content under
-     * the write lock, never just an ID that may have been reused by an administrator.
+     * Backfill exact current seed rows and upgrade exact historical bundled variants.
+     * Compare every original field (including unclassified topic and empty sources)
+     * under the write lock. Never insert missing IDs or replace an administrator's
+     * nonmatching or already classified question.
      */
     synchronized void applySeedMetadata(List<Question> seed) {
         validateQuestions(seed);
         if (seed.stream().noneMatch(q -> q.getTopic() != TopicId.UNCLASSIFIED)) return;
+        Map<Integer, List<Question>> historical;
+        try {
+            historical = FileQuestionRepository.loadLegacyVariants();
+        } catch (StorageException unavailable) {
+            // An incomplete installation must not disable a working bank.
+            // Exact current-row enrichment remains safe without historical evidence.
+            System.getLogger(getClass().getName()).log(System.Logger.Level.WARNING,
+                    "Historical question variants unavailable; only exact current rows will be enriched.", unavailable);
+            historical = Map.of();
+        }
         String sql = "UPDATE questions SET topic_id = ?, source_refs = ? WHERE " + EXPECTED_QUESTION;
         try (Connection connection = openExisting()) {
             connection.setAutoCommit(false);
@@ -529,8 +513,7 @@ public final class SqliteQuestionRepository
                     bindQuestion(update, 3, legacy, true);
                     update.addBatch();
 
-                    Question previous = previousSeed(q.getId());
-                    if (previous != null) {
+                    for (Question previous : historical.getOrDefault(q.getId(), List.of())) {
                         bindQuestion(replace, 1, q, false);
                         bindQuestion(replace, 10, previous, true);
                         replace.addBatch();
