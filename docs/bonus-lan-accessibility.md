@@ -23,6 +23,8 @@ binary SHA-256 of each file in the respective directory.
 | Packaged WebLauncher on loopback | PASS: started from a directory with spaces; GET / returned HTTP 200 (1,678 bytes) |
 | Physical LAN with two devices, measured propagation | BLOCKED: no second physical device or actual LAN measurement |
 | Full online game with human/bot, reconnect and restart | BLOCKED: manual end-to-end acceptance pending |
+| Five color modes, 100/150/200%, visible keyboard focus and zoom | BLOCKED: no graphical display in this run |
+| Speech, sound, reduced motion, real screen reader | BLOCKED: physical sound and accessibility review pending |
 
 ## Remaining acceptance procedure
 
@@ -32,6 +34,11 @@ binary SHA-256 of each file in the respective directory.
    human and bot play, seat/turn permissions, pause/resume, reconnect after
    network interruption, reload/recovery after restart and event propagation.
    Record timings according to the SRS, hardware, OS, versions and final SHA.
+2. In Swing and the browser, exercise all screens with 100%, 150%, 200%,
+   board zoom, high contrast and five color modes. Check Tab/Shift+Tab,
+   Enter/Space and arrows, visible focus, keyboard-only play and practice,
+   reduced motion, actual narration and sound. A waiting player must not
+   receive an unavailable command instruction.
 
 The loopback and automated checks do not establish physical LAN or manual
 accessibility acceptance.
