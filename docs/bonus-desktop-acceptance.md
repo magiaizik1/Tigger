@@ -29,6 +29,11 @@ creation was not permitted; no graphical or physical display was available.
 | Fresh Java production/test compile | Exit 0 | PASS |
 | Focused A1/A2 JUnit | 43 found, 43 started, 43 passed; 0 failed/aborted/skipped (13.799 s) | PASS scoped |
 | Full Java JUnit | Full headless JUnit scan was stopped before a completed summary; no full-suite PASS is claimed. The required graphical suite remains pending. | NOT FINAL |
+| PR-01 dice display and legal-move availability | Not measured with a graphical display on this candidate | BLOCKED |
+| PR-02 legal movement display and controller integration | Not measured with a graphical display on this candidate | BLOCKED |
+| PR-03 history display (1,000 records) | Not measured with a graphical display on this candidate | BLOCKED |
+| Candidate JAR | 23 production resource files verified; WebLauncher started in path with spaces | PASS scoped |
+| Desktop JAR launch and manual presentation | Not exercised on two physical computers | BLOCKED |
 
 From the candidate project root, the actual compiler and test commands
 (the absolute local JUnit path is represented below as JUNIT):
@@ -46,6 +51,22 @@ graphical desktop: right-click the entire Test source folder, then Run As >
 JUnit Test. Record found/started/passed/failed/aborted/skipped, elapsed time,
 OS, hardware, date and final commit SHA. A passing headless run is not a
 substitute for the graphical run.
+
+Run these classes with a visible desktop and record the actual measured
+figures (do not reuse historical numbers):
+
+- `DiceDisplayPerformanceTest` and `DiceLegalMovePerformanceTest`: PR-01,
+  at least 95/100 within 1,000 ms.
+- `BoardDisplayPerformanceTest`: PR-02, at least 95/100 within 1,000 ms,
+  including controller integration.
+- `HistoryDisplayPerformanceTest`: PR-03, 1,000 rows within 2,000 ms.
+
+For the final release, rebuild production-only JAR by README section 7
+using the supported Java 21 JDK. Test outside Eclipse in clean directories
+on two different computers (one path with spaces); record JAR SHA-256,
+start screen, sample question seed, assets, tutor corpus, and WebLauncher.
+Perform full local gameplay to victory and verify podium, final save,
+history, report, achievements and replay. Record actual observations.
 
 ---
 
