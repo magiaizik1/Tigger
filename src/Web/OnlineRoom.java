@@ -23,6 +23,33 @@ public final class OnlineRoom {
     private long roomVersion;
     private Instant lastActivity;
     private String notice;
+    private boolean reservedOwner;
+
+    synchronized boolean reservedOwner() { return reservedOwner; }
+    synchronized void reserveOwner() { reservedOwner = true; }
+
+    record LobbyState(LobbySpec lobby, List<Seat> seats, Set<UUID> ready, long version, Instant activity, boolean reserved) {}
+    synchronized LobbyState lobbyState() {
+        requireLobby();
+        return new LobbyState(lobby, List.copyOf(seats.values()), Set.copyOf(ready), roomVersion, lastActivity, reservedOwner);
+    }
+    synchronized void restoreLobbyState(LobbyState state) {
+        engine = null; lobby = state.lobby(); seats.clear();
+        state.seats().forEach(seat -> seats.put(seat.profileId(), seat));
+        ready.clear(); ready.addAll(state.ready()); pauseVotes.clear();
+        roomVersion = state.version(); lastActivity = state.activity(); reservedOwner = state.reserved();
+    }
+
+    static OnlineRoom restoreLobby(String code, UUID owner, LobbySpec spec, List<Seat> humans, long version, Instant activity, boolean reserved) {
+        Seat host = humans.stream().filter(s -> owner.equals(s.profileId())).findFirst().orElseThrow();
+        OnlineRoom room = new OnlineRoom(code, host.player(), spec, host.tokenHash(), activity);
+        for (Seat human : humans) if (!owner.equals(human.profileId())) room.addHuman(human.player(), human.tokenHash(), activity);
+        for (Seat human : humans) room.setConnected(human.profileId(), false, activity);
+        if (version < 0) throw new IllegalArgumentException("Invalid saved version.");
+        room.roomVersion = Math.incrementExact(version);
+        room.reservedOwner = reserved;
+        return room;
+    }
 
     /** Only a hash of a human seat credential is kept; bots have no credential. */
     public record Seat(UUID profileId, PlayerSpec player, String tokenHash,
@@ -124,6 +151,7 @@ public final class OnlineRoom {
             throw new IllegalArgumentException("Seat credential already exists.");
         Seat claimed = new Seat(player.profileId(), player, tokenHash, true, now);
         seats.put(ownerProfile, claimed);
+        reservedOwner = false;
         ready.remove(ownerProfile);
         changed(now);
     }
