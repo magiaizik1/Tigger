@@ -1,0 +1,7 @@
+# Only source and supplied dependency JARs enter the image.
+**
+!src/
+!src/**
+!lib/
+!lib/**
+!Dockerfile
