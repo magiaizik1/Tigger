@@ -43,14 +43,14 @@ public final class QuestionView extends JPanel {
     private static final long serialVersionUID = 1L;
 
     // Match the existing GameView card and action button colors.
-    private static final Color BACKGROUND = UiTheme.BACKGROUND;
-    private static final Color CARD = UiTheme.CARD;
-    private static final Color TEXT = UiTheme.TEXT;
-    private static final Color MUTED = UiTheme.MUTED;
+    private static final Color BACKGROUND = UiTheme.CREAM;
+    private static final Color CARD = UiTheme.PAPER;
+    private static final Color TEXT = UiTheme.PLUM;
+    private static final Color MUTED = UiTheme.DARK_MUTED;
     private static final Color GOLD = UiTheme.GOLD;
-    private static final Color BORDER = UiTheme.BORDER;
-    private static final Color BUTTON_TEXT = UiTheme.BACKGROUND;
-    private static final Color DISABLED_BUTTON = UiTheme.SURFACE;
+    private static final Color BORDER = UiTheme.LIGHT_BORDER;
+    private static final Color BUTTON_TEXT = UiTheme.PLUM;
+    private static final Color DISABLED_BUTTON = UiTheme.LIGHT_SURFACE;
 
     private static final int ROW_GAP = 4;
     private static final int DEFAULT_CONTENT_WIDTH = 460;
@@ -58,10 +58,10 @@ public final class QuestionView extends JPanel {
     private static final int MAX_PREFERRED_SCROLL_HEIGHT = 220;
 
     private final JTextArea prompt = new JTextArea();
-    private static final Color CORRECT_BACKGROUND = new Color(26, 82, 64);
-    private static final Color CORRECT_TEXT = UiTheme.SUCCESS;
-    private static final Color INCORRECT_BACKGROUND = new Color(107, 45, 58);
-    private static final Color INCORRECT_TEXT = UiTheme.ERROR;
+    private static final Color CORRECT_BACKGROUND = new Color(0xDEEFE1);
+    private static final Color CORRECT_TEXT = new Color(0x22634B);
+    private static final Color INCORRECT_BACKGROUND = new Color(0xFBE0E2);
+    private static final Color INCORRECT_TEXT = new Color(0xA1263C);
 
     private final JTextArea context = new JTextArea();
     private final JTextArea topicLabel = new JTextArea();
@@ -93,7 +93,7 @@ public final class QuestionView extends JPanel {
         setLayout(new BorderLayout(0, 4));
         setBackground(CARD);
         setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(BORDER),
+                BorderFactory.createLineBorder(BORDER, 1, true),
                 BorderFactory.createEmptyBorder(5, 12, 5, 12)));
 
         getAccessibleContext().setAccessibleName("Question and answers");
@@ -104,7 +104,7 @@ public final class QuestionView extends JPanel {
         prompt.setWrapStyleWord(true);
         prompt.setBackground(CARD);
         prompt.setForeground(TEXT);
-        prompt.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 13));
+        prompt.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 15));
         context.setForeground(MUTED);
         context.setEditable(false);
         context.setFocusable(false);
@@ -390,6 +390,16 @@ public final class QuestionView extends JPanel {
     }
 
     private void refreshContrast() {
+        setBackground(highContrast ? Color.BLACK : CARD);
+        prompt.setBackground(highContrast ? Color.BLACK : CARD);
+        prompt.setForeground(highContrast ? Color.WHITE : TEXT);
+        for (JTextArea label : List.of(context, topicLabel, shortcutHint)) {
+            label.setForeground(highContrast ? Color.WHITE : MUTED);
+        }
+        for (JButton action : List.of(tutorButton, continueButton)) {
+            action.setBackground(highContrast ? Color.BLACK : GOLD);
+            action.setForeground(highContrast ? Color.WHITE : BUTTON_TEXT);
+        }
         feedback.setForeground(highContrast ? Color.WHITE : feedbackCorrect == null ? MUTED
                 : feedbackCorrect ? CORRECT_TEXT : INCORRECT_TEXT);
         for (int index = 0; index < answers.length; index++) {
@@ -460,6 +470,9 @@ public final class QuestionView extends JPanel {
 
         AnswerButton() {
             styleButton(this, BACKGROUND, TEXT);
+            setBorder(BorderFactory.createCompoundBorder(
+                    BorderFactory.createLineBorder(BORDER, 1, true),
+                    BorderFactory.createEmptyBorder(4, 12, 4, 12)));
             putClientProperty("html.disable", Boolean.TRUE);
             setHorizontalAlignment(JButton.LEFT);
             setLayout(new BorderLayout(5, 0));
@@ -506,9 +519,9 @@ public final class QuestionView extends JPanel {
         int heightAt(int width) {
             Insets insets = getInsets();
             Dimension markSize = mark.getPreferredSize();
-            return Math.max(markSize.height, wrappedHeight(label,
+            return Math.max(34, Math.max(markSize.height, wrappedHeight(label,
                     Math.max(1, width - insets.left - insets.right - markSize.width - 5)))
-                    + insets.top + insets.bottom;
+                    + insets.top + insets.bottom);
         }
 
         @Override
@@ -519,10 +532,10 @@ public final class QuestionView extends JPanel {
             try {
                 g.setColor(getModel().isArmed() && getModel().isPressed()
                         ? getBackground().darker() : getBackground());
-                g.fillRect(0, 0, getWidth(), getHeight());
+                g.fillRoundRect(0, 0, getWidth(), getHeight(), 12, 12);
                 if (isFocusPainted() && hasFocus()) {
-                    g.setColor(GOLD);
-                    g.drawRect(2, 2, Math.max(0, getWidth() - 5), Math.max(0, getHeight() - 5));
+                    g.setColor(Color.BLACK.equals(getBackground()) ? Color.WHITE : UiTheme.ROYAL_BLUE);
+                    g.drawRoundRect(2, 2, Math.max(0, getWidth() - 5), Math.max(0, getHeight() - 5), 10, 10);
                 }
             } finally {
                 g.dispose();
@@ -594,13 +607,13 @@ public final class QuestionView extends JPanel {
     }
 
     private static void styleButton(JButton button, Color background, Color foreground) {
-        button.setOpaque(true);
+        UiTheme.styleGameButton(button);
         button.setBackground(background);
         button.setForeground(foreground);
         button.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 13));
         button.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(BORDER),
-                BorderFactory.createEmptyBorder(3, 12, 3, 12)));
+                BorderFactory.createLineBorder(BORDER, 1, true),
+                BorderFactory.createEmptyBorder(8, 12, 8, 12)));
     }
 
     private void clearContinue() {

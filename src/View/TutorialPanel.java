@@ -429,10 +429,9 @@ public final class TutorialPanel extends JPanel {
     }
 
     private void applyAppearance() {
-        Color background = access.highContrast() ? Color.BLACK : GameGuidePanel.BACKGROUND;
-        Color foreground = access.highContrast() ? Color.WHITE : GameGuidePanel.TEXT;
-        Color surface = access.highContrast() ? Color.BLACK : GameGuidePanel.SURFACE;
-        Color border = access.highContrast() ? Color.WHITE : GameGuidePanel.BORDER;
+        Color background = access.highContrast() ? Color.BLACK : UiTheme.CREAM;
+        Color foreground = access.highContrast() ? Color.WHITE : UiTheme.PLUM;
+        Color surface = access.highContrast() ? Color.BLACK : UiTheme.LIGHT_SURFACE;
         setBackground(background);
         body.setBackground(background);
         scroll.getViewport().setBackground(background);
@@ -446,12 +445,9 @@ public final class TutorialPanel extends JPanel {
         List<JButton> buttons = new ArrayList<>(List.of(back, next, skip, read));
         choices.forEach(choice -> buttons.add(choice.button()));
         for (JButton button : buttons) {
-            button.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 13 * access.textPercent() / 100));
-            button.setForeground(foreground);
-            button.setBackground(surface);
-            button.setOpaque(true);
-            button.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(border),
-                    BorderFactory.createEmptyBorder(8, 10, 8, 10)));
+            NavigationButtonStyle.style(button, access.highContrast() ? Color.BLACK
+                    : button == next ? UiTheme.ACTION_GOLD : surface, foreground);
+            button.setFont(new Font(Font.SANS_SERIF, Font.BOLD, UiTheme.BUTTON * access.textPercent() / 100));
         }
         wrapText();
         revalidate();

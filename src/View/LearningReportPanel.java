@@ -24,14 +24,14 @@ public final class LearningReportPanel extends JPanel {
 
     public LearningReportPanel() {
         super(new BorderLayout(8, 8));
-        setBackground(GameGuidePanel.CARD);
-        setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
+        setBackground(UiTheme.PAPER);
+        setBorder(NavigationButtonStyle.cardBorder(14));
         getAccessibleContext().setAccessibleName("Personal learning report");
 
         JLabel heading = new JLabel("Learning report");
         heading.setFont(heading.getFont().deriveFont(Font.BOLD, (float) UiTheme.HEADING));
-        NavigationButtonStyle.apply(practice);
-        heading.setForeground(GameGuidePanel.GOLD);
+        NavigationButtonStyle.primary(practice);
+        heading.setForeground(UiTheme.GOLD_INK);
         add(heading, BorderLayout.NORTH);
 
         summary.setName("learningSummary");
@@ -43,7 +43,7 @@ public final class LearningReportPanel extends JPanel {
         recommendations.getAccessibleContext().setAccessibleName("Recommended practice topics");
 
         JPanel content = new JPanel(new GridBagLayout());
-        content.setBackground(GameGuidePanel.CARD);
+        content.setBackground(UiTheme.PAPER);
         addSection(content, summary, 0);
         addSection(content, sectionHeading("Accuracy by topic"), 1);
         addSection(content, topics, 2);
@@ -144,6 +144,8 @@ public final class LearningReportPanel extends JPanel {
         bar.setName("topicAccuracy-" + topic.topic().name());
         bar.setValue(topic.attempts() == 0 ? 0
                 : (int) Math.round(1000.0 * topic.correct() / topic.attempts()));
+        bar.setForeground(UiTheme.ROYAL_BLUE);
+        bar.setBackground(UiTheme.LIGHT_SURFACE);
         bar.setStringPainted(true);
         bar.setString(rate);
         bar.getAccessibleContext().setAccessibleName(name + ": " + counts + ", accuracy " + rate);
@@ -165,7 +167,7 @@ public final class LearningReportPanel extends JPanel {
         area.setLineWrap(true);
         area.setWrapStyleWord(true);
         area.setOpaque(false);
-        area.setForeground(GameGuidePanel.TEXT);
+        area.setForeground(UiTheme.PLUM);
         area.setFont(UIManager.getFont("Label.font"));
         return area;
     }
@@ -178,7 +180,7 @@ public final class LearningReportPanel extends JPanel {
 
     private static JLabel sectionHeading(String title) {
         JLabel label = new JLabel(title);
-        label.setForeground(GameGuidePanel.GOLD);
+        label.setForeground(UiTheme.GOLD_INK);
         label.setFont(label.getFont().deriveFont(Font.BOLD, 15f));
         return label;
     }
@@ -190,7 +192,7 @@ public final class LearningReportPanel extends JPanel {
         c.weightx = 1;
         c.fill = GridBagConstraints.HORIZONTAL;
         c.anchor = GridBagConstraints.FIRST_LINE_START;
-        c.insets = new Insets(3, 4, 3, 4);
+        c.insets = new Insets(6, 6, 6, 6);
         return c;
     }
 

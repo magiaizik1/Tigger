@@ -451,4 +451,20 @@ class QuestionViewTest {
         });
     }
 
+    @Test void approvedQuestionPaletteRestoresAfterContrastChanges() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            QuestionView view = new QuestionView(i -> {});
+            view.showQuestion("Question", List.of("A", "B", "C", "D"));
+            JTextArea prompt = (JTextArea) named(view, "question.prompt");
+            assertEquals(new java.awt.Color(0x302347), prompt.getForeground());
+            assertEquals(new java.awt.Color(0xFFFCF5), prompt.getBackground());
+            view.setHighContrast(true);
+            assertEquals(java.awt.Color.WHITE, prompt.getForeground());
+            assertEquals(java.awt.Color.BLACK, prompt.getBackground());
+            view.setHighContrast(false);
+            assertEquals(new java.awt.Color(0x302347), prompt.getForeground());
+            assertEquals(new java.awt.Color(0xFFFCF5), prompt.getBackground());
+        });
+    }
+
 }

@@ -89,8 +89,8 @@ public final class PracticePanel extends JPanel {
         super(new BorderLayout(10, 10));
         this.topics = Objects.requireNonNull(topics, "Study topics panel is required.");
         getAccessibleContext().setAccessibleName("Practice");
-        setBackground(GameGuidePanel.BACKGROUND);
-        setBorder(BorderFactory.createEmptyBorder(12, 14, 12, 14));
+        setBackground(UiTheme.CREAM);
+        setBorder(BorderFactory.createEmptyBorder(16, 18, 16, 18));
 
         add(progress, BorderLayout.NORTH);
         configureSetup();
@@ -101,7 +101,7 @@ public final class PracticePanel extends JPanel {
         body.add(questionArea, Screen.QUESTION.name());
         body.add(resultArea, Screen.RESULT.name());
         scroll.setBorder(BorderFactory.createEmptyBorder());
-        scroll.getViewport().setBackground(GameGuidePanel.BACKGROUND);
+        scroll.getViewport().setBackground(UiTheme.CREAM);
         scroll.getVerticalScrollBar().setUnitIncrement(18);
         scroll.getAccessibleContext().setAccessibleName("Practice content");
         add(scroll, BorderLayout.CENTER);
@@ -143,6 +143,8 @@ public final class PracticePanel extends JPanel {
     }
 
     private void configureSetup() {
+        NavigationButtonStyle.combo(difficulty);
+        NavigationButtonStyle.combo(count);
         difficulty.setName("practiceDifficulty");
         count.setName("practiceCount");
         setupArea.add(heading("Start practice", "practiceSetupHeading", 17));
@@ -162,8 +164,9 @@ public final class PracticePanel extends JPanel {
             option.setName("practiceOption" + i);
             option.setMnemonic(KeyEvent.VK_1 + i);
             option.setOpaque(false);
+            option.setBorder(BorderFactory.createEmptyBorder(6, 8, 6, 8));
             option.setAlignmentX(Component.LEFT_ALIGNMENT);
-            option.setForeground(GameGuidePanel.TEXT);
+            option.setForeground(UiTheme.PLUM);
             answerGroup.add(option);
             option.addActionListener(e -> refreshControls());
             questionArea.add(option);
@@ -545,7 +548,7 @@ public final class PracticePanel extends JPanel {
             // Keep the existing combo look and feel; the renderer uses its own selection colors.
             if (!(c instanceof JComboBox<?>)) {
                 c.setForeground(contrast ? Color.WHITE :
-                        c instanceof JLabel ? GameGuidePanel.TEXT : original.foreground());
+                        original.foreground());
                 c.setBackground(contrast ? Color.BLACK : original.background());
                 c.setOpaque(contrast || original.opaque());
             }
@@ -596,7 +599,7 @@ public final class PracticePanel extends JPanel {
         JLabel label = new JLabel(text);
         label.setName(name);
         label.setFont(label.getFont().deriveFont(Font.BOLD, (float) fontSize));
-        label.setForeground(GameGuidePanel.TEXT);
+        label.setForeground(UiTheme.PLUM);
         label.setAlignmentX(Component.LEFT_ALIGNMENT);
         return label;
     }
@@ -609,10 +612,10 @@ public final class PracticePanel extends JPanel {
         area.setLineWrap(true);
         area.setWrapStyleWord(true);
         area.setColumns(30);
-        area.setForeground(GameGuidePanel.TEXT);
-        area.setBackground(GameGuidePanel.BACKGROUND);
+        area.setForeground(UiTheme.PLUM);
+        area.setBackground(UiTheme.PAPER);
         area.setAlignmentX(Component.LEFT_ALIGNMENT);
-        area.setBorder(BorderFactory.createEmptyBorder(5, 0, 5, 0));
+        area.setBorder(BorderFactory.createEmptyBorder(8, 10, 8, 10));
         return area;
     }
 
@@ -638,7 +641,9 @@ public final class PracticePanel extends JPanel {
         JButton button = new JButton(label);
         button.setName(name);
         button.setMnemonic(mnemonic);
-        NavigationButtonStyle.apply(button);
+        if (name.equals("practiceStart") || name.equals("practiceSubmit") || name.equals("practiceNext"))
+            NavigationButtonStyle.primary(button);
+        else NavigationButtonStyle.shell(button);
         return button;
     }
 

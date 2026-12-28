@@ -43,7 +43,7 @@ function installStyle(doc) {
     style.textContent = `
 .bonus-board {position:relative;aspect-ratio:1/1;width:100%;min-width:280px;
   overflow:hidden;isolation:isolate;box-sizing:border-box;border:2px solid #80664a;
-  border-radius:.55rem;background:#19243b;color:#fbf2db}
+  border-radius:.7rem;background:#302347;color:#fff7e7}
 .bonus-board[data-high-contrast="true"] {background:#000;border-color:#fff}
 .bonus-castle {position:absolute;box-sizing:border-box;border:2px solid #80664a;border-radius:.3rem;
   text-align:center;color:#202a39;display:flex;flex-direction:column;justify-content:space-between;
@@ -79,9 +79,9 @@ function installStyle(doc) {
 .turn-label::first-letter {text-transform:uppercase}
 .player-progress {display:flex;flex-wrap:wrap;gap:8px}
 .player-pips {letter-spacing:.1em}
-.bonus-board-player[data-active="true"] {outline:2px solid var(--gold,#ffcd77);outline-offset:1px;font-weight:bold}
+.bonus-board-player[data-active="true"] {outline:2px solid var(--gold,#79521c);outline-offset:1px;font-weight:bold}
 .bonus-board-player[data-active="true"][data-motion="true"] {animation:bonus-turn 2s ease-in-out infinite}
-@keyframes bonus-turn {50% {box-shadow:0 0 9px var(--gold,#ffcd77)}}
+@keyframes bonus-turn {50% {box-shadow:0 0 9px var(--gold,#79521c)}}
 .bonus-dice {display:flex;gap:.75em;flex-wrap:wrap;align-items:center}
 .bonus-die {display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(3,1fr);
   background:#fffaf0;border:1px solid #857257;border-radius:.6em;box-shadow:0 3px 0 #8f806f;

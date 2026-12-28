@@ -1,18 +1,23 @@
 :root {
-    color-scheme: dark;
+    color-scheme: light;
     font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    --background: #111727;
-    --card: #1c253a;
-    --surface: #253047;
-    --edge: #415270;
-    --field-border: #8193b0;
-    --text: #f7f6f8;
-    --muted: #bbc8de;
-    --gold: #ffcd77;
-    --input: #131d30;
-    --success: #b4f3cb;
-    --error: #ffb4b8;
-    --disabled: #9ca9bc;
+    --background: #fff7e7;
+    --card: #fffcf5;
+    --surface: #f5e9d4;
+    --edge: #b29b75;
+    --field-border: #927c5b;
+    --text: #302347;
+    --muted: #64566d;
+    --gold: #79521c;
+    --input: #ffffff;
+    --success: #22634b;
+    --error: #a1263c;
+    --disabled: #726878;
+    --action: #f5c35e;
+    --action-hover: #ffe1aa;
+    --blue: #245b82;
+    --plum: #302347;
+    --focus: #245b82;
     color: var(--text);
     background: var(--background);
 }
@@ -24,10 +29,10 @@ button {
     border-radius: 10px; min-height: max(44px,2.75em); padding: .6em .9em; cursor: pointer;
     line-height: 1.3; font-weight: 650; white-space: normal; overflow-wrap: anywhere;
 }
-button:not(:disabled):hover { background: #354767; border-color: var(--gold); }
+button:not(:disabled):hover { background: #ead8b5; border-color: var(--gold); }
 button:disabled { color: var(--disabled); border-color: var(--edge); cursor: not-allowed; }
 button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible,
-textarea:focus-visible, [tabindex]:focus-visible { outline: .22rem solid var(--gold); outline-offset: .2rem; }
+textarea:focus-visible, [tabindex]:focus-visible { outline: .22rem solid var(--focus); outline-offset: .2rem; }
 a { color: var(--gold); overflow-wrap: anywhere; }
 [hidden] { display: none !important; }
 .site-header {
@@ -39,8 +44,8 @@ a { color: var(--gold); overflow-wrap: anywhere; }
 .brand strong { font-size: 1.7em; overflow-wrap: anywhere; color: var(--gold); font-weight: 850; letter-spacing: .08em; }
 .brand span { font-size: .85em; color: var(--muted); }
 nav { display: flex; flex-wrap: wrap; gap: .45rem; }
-nav button[aria-current="page"] { background: var(--gold); color: var(--background); border-color: var(--gold); }
-nav button[aria-current="page"]:hover { background: #ffe1aa; color: var(--background); }
+nav button[aria-current="page"] { background: var(--action); color: var(--plum); border-color: var(--gold); }
+nav button[aria-current="page"]:hover { background: #ffe1aa; color: var(--plum); }
 main { max-width: 1500px; margin: 0 auto; padding: clamp(.75rem,3vw,2rem); }
 #screen, #access-settings { min-width: 0; }
 #access-settings { border: 1px solid var(--edge); border-radius: 1rem; background: var(--card); padding: 1rem; margin-bottom: 1rem; }
@@ -90,7 +95,7 @@ textarea { resize: vertical; width: 100%; }
 .app[data-high-contrast=true] .site-header button[aria-current=page] { background: #fff; color: #000; }
 .app[data-high-contrast=true] .brand strong,.app[data-high-contrast=true] .brand span { color: #fff; }
 
-.skip-link { position: absolute; top: .5rem; left: .5rem; z-index: 20; transform: translateY(-200%); background: var(--background); color: #fff; padding: .6em; border: 2px solid var(--gold); }
+.skip-link { position: absolute; top: .5rem; left: .5rem; z-index: 20; transform: translateY(-200%); background: var(--plum); color: #fff; padding: .6em; border: 2px solid var(--gold); }
 .skip-link:focus { transform: none; }
 .brand, nav, nav button, .game-toolbar button { min-width: 0; max-width: 100%; }
 .app[data-high-contrast=true] :is(button,a,input,select,textarea,[tabindex]):focus-visible { outline-color: #fff; }
@@ -149,12 +154,13 @@ h3 { font-size: 1.125em; }
 .player-avatar { object-fit: contain; max-width: 100%; flex-shrink: 0; align-self: center; }
 .lobby-roster strong { display: block; }
 .lobby-roster li { min-width: 0; overflow-wrap: anywhere; }
-.lobby-config button[data-action=save-settings]:enabled { background: var(--gold); color: var(--background); }
+.lobby-config button[data-action=save-settings]:enabled { background: var(--action); color: var(--plum); }
 .lobby-config, .lobby-join, .game-toolbar, .game-actions, .game-actions > *, .victory-step > * { min-width: 0; }
 button:not(.bonus-token), select, input:not([type=checkbox],[type=radio]) { max-width: 100%; min-height: 44px; }
 [data-high-contrast=true] {
     --gold: white; --surface: black; --card: black; --background: black;
     --field-border: white; --muted: white; --text: white; --edge: white; --input: black;
+    --action: white; --action-hover: black; --plum: black; --blue: black; --focus: white; --disabled: #bbb; --success: white; --error: white;
 }
 [data-high-contrast=true] .player-avatar { outline: 2px solid white; border-radius: 50%; }
 [data-high-contrast=true] .bonus-board-player[data-active=true] { outline: 3px double white; }
@@ -173,4 +179,115 @@ button:not(.bonus-token), select, input:not([type=checkbox],[type=radio]) { max-
     #access-settings, #access-settings fieldset, #access-settings .access-preview { padding: 8px; }
     #access-settings select { width: 100%; padding-inline: 4px; }
     .lobby-config fieldset { min-width: 0; overflow-wrap: anywhere; }
+}
+
+/* Shared gameplay palette: a cream surface with plum ink and explicit actions.
+   Player palettes and legal-token geometry remain owned by board.js. */
+.site-header { background: #302347; color: #fff7e7; border-bottom: 3px solid #f5c35e; }
+.brand strong { color: #f5c35e; }
+.brand span { color: #fff7e7; }
+.site-header nav button { background: #4b395f; color: #fff7e7; border-color: #b4a4c3; }
+.site-header nav button:not(:disabled):hover { background: #645078; }
+.site-header nav button[data-screen=lobby]:not([aria-current=page]) { background: #245b82; color: white; }
+.site-header nav button[aria-current=page] { background: #f5c35e; color: #302347; border-color: #f5c35e; }
+.site-header nav button[aria-current=page]:hover { background: #ffe1aa; }
+.site-header :focus-visible { outline-color: #f5c35e; }
+button { border-radius: .8em; }
+button:disabled { border-style: dashed; }
+main { padding-block: clamp(1rem,3vw,2rem); }
+#screen { --tigger-focus: var(--focus); }
+#screen > button { margin: .25em; }
+#screen > :is(h2,p) { max-width: 60rem; }
+.tigger-lobby, .game-header, .game-sidebar, .board-scroll, .game-replay,
+#screen .extras-section, #access-settings {
+    border-radius: 1rem; box-shadow: 0 3px 12px #30234712;
+}
+.tigger-lobby { max-width: 72rem; }
+.lobby-entry { display: grid; gap: .8em; min-width: 0; }
+.lobby-entry > h2 { font-size: 1.65em; margin: 0; }
+.lobby-entry > p { margin: 0; }
+.lobby-entry > button { justify-self: start; }
+.lobby-config, .lobby-join {
+    padding: clamp(.8rem,2vw,1.4rem); border: 1px solid var(--edge);
+    border-radius: .85rem; background: var(--card); gap: .65em;
+}
+.lobby-config h3,.lobby-join h3 { margin: 0; color: var(--text); }
+fieldset { min-inline-size: 0; max-width: 100%; border: 1px solid var(--edge); border-radius: .6em; }
+legend { max-width: 100%; overflow-wrap: anywhere; font-weight: 650; }
+label:has(> input[type=checkbox]), label:has(> input[type=radio]) { flex-direction: row; align-items: center; }
+input[type=checkbox],input[type=radio] { accent-color: var(--blue); flex: 0 0 auto; }
+:where(.lobby-config,.lobby-join,.extras-section,.learning-card) button[type=submit]:enabled,
+.game-actions button.game-primary-action:enabled,
+.lobby-entry button[data-action=profile]:enabled {
+    background: var(--action); color: var(--plum); border-color: var(--gold);
+}
+:where(.lobby-config,.lobby-join,.extras-section,.learning-card) button[type=submit]:enabled:hover,
+.game-actions button.game-primary-action:enabled:hover { background: var(--action-hover); }
+.game-header { display:grid; gap:.55em; }
+.game-header p { margin:0; }
+.game-header .game-timer { font-weight: 700; color: var(--muted); }
+.game-sidebar { align-content:start; }
+.dice-panel { background:var(--surface); border:1px solid var(--edge); border-radius:.8em; padding:.75em; min-width:0; }
+.dice-panel p { margin:.25em 0; }
+.game-actions { padding: .15em; }
+.game-actions > button { flex: 1 1 8em; }
+.game-actions > :is(h3,ol) { margin: 0; }
+.game-actions button.game-primary-action { flex-basis: 100%; }
+#screen .learning-card {
+    border:1px solid var(--edge); border-radius:.85em; background:var(--card);
+    padding:.85em; display:grid; gap:.65em; min-width:0; overflow-wrap:anywhere;
+}
+.learning-card > :is(h3,p) { margin: 0; }
+.learning-card button { max-width:100%; }
+.learning-card .answer-choice { width:100%; text-align:start; margin:0; }
+.learning-card .answer-choice[data-result=correct] { background:#deefe1; border-color:#22634b; color:#194d37; }
+.learning-card .answer-choice[data-result=incorrect] { background:#fbe0e2; border-color:#a1263c; color:#822236; }
+.learning-card [role=status]:empty { display:none; }
+.learning-card [role=log] { display:grid; gap:.55em; }
+.learning-card [role=log] article { border-inline-start: .25em solid var(--edge); background:var(--surface); padding:.65em; border-radius:.5em; }
+.learning-card progress { display:block; width:100%; max-width:100%; accent-color: var(--blue); }
+#screen .extras-card, #screen .extras-match { border-radius:.85em; padding:1em; }
+#screen .extras-section > h3 { color:var(--text); }
+#access-settings .access-tokens { max-width:100%; width:auto; flex-wrap:wrap; }
+#access-settings .access-preview[data-high-contrast=false] { background:#fff7e7; color:#302347; color-scheme:light; }
+#access-settings .access-actions { gap:.65em; }
+#access-settings .access-actions button { flex:1 1 7em; }
+.app[data-high-contrast=true] .site-header nav button { background:black; color:white; border-color:white; }
+.app[data-high-contrast=true] .site-header nav button[aria-current=page] { background:white; color:black; }
+[data-high-contrast=true] :is(.lobby-config,.lobby-join,.dice-panel,.learning-card) { background:black; color:white; border-color:white; box-shadow:none; }
+[data-high-contrast=true] .learning-card .answer-choice[data-result] { background:black; color:white; border:2px solid white; }
+[data-high-contrast=true] .learning-card .answer-choice[data-result=incorrect] { border-style:dashed; }
+[data-high-contrast=true] :is(button,a,input,select,textarea):focus-visible { outline-color:white; }
+@media (max-width: 650px) {
+    .site-header { padding:.85rem; gap:.7rem; }
+    nav { width:100%; }
+    nav button { flex:1 1 9em; }
+    .tigger-lobby { padding:.8rem; margin:0; }
+    .lobby-entry > button { justify-self:stretch; }
+    .game-toolbar button,.game-actions button,.extras-actions button { flex:1 1 100%; }
+}
+
+/* The unchanged desktop artwork is available on the web entry without a new API route. */
+.entry-artwork { display:none; min-width:0; }
+main:has(.lobby-entry) { display:grid; grid-template-columns:minmax(0, .75fr) minmax(0, 1.25fr); align-items:start; gap:1rem; }
+main:has(.lobby-entry) > :is(#app-message,#access-settings,#access-close) { grid-column:1/-1; }
+main:has(.lobby-entry) .entry-artwork { display:block; align-self:start; border-radius:1rem; overflow:hidden; background:#302347; }
+.entry-artwork img { display:block; width:100%; height:auto; object-fit:contain; }
+main:has(.lobby-entry) .tigger-lobby { margin:0; }
+@media(max-width:900px) {
+    main:has(.lobby-entry) { grid-template-columns:minmax(0,1fr); }
+    main:has(.lobby-entry) .entry-artwork { max-width:22rem; width:100%; justify-self:center; }
+}
+#screen[data-tigger-access][data-high-contrast=false] :focus-visible { outline-color:#245b82; }
+[data-high-contrast=true] .site-header :focus-visible { outline-color:white; }
+
+.app[data-high-contrast=true] { background:black; color:white; min-height:100vh; color-scheme:dark; }
+/* Explicitly override both the gold action and hover rules in high contrast.
+   Keep the white border and text against black, even when accessibility.js
+   installs its scoped styles after this stylesheet. */
+[data-high-contrast=true] :where(.lobby-config,.lobby-join,.extras-section,.learning-card) button[type=submit]:enabled,
+[data-high-contrast=true] :where(.lobby-config,.lobby-join,.extras-section,.learning-card) button[type=submit]:enabled:hover,
+[data-high-contrast=true] .game-actions button.game-primary-action:enabled,
+[data-high-contrast=true] .game-actions button.game-primary-action:enabled:hover {
+    background:black; color:white; border:2px solid white; box-shadow:none;
 }

@@ -138,3 +138,25 @@ test('a mismatched tutor reply stays private and retry restores cited follow-ups
     await Promise.resolve();
     assert.deepEqual(requests[2], {...requests[0], eventId:'confirmed', message:'Example?'});
 });
+
+test('confirmed answer gets distinct presentation markers without unlocking old choices', () => {
+    const root = new Element('div');
+    renderQuestion(root, question, () => assert.fail('Feedback must not submit again'));
+    assert.equal(root.children[0].className, 'learning-card');
+    renderAnswerFeedback(root, answer, () => {});
+    const choices = root.querySelectorAll('button').slice(0,4);
+    assert.deepEqual(choices.map(b => b['data-result']), ['incorrect','correct',undefined,undefined]);
+    assert.ok(choices.every(b => b.disabled && b.className === 'answer-choice'));
+    choices.forEach(b => b.click());
+    assert.match(root.querySelectorAll('p').find(p => p.role === 'status').textContent, /Correct answer: B/);
+});
+
+test('question text scaling is applied once inside a profile-controlled screen', () => {
+    const root = new Element('div');
+    root.closest = () => root;
+    renderQuestion(root, question, () => {}, {textPercent:200});
+    assert.equal(root.children[0].style.fontSize, '100%');
+    const standalone = new Element('div');
+    renderQuestion(standalone, question, () => {}, {textPercent:200});
+    assert.equal(standalone.children[0].style.fontSize, '200%');
+});
