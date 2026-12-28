@@ -25,6 +25,8 @@ services:
       TIGGER_DATA_DIR: /data
       TIGGER_TRUST_LOOPBACK_PROXY: "true"
       PORT: "8080"
+      # Optional: an unset or empty key keeps the offline tutor available.
+      GROQ_API_KEY: "${GROQ_API_KEY:-}"
     volumes:
       - tigger_data:/data
     stop_grace_period: 45s
