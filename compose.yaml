@@ -1,0 +1,34 @@
+services:
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      TIGGER_DOMAIN: ${TIGGER_DOMAIN:?Set TIGGER_DOMAIN to your public DNS name}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+  tigger:
+    build: .
+    restart: unless-stopped
+    # Both containers share the proxy network namespace; Java listens ONLY
+    # on loopback, never on a host/public HTTP port.
+    network_mode: "service:proxy"
+    depends_on:
+      - proxy
+    command: ["--host", "127.0.0.1"]
+    environment:
+      TIGGER_DATA_DIR: /data
+      TIGGER_TRUST_LOOPBACK_PROXY: "true"
+      PORT: "8080"
+    volumes:
+      - tigger_data:/data
+    stop_grace_period: 45s
+volumes:
+  tigger_data:
+  caddy_data:
+  caddy_config:
