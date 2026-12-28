@@ -42,6 +42,19 @@ results below remain useful but are not final candidate evidence.
 - Focused A1/A2 Java tests: 43 found, 43 started, 43 passed, 0 failed,
   0 aborted, 0 skipped.
 - Full headless JUnit scan was stopped before a completed summary; no full-suite PASS is claimed. The required graphical suite remains pending.
+- Candidate JAR: 23/23 non-Java production resources present.
+  WebLauncher started from a directory containing a space; HTTP GET / returned 200.
+  SHA-256: `85026cbcd685900cae460c60128859e0d955283b23227ae0ef9366c45231c182`.
+  Desktop startup and launch on two independent computers remain unverified.
+- Full graphical JUnit run, PR-01/02/03 metrics, physical LAN, real audio,
+  manual accessibility and complete local/online/tournament flows must still
+  be recorded on the final merged version.
+- Do not ship the provisional JAR or label the release PASS until the
+  outstanding gates are executed and evidence is recorded. Do not include
+  credentials, test databases or learner data.
+
+See `bonus-desktop-acceptance.md` and `bonus-lan-accessibility.md`
+for the remaining acceptance instructions.
 
 ---
 
