@@ -49,6 +49,7 @@ public final class SavedGamesPanel extends JPanel {
     private UUID selectedGame;
     private boolean updating;
     private final List<Component> scalable = new ArrayList<>();
+    private final java.util.Map<Component, Color[]> originalColors = new java.util.IdentityHashMap<>();
     private final java.util.Map<Component, Font> originalFonts = new java.util.IdentityHashMap<>();
 
     public SavedGamesPanel() {
@@ -84,7 +85,10 @@ public final class SavedGamesPanel extends JPanel {
         JLabel title = new JLabel("Saved games");
         title.setLabelFor(saves);
         left.add(title, BorderLayout.NORTH);
-        left.add(new JScrollPane(saves), BorderLayout.CENTER);
+        JScrollPane listScroll = new JScrollPane(saves);
+        listScroll.getViewport().setBackground(NavigationButtonStyle.INPUT);
+        listScroll.setBorder(BorderFactory.createEmptyBorder());
+        left.add(listScroll, BorderLayout.CENTER);
         JPanel commands = new JPanel(new GridLayout(0,2,6,6));
         for (JButton button : List.of(resume, replay, delete, back)) commands.add(button);
         left.add(commands, BorderLayout.SOUTH);
@@ -154,26 +158,33 @@ public final class SavedGamesPanel extends JPanel {
         ChangeListener sliderChanged = event -> { if (!updating && !frames.isEmpty()) displayFrame(position.getValue()); };
         position.addChangeListener(sliderChanged);
         addHierarchyListener(event -> { if (!isShowing()) stopPlayback(); });
-        setBackground(UiTheme.BACKGROUND);
+        setBackground(NavigationButtonStyle.BACKGROUND);
         for (JPanel panel : List.of(left, commands, transport, controls, bottom, diceArea, replayBoard))
-            panel.setBackground(UiTheme.CARD);
-        for (JButton action : List.of(resume, replay, delete, back, previous, play, next))
-            NavigationButtonStyle.apply(action);
+            panel.setBackground(NavigationButtonStyle.CARD);
+        left.setBorder(NavigationButtonStyle.cardBorder(10));
+        replayBoard.setBorder(NavigationButtonStyle.cardBorder(10));
+        for (JButton action : List.of(resume, replay, delete, back, previous, play, next)) {
+            if (action == resume) NavigationButtonStyle.primary(action);
+            else if (action == replay) NavigationButtonStyle.online(action);
+            else if (action == delete) NavigationButtonStyle.danger(action);
+            else NavigationButtonStyle.shell(action);
+        }
         title.setFont(title.getFont().deriveFont(Font.BOLD, (float) UiTheme.HEADING));
-        title.setForeground(UiTheme.GOLD);
-        frameLabel.setForeground(UiTheme.TEXT);
-        recordedDiceLabel.setForeground(UiTheme.TEXT);
-        saves.setBackground(UiTheme.INPUT);
-        saves.setForeground(UiTheme.TEXT);
-        saves.setSelectionBackground(UiTheme.GOLD);
-        saves.setSelectionForeground(UiTheme.BACKGROUND);
-        details.setBackground(UiTheme.SURFACE);
-        details.setForeground(UiTheme.TEXT);
+        title.setForeground(NavigationButtonStyle.PURPLE);
+        frameLabel.setForeground(NavigationButtonStyle.TEXT);
+        recordedDiceLabel.setForeground(NavigationButtonStyle.TEXT);
+        saves.setBackground(NavigationButtonStyle.INPUT);
+        saves.setForeground(NavigationButtonStyle.TEXT);
+        saves.setSelectionBackground(NavigationButtonStyle.BLUE);
+        saves.setSelectionForeground(Color.WHITE);
+        details.setBackground(NavigationButtonStyle.SURFACE);
+        details.setForeground(NavigationButtonStyle.TEXT);
         for (Component component : List.of(title, saves, resume, replay, delete, back, previous, next, play,
                 frameLabel, details, position, recordedDiceLabel)) {
             scalable.add(component);
             originalFonts.put(component, component.getFont());
         }
+        rememberColors(this);
         clearReplay();
         updateControls();
     }
@@ -251,6 +262,15 @@ public final class SavedGamesPanel extends JPanel {
         Objects.requireNonNull(profile, "Accessibility profile is required");
         onEdt(() -> {
             board.setAccessProfile(profile);
+            recordedDice.setAccessProfile(profile);
+            // Replay always presents settled evidence, even when live animation is enabled.
+            recordedDice.setReducedMotion(true);
+            for (var entry : originalColors.entrySet()) {
+                entry.getKey().setBackground(profile.highContrast() ? Color.BLACK : entry.getValue()[0]);
+                entry.getKey().setForeground(profile.highContrast() ? Color.WHITE : entry.getValue()[1]);
+            }
+            saves.setSelectionBackground(profile.highContrast() ? Color.WHITE : NavigationButtonStyle.BLUE);
+            saves.setSelectionForeground(profile.highContrast() ? Color.BLACK : Color.WHITE);
             for (Component component : scalable) {
                 Font base = originalFonts.get(component);
                 if (base != null) component.setFont(base.deriveFont(base.getSize2D() * profile.textPercent()/100f));
@@ -258,6 +278,13 @@ public final class SavedGamesPanel extends JPanel {
             revalidate();
             repaint();
         });
+    }
+
+    private void rememberColors(Component component) {
+        if (component == board || component == recordedDice) return;
+        originalColors.put(component, new Color[]{component.getBackground(), component.getForeground()});
+        if (component instanceof Container container)
+            for (Component child : container.getComponents()) rememberColors(child);
     }
 
     private void selectionChanged() {

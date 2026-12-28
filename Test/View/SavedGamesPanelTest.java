@@ -221,6 +221,54 @@ class SavedGamesPanelTest {
         });
     }
 
+    @Test void replayDiceApplyContrastAndAbsoluteScaleToBothDiceAndAlwaysRemainSettled() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            var panel = new SavedGamesPanel();
+            panel.render(List.of(new SaveInfo(FIRST, Instant.EPOCH, Difficulty.HARD, true, 3)));
+            panel.selectGame(FIRST);
+            var normal = recordedFrame(FIRST, 1, Difficulty.HARD, CommandType.ROLL, Difficulty.HARD, 3, 2);
+            var opponent = recordedFrame(FIRST, 2, Difficulty.HARD, CommandType.OPPONENT_ROLL, Difficulty.EASY, 5, null);
+            panel.showFrames(List.of(frame(FIRST, 0), normal, opponent));
+            var dice = find(panel, DiceAnimationPanel.class);
+            JLabel empty = diceLabel(dice, "Regular die: —");
+            var initialForeground = empty.getForeground();
+            var initialBackground = dice.getBackground();
+            float initialSize = empty.getFont().getSize2D();
+            var profile = new AccessProfile(200, 100, AccessProfile.ColorMode.STANDARD,
+                    true, false, false, false, true, AccessProfile.TimingMode.STANDARD);
+            // Set contrast while the multiplier is detached, then seek to reveal it.
+            panel.setAccessProfile(profile);
+            panel.setAccessProfile(profile);
+            assertEquals(java.awt.Color.BLACK, dice.getBackground());
+            assertEquals(java.awt.Color.WHITE, empty.getForeground());
+            assertEquals(initialSize * 2, empty.getFont().getSize2D());
+            button(panel, "Next").doClick(0);
+            JLabel multiplier = diceLabel(dice, "UltraBoost: 2");
+            assertEquals(java.awt.Color.WHITE, multiplier.getForeground());
+            assertEquals(28f, multiplier.getFont().getSize2D());
+            assertFalse(labelContains(dice, "Showing roll"));
+            button(panel, "Next").doClick(0);
+            assertFalse(labelContains(dice, "UltraBoost"));
+            button(panel, "Previous").doClick(0);
+            assertEquals(java.awt.Color.WHITE, diceLabel(dice, "UltraBoost: 2").getForeground());
+            panel.setAccessProfile(AccessProfile.defaults());
+            assertEquals(initialBackground, dice.getBackground());
+            assertEquals(initialForeground, diceLabel(dice, "Regular die: 3").getForeground());
+            assertEquals(initialSize, diceLabel(dice, "Regular die: 3").getFont().getSize2D());
+            assertEquals(14f, diceLabel(dice, "UltraBoost: 2").getFont().getSize2D());
+            // Even the animated presentation entry point must settle in replay.
+            var evidence = normal.lastRoll();
+            dice.showRoll(evidence.roll(), evidence.diceDifficulty(), UUID.randomUUID());
+            assertTrue(labelContains(dice, "Roll result"));
+            assertFalse(labelContains(dice, "Showing roll"));
+        });
+    }
+
+    private static JLabel diceLabel(Container root, String text) {
+        return all(root).stream().filter(JLabel.class::isInstance).map(JLabel.class::cast)
+                .filter(label -> text.equals(label.getText())).findFirst().orElseThrow();
+    }
+
     private static GameSnapshot recordedFrame(UUID id, long version, Difficulty difficulty,
             CommandType command, Difficulty diceDifficulty, int regular, Integer multiplier) {
         var kind = command == CommandType.SPECIAL_ROLL ? RollKind.SPECIAL : RollKind.NORMAL;

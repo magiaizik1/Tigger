@@ -22,6 +22,12 @@ import javax.swing.JList;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JTextField;
+import javax.swing.JToggleButton;
+import javax.swing.ButtonGroup;
+import javax.swing.AbstractButton;
+import javax.swing.JViewport;
+import javax.swing.Scrollable;
+import java.awt.Rectangle;
 import javax.swing.SwingConstants;
 
 import java.awt.BasicStroke;
@@ -29,7 +35,6 @@ import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Dimension;
-import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.GradientPaint;
 import java.awt.Graphics;
@@ -54,14 +59,13 @@ import java.util.List;
  */
 public class GameSetupView extends JPanel {
 
-    private static final Color BACKGROUND = UiTheme.BACKGROUND;
-    private static final Color CARD = UiTheme.CARD;
-    private static final Color FIELD = UiTheme.INPUT;
-    private static final Color GOLD = UiTheme.GOLD;
-    private static final Color TEXT = UiTheme.TEXT;
-    private static final Color MUTED = UiTheme.MUTED;
-    // Setup errors retain their existing alert color for the system UI contract.
-    private static final Color ERROR = UiTheme.SETUP_ERROR;
+    private static final Color BACKGROUND = NavigationButtonStyle.BACKGROUND;
+    private static final Color CARD = NavigationButtonStyle.CARD;
+    private static final Color FIELD = NavigationButtonStyle.INPUT;
+    private static final Color GOLD = NavigationButtonStyle.GOLD;
+    private static final Color TEXT = NavigationButtonStyle.TEXT;
+    private static final Color MUTED = NavigationButtonStyle.MUTED;
+    private static final Color ERROR = NavigationButtonStyle.ERROR;
 
     private JComboBox<Integer> playerCountComboBox;
     private JComboBox<Difficulty> difficultyComboBox;
@@ -77,6 +81,7 @@ public class GameSetupView extends JPanel {
     private JButton backButton;
     private JLabel errorLabel;
     private JPanel playersPanel;
+    private final List<AbstractButton> setupChoices = new ArrayList<>();
 
     private final List<Seat> seats = new ArrayList<>();
     private final JButton accessibility = new JButton("Accessibility");
@@ -266,25 +271,20 @@ public class GameSetupView extends JPanel {
         setBorder(BorderFactory.createEmptyBorder(24, 24, 24, 24));
         setPreferredSize(new Dimension(760, 680));
 
-        JPanel content = new JPanel(new BorderLayout(0, 18));
+        JPanel content = new SetupBody();
+        content.setLayout(new BorderLayout(0, 14));
         content.setOpaque(false);
-
         content.add(createHeader(), BorderLayout.NORTH);
         content.add(createForm(), BorderLayout.CENTER);
         content.add(createFooter(), BorderLayout.SOUTH);
 
-        // The outer layout centers the form and limits its width.
-        // Extra window space does not enlarge individual input fields.
-        JPanel centered = new JPanel(null) {
-            @Override public void doLayout() {
-                int width = Math.min(620, getWidth());
-                content.setBounds((getWidth() - width) / 2, 0, width, getHeight());
-            }
-        };
-        centered.setOpaque(false);
-
-        centered.add(content);
-        add(centered, BorderLayout.CENTER);
+        JScrollPane scroll = new JScrollPane(content);
+        scroll.setOpaque(false);
+        scroll.getViewport().setOpaque(false);
+        scroll.setBorder(BorderFactory.createEmptyBorder());
+        scroll.getVerticalScrollBar().setUnitIncrement(24);
+        scroll.getAccessibleContext().setAccessibleName("Game setup form");
+        add(scroll, BorderLayout.CENTER);
 
         playerCountComboBox.addActionListener(event -> {
             rebuildPlayerFields(getSelectedPlayerCount());
@@ -299,11 +299,11 @@ public class GameSetupView extends JPanel {
         header.setOpaque(false);
         header.setLayout(new BoxLayout(header, BoxLayout.Y_AXIS));
 
-        JLabel title = createLabel("TIGGER", 38, Font.BOLD, GOLD);
+        JLabel title = createLabel("TIGGER", 28, Font.BOLD, NavigationButtonStyle.PURPLE);
         title.setAlignmentX(Component.CENTER_ALIGNMENT);
 
         JLabel subtitle = createLabel(
-                "SET UP YOUR GAME", 16, Font.BOLD, TEXT);
+                "Set up your game", 25, Font.BOLD, TEXT);
         subtitle.setAlignmentX(Component.CENTER_ALIGNMENT);
 
         JLabel description = createLabel(
@@ -326,59 +326,125 @@ public class GameSetupView extends JPanel {
         JPanel form = new JPanel(new BorderLayout(0, 14));
         form.setOpaque(false);
 
-        RoundedPanel settingsCard = new RoundedPanel(CARD, GOLD);
-        settingsCard.setLayout(new GridLayout(1, 2, 18, 0));
-        settingsCard.setBorder(
-                BorderFactory.createEmptyBorder(16, 18, 16, 18));
-
         playerCountComboBox = new JComboBox<>(new Integer[]{2, 3, 4});
         difficultyComboBox = new JComboBox<>(Difficulty.values());
-
-        styleComboBox(playerCountComboBox);
-        styleComboBox(difficultyComboBox);
-
-        settingsCard.add(createLabeledField(
-                "PLAYERS", playerCountComboBox));
-        settingsCard.add(createLabeledField(
-                "DIFFICULTY", difficultyComboBox));
+        JPanel settings = new JPanel();
+        settings.setLayout(new BoxLayout(settings, BoxLayout.Y_AXIS));
+        settings.setBackground(CARD);
+        settings.setBorder(NavigationButtonStyle.cardBorder(14));
+        settings.add(choiceGroup("1. Choose difficulty", difficultyComboBox,
+                List.of("Easy", "Medium", "Hard"),
+                List.of("Great for beginners", "A balanced challenge", "For experienced players")));
+        settings.add(Box.createVerticalStrut(12));
+        settings.add(choiceGroup("2. Number of players", playerCountComboBox,
+                List.of("2 players", "3 players", "4 players"), List.of("Two seats", "Three seats", "Four seats")));
 
         playersPanel = new JPanel();
         playersPanel.setOpaque(false);
-        playersPanel.setLayout(
-                new BoxLayout(playersPanel, BoxLayout.Y_AXIS));
-
-        // Scrolling keeps all four player cards accessible when the
-        // application provides less vertical space than the form needs.
-        JPanel playersContainer = new JPanel(new BorderLayout()) {
-            @Override public Dimension getPreferredSize() {
-                // Size to the viewport, including when a vertical scrollbar appears.
-                Dimension size = super.getPreferredSize();
-                if (getParent() instanceof javax.swing.JViewport viewport)
-                    size.width = viewport.getExtentSize().width;
-                return size;
-            }
-        };
-        playersContainer.setOpaque(false);
-        playersContainer.add(playersPanel, BorderLayout.NORTH);
-
-        JScrollPane scrollPane = new JScrollPane(playersContainer);
-        scrollPane.setBorder(BorderFactory.createEmptyBorder());
-        scrollPane.setOpaque(false);
-        scrollPane.getViewport().setOpaque(false);
-        scrollPane.setHorizontalScrollBarPolicy(
-                JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
-        scrollPane.getVerticalScrollBar().setUnitIncrement(18);
-        scrollPane.setPreferredSize(new Dimension(580, 330));
-        scrollPane.setMinimumSize(new Dimension(360, 140));
+        playersPanel.setLayout(new BoxLayout(playersPanel, BoxLayout.Y_AXIS));
+        JPanel players = new JPanel(new BorderLayout(0, 8));
+        players.setBackground(CARD);
+        players.setBorder(NavigationButtonStyle.cardBorder(12));
+        players.add(createLabel("3. Set up players", 18, Font.BOLD, TEXT), BorderLayout.NORTH);
+        players.add(playersPanel, BorderLayout.CENTER);
 
         errorLabel = createLabel(" ", 13, Font.PLAIN, ERROR);
         errorLabel.setHorizontalAlignment(SwingConstants.CENTER);
         errorLabel.getAccessibleContext().setAccessibleName("Game settings error");
-        form.add(settingsCard, BorderLayout.NORTH);
-        form.add(scrollPane, BorderLayout.CENTER);
+        JPanel columns = new ResponsiveForm(settings, players);
+        form.add(columns, BorderLayout.CENTER);
         form.add(errorLabel, BorderLayout.SOUTH);
-
         return form;
+    }
+
+    /** Accessible choice cards share the existing combo models, preserving
+     * the controller-facing API and programmatic selection semantics. */
+    private JPanel choiceGroup(String caption, JComboBox<?> model, List<String> names, List<String> hints) {
+        JPanel group = new JPanel(new BorderLayout(0, 6));
+        group.setOpaque(false);
+        group.add(createLabel(caption, 17, Font.BOLD, TEXT), BorderLayout.NORTH);
+        JPanel cards = new JPanel(new GridLayout(1, 3, 8, 0));
+        cards.setOpaque(false);
+        ButtonGroup choices = new ButtonGroup();
+        List<JToggleButton> buttons = new ArrayList<>();
+        for (int i = 0; i < names.size(); i++) {
+            final int index = i;
+            JToggleButton button = new JToggleButton(names.get(i));
+            NavigationButtonStyle.shell(button);
+            button.setToolTipText(hints.get(i));
+            button.getAccessibleContext().setAccessibleDescription(hints.get(i));
+            choices.add(button);
+            buttons.add(button);
+            setupChoices.add(button);
+            cards.add(button);
+            button.addActionListener(event -> model.setSelectedIndex(index));
+        }
+        Runnable sync = () -> {
+            int selected = model.getSelectedIndex();
+            if (selected >= 0) choices.setSelected(buttons.get(selected).getModel(), true);
+            // Styling conveys selection in addition to the button's selected state
+            // and focus/selection outline, not by color alone.
+            for (int i = 0; i < buttons.size(); i++) {
+                JToggleButton button = buttons.get(i);
+                button.setToolTipText(hints.get(i) + (i == selected ? " (selected)" : ""));
+            }
+        };
+        model.addActionListener(event -> sync.run());
+        sync.run();
+        model.setVisible(false);
+        model.setFocusable(false);
+        group.add(model, BorderLayout.SOUTH);
+        group.add(cards, BorderLayout.CENTER);
+        return group;
+    }
+
+    private static final class SetupBody extends JPanel implements Scrollable {
+        @Override public Dimension getPreferredScrollableViewportSize() { return new Dimension(940, 650); }
+        @Override public int getScrollableUnitIncrement(Rectangle r, int orientation, int direction) { return 24; }
+        @Override public int getScrollableBlockIncrement(Rectangle r, int orientation, int direction) { return Math.max(24, r.height-24); }
+        @Override public boolean getScrollableTracksViewportWidth() {
+            return getParent() instanceof JViewport viewport && viewport.getWidth() >= getMinimumSize().width;
+        }
+        @Override public boolean getScrollableTracksViewportHeight() { return false; }
+    }
+
+    /** Change the arrangement, not the controls, when space or scaled fonts require it. */
+    private static final class ResponsiveForm extends JPanel {
+        private final JPanel settings, players;
+        ResponsiveForm(JPanel settings, JPanel players) {
+            super(new GridBagLayout());
+            this.settings = settings;
+            this.players = players;
+            setOpaque(false);
+            add(settings);
+            add(players);
+        }
+        private boolean wide(int width) {
+            return width >= settings.getMinimumSize().width + players.getMinimumSize().width + 16;
+        }
+        @Override public Dimension getMinimumSize() {
+            Dimension a = settings.getMinimumSize(), b = players.getMinimumSize();
+            return new Dimension(Math.max(a.width, b.width), a.height + b.height + 12);
+        }
+        @Override public Dimension getPreferredSize() {
+            Dimension a = settings.getPreferredSize(), b = players.getPreferredSize();
+            int width = getParent() == null ? 0 : getParent().getWidth();
+            if (width > 0 && !wide(width)) return new Dimension(Math.max(a.width,b.width),a.height+b.height+12);
+            return new Dimension(a.width+b.width+16,Math.max(a.height,b.height));
+        }
+        @Override public void doLayout() {
+            boolean side = wide(getWidth());
+            GridBagLayout layout = (GridBagLayout)getLayout();
+            GridBagConstraints c = new GridBagConstraints();
+            c.gridx=0; c.gridy=0; c.weightx=side ? .38 : 1; c.fill=GridBagConstraints.HORIZONTAL;
+            c.anchor=GridBagConstraints.NORTH; c.weighty=side ? 1 : 0;
+            c.insets=side ? new Insets(0,0,0,8) : new Insets(0,0,12,0);
+            layout.setConstraints(settings,c);
+            c.gridx=side ? 1:0; c.gridy=side ? 0:1; c.weightx=side ? .62 : 1;
+            c.weighty=1; c.insets=side ? new Insets(0,8,0,0) : new Insets(0,0,0,0);
+            layout.setConstraints(players,c);
+            super.doLayout();
+        }
     }
 
     private JPanel createFooter() {
@@ -386,30 +452,21 @@ public class GameSetupView extends JPanel {
         footer.setOpaque(false);
 
         startButton = new JButton("START GAME");
-        startButton.setFont(
-                new Font(Font.SANS_SERIF, Font.BOLD, 17));
-        startButton.setForeground(BACKGROUND);
-        startButton.setBackground(GOLD);
-        startButton.setOpaque(true);
-        startButton.setFocusPainted(false);
-        startButton.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(
-                        new Color(255, 219, 153), 2),
-                BorderFactory.createEmptyBorder(12, 38, 12, 38)));
+        NavigationButtonStyle.primary(startButton);
         startButton.setToolTipText(
                 "Start a game with the selected settings.");
 
         JPanel actionPanel = new JPanel(
-                new FlowLayout(FlowLayout.CENTER, 12, 0));
+                new GridLayout(1, 2, 10, 6));
         actionPanel.setOpaque(false);
         backButton = new JButton("BACK");
-        NavigationButtonStyle.apply(backButton);
+        NavigationButtonStyle.shell(backButton);
+        NavigationButtonStyle.shell(accessibility);
         accessibility.setVisible(false);
         actionPanel.add(accessibility);
         actionPanel.add(backButton);
-        actionPanel.add(startButton);
-
-        footer.add(actionPanel, BorderLayout.CENTER);
+        footer.add(actionPanel, BorderLayout.NORTH);
+        footer.add(startButton, BorderLayout.CENTER);
 
         return footer;
     }
@@ -459,25 +516,23 @@ public class GameSetupView extends JPanel {
             JTextField nameField = new JTextField(savedNames.get(i), 16);
             nameField.setFont(
                     new Font(Font.SANS_SERIF, Font.PLAIN, 15));
-            nameField.setBackground(FIELD);
-            nameField.setForeground(TEXT);
-            nameField.setCaretColor(TEXT);
-            nameField.setBorder(BorderFactory.createCompoundBorder(
-                    BorderFactory.createLineBorder(
-                            UiTheme.FIELD_BORDER),
-                    BorderFactory.createEmptyBorder(7, 10, 7, 10)));
-            nameField.setPreferredSize(new Dimension(240, 38));
-            nameField.setMinimumSize(new Dimension(70, 38));
+            NavigationButtonStyle.field(nameField);
+            nameField.setMinimumSize(new Dimension(100, 38));
             nameField.getAccessibleContext().setAccessibleName(
                     "Player " + (i + 1) + " name");
 
             JComboBox<PlayerColor> colorSelector =
-                    new JComboBox<>(availableColors);
+                    new JComboBox<>(availableColors) {
+                        @Override public Dimension getPreferredSize() {
+                            Dimension natural = super.getPreferredSize();
+                            return new Dimension(Math.max(150, natural.width), Math.max(38, natural.height));
+                        }
+                        @Override public Dimension getMinimumSize() { return getPreferredSize(); }
+                    };
 
             styleComboBox(colorSelector);
             colorSelector.setSelectedItem(savedColors.get(i));
             colorSelector.setRenderer(new PlayerColorRenderer());
-            colorSelector.setMinimumSize(new Dimension(145, 38));
             colorSelector.getAccessibleContext().setAccessibleName(
                     "Player " + (i + 1) + " color");
 
@@ -506,8 +561,7 @@ public class GameSetupView extends JPanel {
                 BorderFactory.createEmptyBorder(12, 14, 12, 14));
 
         JLabel playerLabel = createLabel(
-                "P" + playerNumber, 19, Font.BOLD, GOLD);
-        playerLabel.setPreferredSize(new Dimension(40, 40));
+                "Player " + playerNumber, 17, Font.BOLD, TEXT);
         playerLabel.setHorizontalAlignment(SwingConstants.CENTER);
 
         JPanel fields = new JPanel(new GridBagLayout());
@@ -531,7 +585,7 @@ public class GameSetupView extends JPanel {
                 createLabeledField("COLOR", colorSelector),
                 constraints);
 
-        card.add(playerLabel, BorderLayout.WEST);
+        card.add(playerLabel, BorderLayout.NORTH);
         card.add(fields, BorderLayout.CENTER);
         if (sessionMode) card.add(seats.get(playerNumber - 1).controls(), BorderLayout.SOUTH);
 
@@ -559,8 +613,7 @@ public class GameSetupView extends JPanel {
                 new Font(Font.SANS_SERIF, Font.BOLD, 14));
         comboBox.setBackground(FIELD);
         comboBox.setForeground(TEXT);
-        comboBox.setPreferredSize(new Dimension(150, 38));
-        comboBox.setMinimumSize(new Dimension(110, 38));
+        comboBox.setMinimumSize(new Dimension(95, 38));
         comboBox.setMaximumRowCount(4);
     }
 
@@ -657,6 +710,7 @@ public class GameSetupView extends JPanel {
         startButton.setEnabled(!busy);
         playerCountComboBox.setEnabled(!busy);
         difficultyComboBox.setEnabled(!busy);
+        setupChoices.forEach(choice -> choice.setEnabled(!busy));
         nameFields.forEach(field -> field.setEnabled(!busy));
         colorSelectors.forEach(field -> field.setEnabled(!busy));
     }
@@ -741,11 +795,10 @@ public class GameSetupView extends JPanel {
      */
     private static final class RoundedPanel extends JPanel {
 
-        private final Color fillColor;
         private Color accentColor;
 
         private RoundedPanel(Color fillColor, Color accentColor) {
-            this.fillColor = fillColor;
+            setBackground(fillColor);
             this.accentColor = accentColor;
             setOpaque(false);
         }
@@ -767,14 +820,14 @@ public class GameSetupView extends JPanel {
                         RenderingHints.VALUE_ANTIALIAS_ON);
 
                 g.setPaint(new GradientPaint(
-                        0, 0, fillColor.brighter(),
-                        0, getHeight(), fillColor));
+                        0, 0, Color.BLACK.equals(getBackground()) ? Color.BLACK : getBackground().brighter(),
+                        0, getHeight(), getBackground()));
 
                 g.fillRoundRect(
                         1, 1, getWidth() - 3, getHeight() - 3,
                         20, 20);
 
-                g.setColor(accentColor);
+                g.setColor(Color.BLACK.equals(getBackground()) ? Color.WHITE : accentColor);
                 g.setStroke(new BasicStroke(1.5f));
                 g.drawRoundRect(
                         1, 1, getWidth() - 3, getHeight() - 3,

@@ -512,8 +512,8 @@ public final class TournamentPanel extends JPanel {
     }
 
     private void applyAppearance() {
-        Color bg = access.highContrast() ? Color.BLACK : GameGuidePanel.BACKGROUND;
-        Color fg = access.highContrast() ? Color.WHITE : GameGuidePanel.TEXT;
+        Color bg = access.highContrast() ? Color.BLACK : NavigationButtonStyle.BACKGROUND;
+        Color fg = access.highContrast() ? Color.WHITE : NavigationButtonStyle.TEXT;
         setBackground(bg);
         scroll.getViewport().setBackground(bg);
         style(content, bg, fg);
@@ -533,30 +533,31 @@ public final class TournamentPanel extends JPanel {
                 label.setFont(new Font(Font.SANS_SERIF, bold ? Font.BOLD : Font.PLAIN, size * access.textPercent() / 100));
                 label.setForeground(fg);
             } else if (c instanceof JButton button) {
-                button.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 13 * access.textPercent() / 100));
-                button.setBackground(access.highContrast() ? Color.BLACK : GameGuidePanel.SURFACE);
-                button.setForeground(fg);
-                button.setOpaque(true);
-                button.setBorder(BorderFactory.createCompoundBorder(
-                        BorderFactory.createLineBorder(access.highContrast() ? Color.WHITE : GameGuidePanel.BORDER),
-                        BorderFactory.createEmptyBorder(8, 10, 8, 10)));
+                if (button == create || button == play || button == startOnline || button == openRoom)
+                    NavigationButtonStyle.primary(button);
+                else NavigationButtonStyle.shell(button);
+                button.setFont(button.getFont().deriveFont(14f * access.textPercent() / 100));
+                if (access.highContrast()) {
+                    button.setBackground(Color.BLACK);
+                    button.setForeground(Color.WHITE);
+                }
             } else if (c instanceof JPanel panel) {
                 panel.setBackground(bg);
                 if (Boolean.TRUE.equals(panel.getClientProperty("matchCard"))) {
                     panel.setOpaque(true);
-                    panel.setBackground(access.highContrast() ? Color.BLACK : GameGuidePanel.CARD);
-                    Color borderColor = Boolean.TRUE.equals(panel.getClientProperty("currentMatch"))
-                            ? GameGuidePanel.GOLD : access.highContrast() ? Color.WHITE : GameGuidePanel.BORDER;
+                    panel.setBackground(access.highContrast() ? Color.BLACK : NavigationButtonStyle.CARD);
+                    Color borderColor = access.highContrast() ? Color.WHITE : Boolean.TRUE.equals(panel.getClientProperty("currentMatch"))
+                            ? NavigationButtonStyle.BLUE : NavigationButtonStyle.BORDER;
                     panel.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(borderColor, 2),
                             BorderFactory.createEmptyBorder(9, 10, 4, 10)));
                 }
             } else if (c == profiles || c == difficulty || c == saved) {
                 c.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14 * access.textPercent() / 100));
                 c.setForeground(fg);
-                c.setBackground(access.highContrast() ? Color.BLACK : GameGuidePanel.SURFACE);
+                c.setBackground(access.highContrast() ? Color.BLACK : NavigationButtonStyle.SURFACE);
                 if (c == profiles) {
-                    profiles.setSelectionBackground(access.highContrast() ? Color.WHITE : GameGuidePanel.GOLD);
-                    profiles.setSelectionForeground(Color.BLACK);
+                    profiles.setSelectionBackground(access.highContrast() ? Color.WHITE : NavigationButtonStyle.BLUE);
+                    profiles.setSelectionForeground(access.highContrast() ? Color.BLACK : Color.WHITE);
                 }
             }
         }

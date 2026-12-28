@@ -45,7 +45,7 @@ public final class GameFeedbackPanel extends JPanel {
 
     public GameFeedbackPanel() {
         super(new BorderLayout(8, 8));
-        setBackground(GameGuidePanel.BACKGROUND);
+        setBackground(NavigationButtonStyle.BACKGROUND);
         setBorder(BorderFactory.createEmptyBorder(10, 12, 10, 12));
         getAccessibleContext().setAccessibleName("Game feedback and ranking");
         JPanel header = new JPanel();
@@ -70,12 +70,13 @@ public final class GameFeedbackPanel extends JPanel {
             }
         });
         scroll.setBorder(BorderFactory.createEmptyBorder());
-        scroll.getViewport().setBackground(GameGuidePanel.BACKGROUND);
+        scroll.getViewport().setBackground(NavigationButtonStyle.BACKGROUND);
         add(scroll, BorderLayout.CENTER);
         JPanel actions = new JPanel(new GridLayout(0, 1, 0, 4));
         actions.setOpaque(false);
         for (JButton button : List.of(replay, report, back)) {
-            NavigationButtonStyle.apply(button);
+            if (button == replay) NavigationButtonStyle.primary(button);
+            else NavigationButtonStyle.shell(button);
             button.addFocusListener(new java.awt.event.FocusAdapter() {
                 @Override public void focusGained(java.awt.event.FocusEvent event) {
                     content.scrollRectToVisible(SwingUtilities.convertRectangle(button.getParent(),
@@ -85,7 +86,7 @@ public final class GameFeedbackPanel extends JPanel {
             actions.add(button);
         }
         replay.addActionListener(e -> { if (replay.isEnabled() && replayAction != null) replayAction.run(); });
-        report.addActionListener(e -> { if (report.isEnabled() && reportAction != null) reportAction.run(); });
+        report.addActionListener(e -> { if (report.isEnabled() && canOpenReport()) reportAction.run(); });
         back.addActionListener(e -> { if (back.isEnabled() && returnAction != null) returnAction.run(); });
         content.add(actions, BorderLayout.SOUTH);
         updateActions();
@@ -156,12 +157,12 @@ public final class GameFeedbackPanel extends JPanel {
                             profile.highContrast())));
             step.setIconTextGap(12);
             step.setFont(step.getFont().deriveFont(step.getFont().getSize2D() * profile.textPercent() / 100f));
-            step.setForeground(profile.highContrast() ? Color.WHITE : i == 0 ? GameGuidePanel.GOLD : GameGuidePanel.TEXT);
-            step.setBackground(profile.highContrast() ? Color.BLACK : GameGuidePanel.SURFACE);
+            step.setForeground(profile.highContrast() ? Color.WHITE : NavigationButtonStyle.TEXT);
+            step.setBackground(profile.highContrast() ? Color.BLACK : i == 0 ? NavigationButtonStyle.GOLD : NavigationButtonStyle.CARD);
             step.setOpaque(true);
             step.setToolTipText(text);
             step.setBorder(BorderFactory.createCompoundBorder(
-                    BorderFactory.createMatteBorder(0, 4, 0, 0, step.getForeground()),
+                    BorderFactory.createMatteBorder(0, 5, 0, 0, profile.highContrast() ? Color.WHITE : seatColor(color)),
                     BorderFactory.createEmptyBorder(8, 12, 8, 12)));
             podium.add(step);
         }
@@ -174,9 +175,9 @@ public final class GameFeedbackPanel extends JPanel {
         long started = System.nanoTime();
         celebration = new Timer(32, event -> {
             double progress = Math.min(1.0, (System.nanoTime() - started) / 550_000_000.0);
-            Color base = GameGuidePanel.SURFACE;
+            Color base = NavigationButtonStyle.GOLD;
             int lift = (int) (24 * Math.sin(Math.PI * progress));
-            first.setBackground(new Color(base.getRed() + lift, base.getGreen() + lift, base.getBlue()));
+            first.setBackground(new Color(Math.min(255, base.getRed() + lift), Math.min(255, base.getGreen() + lift), base.getBlue()));
             if (progress >= 1) stopCelebration();
         });
         celebration.start();
@@ -212,10 +213,19 @@ public final class GameFeedbackPanel extends JPanel {
     private void addRow(String text, boolean winner) {
         JLabel row = label(text, winner ? 20 : 15, winner ? Font.BOLD : Font.PLAIN);
         row.setFont(row.getFont().deriveFont(row.getFont().getSize2D() * profile.textPercent() / 100f));
-        row.setForeground(profile.highContrast() ? Color.WHITE : winner ? GameGuidePanel.GOLD : GameGuidePanel.TEXT);
+        row.setForeground(profile.highContrast() ? Color.WHITE : NavigationButtonStyle.TEXT);
         row.setBorder(BorderFactory.createEmptyBorder(7, 8, 7, 8));
         row.setToolTipText(text);
         ranking.add(row);
+    }
+
+    private static Color seatColor(PlayerColor color) {
+        return switch (color) {
+            case RED -> new Color(0xB63843);
+            case BLUE -> new Color(0x245B9A);
+            case GREEN -> new Color(0x26784A);
+            case YELLOW -> new Color(0xB48A1F);
+        };
     }
 
     private String playerName(PlayerColor color) {
@@ -233,20 +243,21 @@ public final class GameFeedbackPanel extends JPanel {
         status.setFont(status.getFont().deriveFont(20f * value.textPercent() / 100));
         duration.setFont(duration.getFont().deriveFont(14f * value.textPercent() / 100));
         saveStatus.setFont(saveStatus.getFont().deriveFont(13f * value.textPercent() / 100));
-        Color background = value.highContrast() ? Color.BLACK : GameGuidePanel.BACKGROUND;
+        Color background = value.highContrast() ? Color.BLACK : NavigationButtonStyle.BACKGROUND;
         for (JButton button : List.of(replay, report, back)) {
             button.setFont(button.getFont().deriveFont(14f * value.textPercent() / 100));
             // The navigation border already draws a white outline and a double
             // keyboard-focus outline when the button background is black.
-            button.setBackground(value.highContrast() ? Color.BLACK : GameGuidePanel.SURFACE);
-            button.setForeground(value.highContrast() ? Color.WHITE : GameGuidePanel.TEXT);
+            button.setBackground(value.highContrast() ? Color.BLACK : button == replay ? NavigationButtonStyle.GOLD : NavigationButtonStyle.SURFACE);
+            button.setForeground(value.highContrast() ? Color.WHITE : NavigationButtonStyle.TEXT);
         }
         setBackground(background);
         scroll.setBackground(background);
         scroll.getViewport().setBackground(background);
-        duration.setForeground(value.highContrast() ? Color.WHITE : GameGuidePanel.TEXT);
-        saveStatus.setForeground(value.highContrast() ? Color.WHITE : GameGuidePanel.TEXT);
-        status.setForeground(value.highContrast() ? Color.WHITE : GameGuidePanel.GOLD);
+        duration.setForeground(value.highContrast() ? Color.WHITE : NavigationButtonStyle.TEXT);
+        saveStatus.setForeground(value.highContrast() ? Color.WHITE : saveState == SaveState.FAILED ? NavigationButtonStyle.ERROR
+                : saveState == SaveState.CONFIRMED ? NavigationButtonStyle.SUCCESS : NavigationButtonStyle.TEXT);
+        status.setForeground(value.highContrast() ? Color.WHITE : NavigationButtonStyle.PURPLE);
         renderRanking();
         revalidate(); repaint();
     }
@@ -296,6 +307,8 @@ public final class GameFeedbackPanel extends JPanel {
         // still transition through PENDING on retry before it is confirmed.
         if (saveState == SaveState.CONFIRMED) return;
         saveState = next;
+        saveStatus.setForeground(profile.highContrast() ? Color.WHITE : next == SaveState.FAILED ? NavigationButtonStyle.ERROR
+                : next == SaveState.CONFIRMED ? NavigationButtonStyle.SUCCESS : NavigationButtonStyle.TEXT);
         saveStatus.setText(message);
         saveStatus.setToolTipText(message);
         updateActions();
@@ -326,6 +339,11 @@ public final class GameFeedbackPanel extends JPanel {
         return current != null && (current.abandoned() || current.phase() == TurnPhase.GAME_FINISHED);
     }
 
+    private boolean canOpenReport() {
+        return current != null && current.players().stream().anyMatch(player -> player.kind() == PlayerKind.HUMAN)
+                && (!terminal() || saveState == SaveState.CONFIRMED) && reportAction != null;
+    }
+
     private void updateActions() {
         boolean finished = terminal();
         boolean confirmed = saveState == SaveState.CONFIRMED;
@@ -333,7 +351,7 @@ public final class GameFeedbackPanel extends JPanel {
         replay.setEnabled(finished && confirmed && replayAction != null);
         // During a final save the learning report must not navigate to
         // partially persisted data. Active-session behavior is unchanged.
-        report.setEnabled(current != null && (!finished || confirmed) && reportAction != null);
+        report.setEnabled(canOpenReport());
         back.setText(retry ? "Retry save" : "Return");
         back.setToolTipText(retry ? "Retry saving this result before returning."
                 : finished && !confirmed ? "Wait for the final save to finish." : null);
@@ -355,7 +373,7 @@ public final class GameFeedbackPanel extends JPanel {
         JLabel result = new WrappingLabel(text);
         result.putClientProperty("html.disable", Boolean.TRUE);
         result.setFont(new Font(Font.SANS_SERIF, style, size));
-        result.setForeground(GameGuidePanel.TEXT);
+        result.setForeground(NavigationButtonStyle.TEXT);
         result.setAlignmentX(LEFT_ALIGNMENT);
         return result;
     }

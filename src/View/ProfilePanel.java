@@ -107,6 +107,11 @@ public final class ProfilePanel extends JPanel {
                 return label;
             }
         });
+        JLabel heading = new JLabel("Player profile");
+        heading.setFont(heading.getFont().deriveFont(Font.BOLD, 24f));
+        heading.setName("profileHeading");
+        content.add(heading);
+        content.add(Box.createVerticalStrut(10));
         content.add(labeled("Profile", selector));
         content.add(labeled("Name", name));
 
@@ -116,8 +121,8 @@ public final class ProfilePanel extends JPanel {
             button.setName("avatar:" + id);
             button.setContentAreaFilled(false);
             button.setOpaque(true);
-            button.setBackground(UiTheme.SURFACE);
-            button.setForeground(UiTheme.TEXT);
+            button.setBackground(NavigationButtonStyle.SURFACE);
+            button.setForeground(NavigationButtonStyle.TEXT);
             button.setFont(button.getFont().deriveFont((float) UiTheme.BODY));
             button.setDisabledIcon(button.getIcon());
             button.setBorder(new AvatarBorder());
@@ -215,7 +220,7 @@ public final class ProfilePanel extends JPanel {
             Graphics2D copy = (Graphics2D) g.create();
             try {
                 copy.setColor(Color.BLACK.equals(c.getBackground()) ? Color.WHITE
-                        : selected || c.isFocusOwner() ? UiTheme.GOLD : UiTheme.FIELD_BORDER);
+                        : selected || c.isFocusOwner() ? NavigationButtonStyle.GOLD : NavigationButtonStyle.FIELD_BORDER);
                 copy.setStroke(new BasicStroke(selected ? 3 : 1));
                 copy.drawRoundRect(x+2, y+2, w-5, h-5, 16, 16);
                 if (selected) copy.fillOval(x+8, y+8, 8, 8);
@@ -241,7 +246,7 @@ public final class ProfilePanel extends JPanel {
 
     private static JPanel section(String title, JComponent content) {
         JPanel panel = new JPanel(new BorderLayout(8, 6));
-        panel.setBorder(BorderFactory.createTitledBorder(title));
+        panel.setBorder(BorderFactory.createTitledBorder(NavigationButtonStyle.cardBorder(8), title));
         panel.add(content, BorderLayout.CENTER);
         panel.setAlignmentX(Component.LEFT_ALIGNMENT);
         return panel;
@@ -360,7 +365,7 @@ public final class ProfilePanel extends JPanel {
                 card.add(title, BorderLayout.NORTH);
                 card.add(description, BorderLayout.CENTER);
                 card.add(new JLabel("Earned: " + award.earnedAt().toString().substring(0, 10)), BorderLayout.SOUTH);
-                card.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(UiTheme.BORDER),
+                card.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(NavigationButtonStyle.BORDER),
                         BorderFactory.createEmptyBorder(12, 12, 12, 12)));
                 card.setAlignmentX(Component.LEFT_ALIGNMENT);
                 achievements.add(card);
@@ -474,27 +479,24 @@ public final class ProfilePanel extends JPanel {
         if (component instanceof JComponent control) {
             if (control.getClientProperty("profile.baseStyle") == null) {
                 if (control instanceof JButton action) {
-                    NavigationButtonStyle.apply(action);
-                    if (action == save) {
-                        action.setBackground(UiTheme.GOLD);
-                        action.setForeground(UiTheme.BACKGROUND);
-                    }
+                    if (action == save) NavigationButtonStyle.primary(action);
+                    else if (action == delete) NavigationButtonStyle.danger(action);
+                    else NavigationButtonStyle.shell(action);
                 } else if (control instanceof JPanel || control instanceof JViewport
                         || control instanceof JLabel || control instanceof JTextArea) {
-                    control.setBackground(control.getParent() == achievements ? UiTheme.SURFACE : UiTheme.CARD);
-                    control.setForeground(UiTheme.TEXT);
-                    control.setFont(control.getFont().deriveFont((float) UiTheme.BODY));
+                    control.setBackground(control == this || control instanceof JViewport ? NavigationButtonStyle.BACKGROUND
+                            : control.getParent() == achievements ? NavigationButtonStyle.SURFACE : NavigationButtonStyle.CARD);
+                    control.setForeground(NavigationButtonStyle.TEXT);
+                    control.setFont(control.getFont().deriveFont("profileHeading".equals(control.getName()) ? 24f : (float) UiTheme.BODY));
                 } else if (control instanceof JTextField field) {
-                    field.setForeground(UiTheme.TEXT);
-                    field.setBackground(UiTheme.INPUT);
-                    field.setCaretColor(UiTheme.TEXT);
-                    field.setDisabledTextColor(UiTheme.DISABLED);
+                    NavigationButtonStyle.field(field);
                     field.setFont(field.getFont().deriveFont((float) UiTheme.BODY));
                 }
+                if (control instanceof JComboBox<?> combo) NavigationButtonStyle.combo(combo);
                 TitledBorder title = control.getBorder() instanceof TitledBorder t ? t : null;
                 control.putClientProperty("profile.baseStyle", new BaseStyle(control.getFont(),
                         title, title == null ? null : title.getTitleFont(),
-                        title == null ? null : UiTheme.GOLD));
+                        title == null ? null : NavigationButtonStyle.PURPLE));
             }
             BaseStyle base = (BaseStyle) control.getClientProperty("profile.baseStyle");
             float factor = accessProfile.textPercent() / 100f;

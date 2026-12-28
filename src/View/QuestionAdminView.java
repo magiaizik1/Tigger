@@ -10,7 +10,7 @@ import java.util.Optional;
 import javax.swing.*;
 import javax.swing.table.DefaultTableModel;
 import javax.swing.table.DefaultTableCellRenderer;
-import static View.GameGuidePanel.*;
+import static View.NavigationButtonStyle.*;
 import java.awt.*;
 import java.util.List;
 import java.util.ArrayList;
@@ -38,7 +38,7 @@ public class QuestionAdminView extends JPanel {
     private final JButton deleteButton = new JButton("Delete");
     private final JButton clearButton = new JButton("New / Clear");
     private final JButton logoutButton = new JButton("Logout");
-    private final JLabel statusLabel = new JLabel(" ");
+    private final ContrastStatusLabel statusLabel = new ContrastStatusLabel();
     private final JTabbedPane tabs = new JTabbedPane();
     private final JPanel management = panel(new BorderLayout(0, 8));
     private final JComboBox<String> filterTopic = new JComboBox<>();
@@ -62,9 +62,9 @@ public class QuestionAdminView extends JPanel {
         JPanel header = panel(new BorderLayout(12, 0));
         JLabel title = new JLabel("Question Management");
         title.setFont(title.getFont().deriveFont(Font.BOLD, 24f));
-        title.setForeground(GOLD);
+        title.setForeground(PURPLE);
         header.add(title, BorderLayout.CENTER);
-        NavigationButtonStyle.apply(logoutButton);
+        NavigationButtonStyle.shell(logoutButton);
         header.add(logoutButton, BorderLayout.EAST);
         add(header, BorderLayout.NORTH);
 
@@ -73,19 +73,29 @@ public class QuestionAdminView extends JPanel {
         questionsTable.setIntercellSpacing(new Dimension(0, 1));
         questionsTable.setBackground(CARD);
         questionsTable.setForeground(TEXT);
-        questionsTable.setSelectionBackground(new Color(63, 91, 136));
-        questionsTable.setSelectionForeground(Color.WHITE);
+        NavigationButtonStyle.table(questionsTable);
         questionsTable.getAccessibleContext().setAccessibleName("Question bank");
         var tableHeader = questionsTable.getTableHeader();
-        tableHeader.setBackground(SURFACE);
-        tableHeader.setForeground(TEXT);
+        tableHeader.setBackground(PURPLE);
+        tableHeader.setForeground(Color.WHITE);
         tableHeader.setFont(tableHeader.getFont().deriveFont(Font.BOLD));
         tableHeader.setPreferredSize(new Dimension(0, 32));
+        int[] widths = {58, 400, 120, 220, 220, 220, 220, 230, 240};
+        float baseTableFont = questionsTable.getFont().getSize2D();
+        questionsTable.addPropertyChangeListener("font", event -> {
+            float scale = questionsTable.getFont().getSize2D() / baseTableFont;
+            for (int i = 0; i < questionsTable.getColumnCount(); i++) {
+                var column = questionsTable.getColumnModel().getColumn(i);
+                column.setPreferredWidth(Math.round(widths[column.getModelIndex()] * scale));
+            }
+            int h = questionsTable.getFontMetrics(questionsTable.getFont()).getHeight();
+            questionsTable.setRowHeight(Math.max(34, h+10));
+            tableHeader.setPreferredSize(new Dimension(0, Math.max(32, h+10)));
+        });
         questionsTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         installLiteralCellRenderer();
         questionsTable.setRowSorter(sorter);
         questionsTable.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
-        int[] widths = {58, 400, 120, 220, 220, 220, 220, 230, 240};
         for (int i = 0; i < widths.length; i++)
             questionsTable.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
         questionsTable.getSelectionModel().addListSelectionListener(e -> {
@@ -126,18 +136,18 @@ public class QuestionAdminView extends JPanel {
 
         JPanel footer = panel(new BorderLayout(0, 7));
         JPanel actions = panel(new GridLayout(1, 3, 8, 0));
-        styleButton(addButton, GOLD, BACKGROUND);
-        styleButton(updateButton, GOLD, BACKGROUND);
-        styleButton(deleteButton, new Color(109, 42, 57), Color.WHITE);
+        NavigationButtonStyle.primary(addButton);
+        NavigationButtonStyle.primary(updateButton);
+        NavigationButtonStyle.danger(deleteButton);
         actions.add(addButton);
         actions.add(updateButton);
         actions.add(deleteButton);
-        styleButton(clearButton, SURFACE, TEXT);
+        NavigationButtonStyle.shell(clearButton);
         JPanel commandRow = panel(new BorderLayout(20, 0));
         commandRow.add(clearButton, BorderLayout.WEST);
         commandRow.add(actions, BorderLayout.CENTER);
         footer.add(commandRow, BorderLayout.NORTH);
-        statusLabel.setForeground(MUTED);
+        statusLabel.setStatusForeground(MUTED);
         statusLabel.putClientProperty("html.disable", Boolean.TRUE);
         footer.add(statusLabel, BorderLayout.SOUTH);
         management.add(footer, BorderLayout.SOUTH);
@@ -159,19 +169,14 @@ public class QuestionAdminView extends JPanel {
         return panel;
     }
 
-    private static void styleButton(JButton button, Color background, Color foreground) {
-        button.setOpaque(true);
-        button.setFocusPainted(true);
-        button.setBackground(background);
-        button.setForeground(foreground);
-        button.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(BORDER), BorderFactory.createEmptyBorder(9, 15, 9, 15)));
-    }
-
     private JPanel createEditor() {
         JPanel form = new JPanel(new GridBagLayout());
         form.setBackground(CARD);
         form.setBorder(BorderFactory.createEmptyBorder(6, 10, 6, 10));
+        NavigationButtonStyle.field(questionText);
+        NavigationButtonStyle.combo(difficultyBox);
+        NavigationButtonStyle.combo(filterLevel);
+        NavigationButtonStyle.combo(filterTopic);
         questionText.setLineWrap(true);
         questionText.setWrapStyleWord(true);
         questionText.setMargin(new Insets(5, 7, 5, 7));
@@ -198,6 +203,7 @@ public class QuestionAdminView extends JPanel {
             choice.setActionCommand(Integer.toString(i));
             choice.getAccessibleContext().setAccessibleName("Mark " + name + " as correct");
             correctAnswerGroup.add(choice);
+            NavigationButtonStyle.field(answerFields[i]);
             JPanel row = new JPanel(new BorderLayout(8, 0));
             row.add(field, BorderLayout.CENTER);
             row.add(choice, BorderLayout.EAST);
@@ -208,13 +214,14 @@ public class QuestionAdminView extends JPanel {
         return form;
     }
 
-    private static void styleAnswer(JPanel row, JRadioButton choice) {
+    private void styleAnswer(JPanel row, JRadioButton choice) {
         boolean selected = choice.isSelected();
-        row.setBackground(selected ? new Color(26, 79, 66) : SURFACE);
+        boolean contrast = Color.BLACK.equals(QuestionAdminView.this.getBackground());
+        row.setBackground(contrast ? Color.BLACK : selected ? new Color(0xD6EFDF) : SURFACE);
         row.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(selected ? new Color(108, 220, 176) : BORDER),
+                BorderFactory.createLineBorder(contrast ? Color.WHITE : selected ? SUCCESS : BORDER),
                 BorderFactory.createEmptyBorder(3, 4, 3, 4)));
-        choice.setForeground(selected ? Color.WHITE : MUTED);
+        choice.setForeground(contrast ? Color.WHITE : selected ? SUCCESS : MUTED);
         choice.setFont(choice.getFont().deriveFont(selected ? Font.BOLD : Font.PLAIN));
     }
 
@@ -225,8 +232,9 @@ public class QuestionAdminView extends JPanel {
                 super.getTableCellRendererComponent(table, value, selected, focused, row, column);
                 boolean correct = table.convertColumnIndexToModel(column) == 7;
                 if (!selected) {
-                    setBackground(row % 2 == 0 ? CARD : SURFACE);
-                    setForeground(correct ? GOLD : TEXT);
+                    boolean contrast = Color.BLACK.equals(table.getBackground());
+                    setBackground(contrast ? Color.BLACK : row % 2 == 0 ? CARD : SURFACE);
+                    setForeground(contrast ? Color.WHITE : correct ? SUCCESS : TEXT);
                 }
                 setFont(table.getFont().deriveFont(correct ? Font.BOLD : Font.PLAIN));
                 if (!focused) setBorder(BorderFactory.createEmptyBorder(0, 8, 0, 8));
@@ -302,13 +310,13 @@ public class QuestionAdminView extends JPanel {
         questionBankAvailable = true;
         updateButtons();
         statusLabel.setToolTipText(null);
-        statusLabel.setForeground(MUTED);
+        statusLabel.setStatusForeground(MUTED);
         statusLabel.setText(this.questions.isEmpty() ? "No questions." : this.questions.size() + " questions.");
     }
 
-    public void showError(String message) { statusLabel.setForeground(new Color(255, 171, 177)); statusLabel.setText("Error: " + message); statusLabel.setToolTipText(message); }
-    public void showSuccess(String message) { statusLabel.setForeground(TEXT); statusLabel.setText(message); statusLabel.setToolTipText(message); }
-    public void showLoading() { statusLabel.setForeground(MUTED); statusLabel.setText("Loading questions..."); statusLabel.setToolTipText(null); }
+    public void showError(String message) { statusLabel.setStatusForeground(NavigationButtonStyle.ERROR); statusLabel.setText("Error: " + message); statusLabel.setToolTipText(message); }
+    public void showSuccess(String message) { statusLabel.setStatusForeground(TEXT); statusLabel.setText(message); statusLabel.setToolTipText(message); }
+    public void showLoading() { statusLabel.setStatusForeground(MUTED); statusLabel.setText("Loading questions..."); statusLabel.setToolTipText(null); }
     public void setBusy(boolean busy) {
         this.busy = busy;
         questionsTable.setEnabled(!busy);
