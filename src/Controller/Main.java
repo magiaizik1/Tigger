@@ -411,7 +411,7 @@ public final class Main {
         }
 
         DesktopBonus(QuestionRepository questions, GameHistoryRepository history, CourseCorpus corpus, Path root) {
-            this(questions, history, corpus, root, new TutorService(new OfflineTutorProvider(corpus)));
+            this(questions, history, corpus, root, new TutorService(Web.GroqTutorProvider.fromEnvironment(corpus)));
         }
 
         DesktopBonus(QuestionRepository questions, GameHistoryRepository history, CourseCorpus corpus, Path root,

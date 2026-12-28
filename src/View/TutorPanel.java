@@ -159,7 +159,9 @@ public final class TutorPanel extends JPanel {
         for (int i = 0; i < question.options().size(); i++) {
             transcript.append((i + 1) + ". " + question.options().get(i) + "\n");
         }
-        transcript.append("\nAsk about the question or the related course material.\n");
+        transcript.append("\nAsk about the question or the related course material.\n"
+                + "If AI is enabled, your question and recent conversation are sent to Groq. "
+                + "Do not include personal information.\n");
         transcript.setCaretPosition(0);
         refreshControls();
         prompt.requestFocusInWindow();

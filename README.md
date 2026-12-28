@@ -124,10 +124,37 @@ dice faces without animation.
 
 **Practice** uses selected course topics; **Tutorial** uses an isolated demo with
 Back and Skip controls; neither is a real ranked game. Tutor explanations follow
-confirmed answers and cite the bundled course corpus. The default offline tutor
-does not require an API key. Learning reports and achievements belong to the
+confirmed answers. The default offline tutor cites the bundled course corpus
+when it finds reviewed evidence and does not require an API key. Learning reports and achievements belong to the
 selected profile. Admin suggestions are drafts: an authenticated administrator
 must review/edit and explicitly approve them before they enter the question bank.
+
+### Optional AI Tutor (desktop and web)
+
+TIGGER can use Groq's hosted `openai/gpt-oss-120b` model without training or
+downloading a model. Create a key at <https://console.groq.com/keys> and set
+`GROQ_API_KEY` in the environment of the Java process **before** launching
+TIGGER. In Eclipse use **Run Configurations > Environment**. For the online
+edition, set it only on the server (for example, via the hosting platform's
+secret settings) and restart `WebLauncher`. Do not put the key in source files,
+browser JavaScript, build artifacts, command-line arguments, or Git. Keep it out
+of screenshots and shared run configurations.
+
+When enabled, post-answer tutoring sends the confirmed quiz question, options,
+correct answer, any matching reviewed rationale, the learner's message, and up
+to six recent conversation turns to Groq over HTTPS. Profile IDs, room tokens,
+and credentials are not included in the prompt. Do not enter personal data in
+the tutor. AI answers are labelled as generated and not verified against course
+sources; they never change scores, moves, or question-bank answers.
+
+Without a key, the tutor stays entirely offline. With a key, a timeout,
+unavailable service, invalid response, or rate limit falls back automatically
+to the reviewed local corpus. The API request has an eight-second deadline,
+at most two concurrent remote calls per provider, and a brief cooldown after
+failure. Restart without the environment variable to disable AI. Groq account
+quotas and billing depend on the selected plan; see
+<https://console.groq.com/docs/rate-limits>. The bundled offline tutor works
+without an account.
 
 In browser results, Replay requires a confirmed save for the exact finished game
 version. Navigate First/Previous/Next/Last and Back to results. Replay controls
@@ -268,7 +295,15 @@ MEDIUM and HARD require at least 30 valid questions and every required difficult
 EASY does not require the question bank. The runtime minimum is distinct from the
 submission requirement of at least 40 original questions. The bundled release
 seed currently includes 42 questions. Existing installations keep their saved
-questions; evaluate the release seed using an isolated fresh user-home directory.
+questions; on startup, exact unclassified rows from known historical bundled
+seed revisions are upgraded to reviewed current questions. The lookup resource
+`Model/legacy-question-variants.tsv` contains distinct changed eight-field rows
+from seed commits `08c5d0d`, `60292f6`, `5c70d14`, `b7048b2`, `796cafb`,
+`717b2db`, `1dc6fbb`, `815e1df`, and `08f03fe`. Each replacement requires
+matching ID, difficulty, text, all four options, correct index and empty
+classification/source metadata. Unrecognized edits, classified rows, custom
+questions and deleted IDs are preserved; do not reset the database to upgrade it.
+Evaluate the release seed using an isolated fresh user-home directory.
 The administrator policy warns before a change introduces or worsens a
 readiness deficit and requires explicit confirmation. If bank readiness changes
 before a mutation commits, the mutation is rejected and must be reviewed again.
@@ -387,7 +422,7 @@ $sources = @(Get-ChildItem src -Recurse -Filter '*.java' -File -ErrorAction Stop
     ForEach-Object { $_.FullName })
 & javac --release 21 -encoding UTF-8 -cp "lib/*" -d $build $sources
 if ($LASTEXITCODE -ne 0) { throw "Compilation failed" }
-$requiredResources = @('Model/questions.tsv', 'Model/corpus/passages.tsv',
+$requiredResources = @('Model/questions.tsv', 'Model/legacy-question-variants.tsv', 'Model/corpus/passages.tsv',
     'Model/corpus/explanations.tsv', 'Model/corpus/suggestions.tsv',
     'View/start-artwork.jpg', 'Web/static/index.html', 'Web/static/styles.css',
     'Web/static/api.js', 'Web/static/lobby.js', 'Web/static/game.js',
