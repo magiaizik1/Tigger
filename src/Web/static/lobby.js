@@ -234,7 +234,7 @@ export function renderLobby(root, roomSnapshot, myColor, {busy = false} = {}) {
     });
 }
 
-function lobbyEditor(doc, {profile, humans, lobby, title, onSubmit, busy = false, create = false}) {
+function lobbyEditor(doc, {humans, lobby, title, onSubmit, busy = false, create = false}) {
     const form = element(doc, 'form');
     form.className = 'lobby-config';
     form.append(element(doc, 'h3', title));
@@ -248,22 +248,18 @@ function lobbyEditor(doc, {profile, humans, lobby, title, onSubmit, busy = false
     }
     const bots = element(doc, 'fieldset');
     bots.append(element(doc, 'legend', 'Optional computer players'));
-    const controls = new Map();
-    const previous = new Map(lobby.bots.map(bot => [bot.color, bot]));
-    for (const candidate of COLORS) {
+    const botCount = select(doc, 'botCount', 'Number of computer players ', [0, 1, 2, 3], lobby.bots.length);
+    bots.append(botCount.row);
+    const drafts = [...lobby.bots];
+    const controls = Array.from({length: 3}, (_, index) => {
         const row = element(doc, 'div');
-        const label = element(doc, 'label');
-        const enabled = element(doc, 'input');
-        enabled.type = 'checkbox';
-        enabled.name = 'bot-' + candidate;
-        enabled.checked = previous.has(candidate);
-        label.append(enabled, doc.createTextNode('Bot ' + candidate));
-        const level = select(doc, 'level-' + candidate, 'Bot difficulty ', LEVELS,
-            previous.get(candidate)?.botLevel || 'MEDIUM');
-        row.append(label, level.row);
+        const name = element(doc, 'p');
+        const level = select(doc, 'level-' + (index + 1), 'Bot difficulty ', LEVELS,
+            drafts[index]?.botLevel || 'MEDIUM');
+        row.append(name, level.row);
         bots.append(row);
-        controls.set(candidate, {enabled, level: level.control});
-    }
+        return {row, name, level: level.control};
+    });
     form.append(bots);
     const note = status(doc);
     const submit = button(doc, create ? 'Create room' : 'Save room settings', 'save-settings', busy);
@@ -271,13 +267,38 @@ function lobbyEditor(doc, {profile, humans, lobby, title, onSubmit, busy = false
     form.append(note, submit);
 
     function currentHumans() { return create ? [color.control.value] : humans; }
+    function botName(index) { return drafts[index]?.name ?? 'Computer ' + (index + 1); }
+    function assignedColors(count) {
+        const used = new Set(currentHumans());
+        const assigned = Array.from({length: count}, (_, index) => {
+            const previous = drafts[index]?.color;
+            if (!COLORS.includes(previous) || used.has(previous)) return null;
+            used.add(previous);
+            return previous;
+        });
+        // Preserve existing bot colors where possible, then fill unused colors.
+        return assigned.map(candidate => {
+            if (candidate) return candidate;
+            const available = COLORS.find(value => !used.has(value));
+            used.add(available);
+            return available;
+        });
+    }
     function updateControls() {
-        for (const [candidate, pair] of controls) {
-            const occupied = currentHumans().includes(candidate);
-            if (occupied) pair.enabled.checked = false;
-            pair.enabled.disabled = busy || occupied;
-            pair.level.disabled = busy || occupied || !pair.enabled.checked;
-        }
+        const max = Math.max(0, Math.min(3, Number(seats.control.value) - currentHumans().length));
+        for (const option of botCount.control.children) option.disabled = Number(option.value) > max;
+        if (Number(botCount.control.value) > max) botCount.control.value = String(max);
+        botCount.control.disabled = busy || max === 0;
+        const count = Number(botCount.control.value);
+        const assigned = assignedColors(count);
+        controls.forEach(({row, name, level}, index) => {
+            row.hidden = index >= count;
+            level.disabled = busy || row.hidden;
+            if (!row.hidden) {
+                name.textContent = botName(index) + ' · ' + assigned[index] + ' (automatic)';
+                level.setAttribute('aria-label', botName(index) + ' difficulty');
+            }
+        });
     }
     color?.control.addEventListener('change', updateControls);
     form.addEventListener('change', updateControls);
@@ -287,24 +308,29 @@ function lobbyEditor(doc, {profile, humans, lobby, title, onSubmit, busy = false
         if (busy || submit.disabled) return;
         try {
             const count = Number(seats.control.value);
-            const selected = [...controls].filter(([, pair]) => pair.enabled.checked);
-            if (![2, 3, 4].includes(count) || count < currentHumans().length + selected.length) {
+            const numberOfBots = Number(botCount.control.value);
+            if (![2, 3, 4].includes(count) || !Number.isInteger(numberOfBots)
+                    || numberOfBots < 0 || numberOfBots > 3
+                    || count < currentHumans().length + numberOfBots) {
                 throw new Error('Choose enough seats for the human and computer players.');
             }
+            const assigned = assignedColors(numberOfBots);
             if (!LEVELS.includes(difficulty.control.value)
-                    || selected.some(([candidate, pair]) =>
-                        currentHumans().includes(candidate) || !LEVELS.includes(pair.level.value))) {
+                    || currentHumans().some(candidate => !COLORS.includes(candidate))
+                    || assigned.some(candidate => !COLORS.includes(candidate))
+                    || controls.slice(0, numberOfBots).some(pair => !LEVELS.includes(pair.level.value))) {
                 throw new Error('Choose valid colors and difficulties.');
             }
             const spec = {
                 difficulty: difficulty.control.value, seatCount: count,
-                bots: selected.map(([candidate, pair]) => {
-                    const bot = previous.get(candidate) || {
-                        profileId: botId(), name: 'Bot ' + candidate, color: candidate,
-                        kind: 'BOT', preferredTopics: [], avatarId: profile.avatarId, tokenStyle: profile.tokenStyle
+                bots: assigned.map((candidate, index) => {
+                    const bot = drafts[index] || {
+                        profileId: botId(), name: botName(index), kind: 'BOT',
+                        preferredTopics: [], avatarId: 'default', tokenStyle: 'default'
                     };
-                    previous.set(candidate, bot);
-                    return {...bot, botLevel: pair.level.value};
+                    const updated = {...bot, color: candidate, botLevel: controls[index].level.value};
+                    drafts[index] = updated;
+                    return updated;
                 })
             };
             note.textContent = '';
@@ -440,7 +466,7 @@ export function mountLobby(root, api, onJoined, options = {}) {
                 'POST', {player: humanPlayer(profileSession.profile, color.control.value)}, profileSession.token)));
         });
         content.append(join, lobbyEditor(doc, {
-            profile, humans: [COLORS[0]], lobby: {difficulty: 'EASY', seatCount: 2, bots: []},
+            humans: [COLORS[0]], lobby: {difficulty: 'EASY', seatCount: 2, bots: []},
             title: 'Create a room', create: true, busy,
             onSubmit: (lobby, chosen) => {
                 if (busy || seat || !validProfile(profileSession)) return;
@@ -469,14 +495,13 @@ export function mountLobby(root, api, onJoined, options = {}) {
             announce(announcement);
         }
         const editable = canEditLobby(snapshot, seat.color);
-        const player = snapshot.players.find(p => p.color === seat.color);
         // Preserve an unsaved draft while readiness/presence updates arrive.
         const key = editable ? JSON.stringify([snapshot.code, snapshot.lobby, humanColors(snapshot)]) : '';
         if (key !== editorKey || (editable && !settings.children.length)) {
             editorKey = key;
             settings.replaceChildren();
             if (editable) settings.append(lobbyEditor(doc, {
-                profile: player, humans: humanColors(snapshot), lobby: snapshot.lobby,
+                humans: humanColors(snapshot), lobby: snapshot.lobby,
                 title: 'Host settings',
                 onSubmit: lobby => {
                     // Ignore even a detached editor's queued submit after a lock or room change.

@@ -171,8 +171,9 @@ test('create uses profile token, valid bot spec and stores only returned seat cr
     const editor = form(root, 'lobby-config');
     control(editor, 'seatCount').value = '3';
     control(editor, 'difficulty').value = 'HARD';
-    control(editor, 'bot-BLUE').checked = true;
-    control(editor, 'level-BLUE').value = 'HARD';
+    control(editor, 'botCount').value = '1';
+    assert.equal(control(editor, 'level-1').value, 'MEDIUM');
+    control(editor, 'level-1').value = 'HARD';
     editor.emit('change');
     editor.emit('submit');
     await flush();
@@ -185,10 +186,13 @@ test('create uses profile token, valid bot spec and stores only returned seat cr
     assert.equal(lobby.seatCount, 3);
     assert.equal(lobby.bots.length, 1);
     const bot = lobby.bots[0];
-    assert.equal(bot.color, 'BLUE');
+    assert.equal(bot.name, 'Computer 1');
+    assert.equal(bot.color, 'GREEN');
     assert.equal(bot.kind, 'BOT');
     assert.equal(bot.botLevel, 'HARD');
-    assert.equal(bot.avatarId, PROFILE.profile.avatarId);
+    assert.equal(bot.avatarId, 'default');
+    assert.equal(bot.tokenStyle, 'default');
+    assert.deepEqual(bot.preferredTopics, []);
     assert.match(bot.profileId, /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i);
     assert.deepEqual(JSON.parse(storage.get('tigger.roomSeat.v1')), SEAT);
     assert.equal(polling[0].token, SEAT.token);
@@ -196,19 +200,86 @@ test('create uses profile token, valid bot spec and stores only returned seat cr
     assert.doesNotMatch(root.textContent, /profile-token|seat-token/);
 });
 
-test('bot conflicts and insufficient seats cannot be submitted', () => {
+test('computer count respects available seats and invalid submissions are rejected', () => {
     setup();
     const editor = form(root, 'lobby-config');
-    assert.equal(control(editor, 'bot-RED').disabled, true);
-    control(editor, 'bot-GREEN').checked = true;
-    control(editor, 'bot-BLUE').checked = true;
+    const count = control(editor, 'botCount');
+    assert.equal(count.value, '0');
+    assert.equal(count.children.find(option => option.value === '2').disabled, true);
+    assert.equal(control(editor, 'level-1').disabled, true);
+    count.value = '2';
     editor.emit('submit');
     assert.match(root.textContent, /enough seats/);
     assert.equal(requests.length, 0);
-    control(editor, 'color').value = 'GREEN';
+    control(editor, 'seatCount').value = '4';
+    count.value = '3';
     editor.emit('change');
-    assert.equal(control(editor, 'bot-GREEN').checked, false);
-    assert.equal(control(editor, 'bot-GREEN').disabled, true);
+    assert.equal(control(editor, 'level-3').disabled, false);
+    control(editor, 'seatCount').value = '2';
+    editor.emit('change');
+    assert.equal(count.value, '1');
+    assert.equal(control(editor, 'level-2').disabled, true);
+    assert.equal(control(editor, 'level-2').parentNode.parentNode.hidden, true);
+});
+
+test('computer colors adapt to the human with independent default difficulties', async () => {
+    setup();
+    const editor = form(root, 'lobby-config');
+    control(editor, 'seatCount').value = '4';
+    control(editor, 'botCount').value = '3';
+    control(editor, 'level-2').value = 'EASY';
+    editor.emit('change');
+    assert.match(editor.textContent, /Computer 1 · GREEN/);
+    assert.match(editor.textContent, /Computer 2 · YELLOW/);
+    control(editor, 'color').value = 'GREEN';
+    control(editor, 'color').emit('change');
+    assert.match(editor.textContent, /Computer 1 · RED/);
+    assert.equal(control(editor, 'level-2').value, 'EASY');
+    assert.equal(descendants(editor).some(node => node.name?.startsWith('bot-')), false);
+    handler = (_path, _method, body) => ({
+        ...SEAT, color: 'GREEN', room: room({
+            owner: 'GREEN', connected: ['GREEN'], lobby: body.lobby,
+            players: [body.owner, ...body.lobby.bots]
+        })
+    });
+    editor.emit('submit');
+    await flush();
+    const {owner, lobby} = requests[0].body;
+    assert.equal(owner.color, 'GREEN');
+    assert.deepEqual(lobby.bots.map(bot => bot.color), ['RED', 'YELLOW', 'BLUE']);
+    assert.deepEqual(lobby.bots.map(bot => bot.name), ['Computer 1', 'Computer 2', 'Computer 3']);
+    assert.deepEqual(lobby.bots.map(bot => bot.botLevel), ['MEDIUM', 'EASY', 'MEDIUM']);
+    assert.equal(new Set(lobby.bots.map(bot => bot.profileId)).size, 3);
+    assert.equal(descendants(root).filter(node => node.dataset.playerColor && node.textContent.includes('Bot:')).length, 3);
+    assert.equal(descendants(root).filter(node => node.dataset.playerColor && node.textContent.includes('Bot:'))
+        .every(node => node.textContent.includes('Ready')), true);
+});
+
+test('host editing preserves existing bot identity and appearance and assigns new free colors', async () => {
+    setup();
+    const initial = room({lobby: {difficulty: 'EASY', seatCount: 3, bots: [BOT]},
+        players: [OWNER, GUEST, BOT], connected: ['RED', 'GREEN']});
+    controller.acceptReceipt(receipt(initial));
+    const editor = form(root, 'lobby-config');
+    assert.equal(control(editor, 'botCount').value, '1');
+    assert.match(editor.textContent, /Bot BLUE · BLUE/);
+    control(editor, 'seatCount').value = '4';
+    control(editor, 'botCount').value = '2';
+    editor.emit('change');
+    assert.match(editor.textContent, /Computer 2 · YELLOW/);
+    assert.equal(control(editor, 'level-2').value, 'MEDIUM');
+    handler = (_path, _method, body) => room({...initial, roomVersion: 2,
+        lobby: body.lobby, players: [OWNER, GUEST, ...body.lobby.bots]});
+    editor.emit('submit');
+    await flush();
+    const {bots} = requests[0].body.lobby;
+    assert.equal(requests[0].token, SEAT.token);
+    assert.deepEqual(bots[0], BOT);
+    assert.equal(bots[1].color, 'YELLOW');
+    assert.equal(bots[1].name, 'Computer 2');
+    assert.equal(bots[1].avatarId, 'default');
+    assert.equal(bots[1].tokenStyle, 'default');
+    assert.notEqual(bots[1].profileId, BOT.profileId);
 });
 
 test('join uses profile token and preserves fields on rejection without auto retry', async () => {
@@ -296,7 +367,7 @@ test('fixed tournament lobby hides every setting for both seats while normal act
     assert.match(root.textContent, /settings were fixed when the tournament was created/);
     assert.equal(descendants(root).some(n => n.className === 'lobby-config'), false);
     assert.equal(descendants(root).some(n => n.dataset.action === 'save-settings'), false);
-    for (const name of ['seatCount', 'difficulty', 'bot-BLUE', 'level-BLUE']) {
+    for (const name of ['seatCount', 'difficulty', 'botCount', 'level-1']) {
         assert.equal(descendants(root).some(n => n.name === name), false);
     }
     handler = () => ({...locked, roomVersion: 2, ready: ['RED', 'GREEN']});
