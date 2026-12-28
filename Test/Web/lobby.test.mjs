@@ -92,9 +92,9 @@ const api = {
         requests.push({path, method, body, token, signal: options?.signal});
         return handler(path, method, body, token);
     },
-    pollRoom(code, token, rv, gv, callback, signal) {
+    pollRoom(code, token, rv, gv, callback, signal, connection) {
         const pending = deferred();
-        const stream = {code, token, rv, gv, callback, signal, reject: pending.reject};
+        const stream = {code, token, rv, gv, callback, signal, connection, reject: pending.reject};
         polling.push(stream);
         signal.addEventListener('abort', () => pending.resolve(), {once: true});
         return pending.promise;
@@ -687,4 +687,22 @@ test('roster updates reuse the player order and request no assets outside the al
         assert.ok(images.every(n=>n.alt===''));
         assert.equal(requests.length,0);
     }
+});
+
+test('disconnected lobby seat displays reconnect and prevents ready/start until reconnected', async () => {
+    setup();
+    controller.acceptReceipt(receipt());
+    push(room({roomVersion:2, connected:[]}));
+    assert.equal(action(root, 'ready').disabled, true);
+    assert.equal(action(root, 'start').disabled, true);
+    assert.equal(action(root, 'reconnect').disabled, false);
+    handler = () => room({roomVersion:3, connected:['RED']});
+    await controller.reconnect();
+    assert.equal(action(root, 'ready').disabled, false);
+    assert.equal(requests.at(-1).path, '/api/rooms/' + CODE + '/reconnect');
+    polling.at(-1).connection(false);
+    assert.equal(action(root, 'ready').disabled, true);
+    assert.equal(action(root, 'reconnect').disabled, false);
+    polling.at(-1).connection(true);
+    assert.equal(action(root, 'ready').disabled, false);
 });
