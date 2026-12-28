@@ -392,8 +392,7 @@ public class GameView extends JPanel implements GameStateListener {
                 JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
         statusCard.add(messages, BorderLayout.CENTER);
         JPanel allActions = transparentPanel(new BorderLayout());
-        allActions.add(buttonPanel, BorderLayout.NORTH);
-        JPanel bonusButtons = transparentPanel(new GridLayout(0,2,6,6));
+                JPanel bonusButtons = transparentPanel(new GridLayout(0,2,6,6));
         for (JButton button : List.of(pauseButton, resumeButton, saveButton, accessButton)) {
             UiTheme.styleGameButton(button);
             bonusButtons.add(button);
@@ -411,7 +410,7 @@ public class GameView extends JPanel implements GameStateListener {
         zoomBoard.setBorder(BorderFactory.createEmptyBorder());
         zoomBoard.getVerticalScrollBar().setUnitIncrement(24);
         zoomBoard.getHorizontalScrollBar().setUnitIncrement(24);
-        zoomBoard.getAccessibleContext().setAccessibleName("Zoomed game board");
+        zoomBoard.getAccessibleContext().setAccessibleName("Scrollable game board");
 
         tokenBar.setVisible(false);
         for (int i = 0; i < tokenButtons.length; i++) {
@@ -442,8 +441,11 @@ public class GameView extends JPanel implements GameStateListener {
         }
 
         JPanel actions = transparentPanel(new BorderLayout(0, 6));
-        actions.add(diceCard, BorderLayout.NORTH);
-        actions.add(statusCard, BorderLayout.CENTER);
+        actions.add(buttonPanel, BorderLayout.NORTH);
+        JPanel detailCards = transparentPanel(new BorderLayout(0, 6));
+        detailCards.add(diceCard, BorderLayout.NORTH);
+        detailCards.add(statusCard, BorderLayout.CENTER);
+        actions.add(detailCards, BorderLayout.CENTER);
         boardCard.add(tokenBar, BorderLayout.SOUTH);
 
         controls = new ControlsPanel();
@@ -524,11 +526,11 @@ public class GameView extends JPanel implements GameStateListener {
     @Override
     public void doLayout() {
         if (resultDisplayed || bonusResultDisplayed) { super.doLayout(); return; }
-        boolean useSidebar = getWidth() >= 740;
+        boolean useSidebar = getWidth() >= (accessProfile.textPercent() > 100 ? 850 : 700);
         // At enlarged text sizes keep the metadata below the player name instead of
         // occupying the entire horizontal header and hiding the active player.
         BorderLayout headerLayout = (BorderLayout) playerCard.getLayout();
-        String detailPosition = getWidth() < 740 || accessProfile.textPercent() > 100
+        String detailPosition = getWidth() < 700 || accessProfile.textPercent() > 100
                 ? BorderLayout.SOUTH : BorderLayout.EAST;
         if (!detailPosition.equals(headerLayout.getConstraints(playerDetails))) {
             playerCard.remove(playerDetails);
@@ -549,7 +551,7 @@ public class GameView extends JPanel implements GameStateListener {
             }
         }
         boolean hasEvent = eventHost.getComponentCount() > 0;
-        int width = useSidebar ? Math.clamp(getWidth() - 420, 350, accessProfile.textPercent() > 100 ? 540 : 442)
+        int width = useSidebar ? Math.clamp(getWidth() - 420, 280, accessProfile.textPercent() > 100 ? 540 : 442)
                 : Math.max(0, getWidth() - getInsets().left - getInsets().right);
         int usableWidth = Math.max(1, width - 20);
         GridLayout actionLayout = (GridLayout) buttonPanel.getLayout();
@@ -581,6 +583,7 @@ public class GameView extends JPanel implements GameStateListener {
             setPreferredSizeIfChanged(compactControls, new Dimension(width, dockHeight));
         }
         super.doLayout();
+        if (bonusSnapshot != null) updateZoom();
     }
 
     private void showRules(boolean visible) {
@@ -1549,17 +1552,23 @@ private void animateDiceRoll() {
     }
 
     private void updateZoom() {
-        boolean zoom = bonusSnapshot != null && accessProfile.boardPercent() > 100;
+        boolean explicitZoom = bonusSnapshot != null && accessProfile.boardPercent() > 100;
+        boolean compact = bonusSnapshot != null && boardCard.getWidth() > 0 && boardCard.getHeight() > 0
+                && Math.min(boardCard.getWidth(), boardCard.getHeight() - (tokenBar.isVisible() ? tokenBar.getPreferredSize().height : 0)) < 380;
+        boolean zoom = explicitZoom || compact;
+        int side = compact && !explicitZoom ? 380 : 640 * accessProfile.boardPercent() / 100;
+        setPreferredSizeIfChanged(boardView, new Dimension(side, side));
         if (zoom && boardView.getParent() != zoomBoard.getViewport()) {
             boardCard.remove(boardView);
             zoomBoard.setViewportView(boardView);
             boardCard.add(zoomBoard, BorderLayout.CENTER);
+            boardCard.revalidate();
         } else if (!zoom && boardView.getParent() != boardCard) {
             boardCard.remove(zoomBoard);
             zoomBoard.setViewportView(null);
             boardCard.add(boardView, BorderLayout.CENTER);
+            boardCard.revalidate();
         }
-        boardCard.revalidate();
     }
 
     // Keep the existing scrollable controls and board geometry independent.
