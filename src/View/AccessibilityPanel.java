@@ -458,6 +458,7 @@ public final class AccessibilityPanel extends JPanel {
                     g.setColor(profile.highContrast() ? Color.WHITE : new Color(230, 235, 245));
                     g.setStroke(new BasicStroke(1.5f));
                     g.draw(token);
+                    g.setColor(profile.highContrast() ? Color.WHITE : UiTheme.PLUM);
                     g.setFont(getFont().deriveFont(Font.BOLD, 12f));
                     g.drawString(Integer.toString(i + 1), x + 12, 60);
                 }
