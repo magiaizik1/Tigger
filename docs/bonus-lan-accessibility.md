@@ -1,5 +1,45 @@
 # LAN and accessibility acceptance
 
+## A3 acceptance verification — provisional record
+
+Evidence date: 27 December 2026 (Asia/Jerusalem).
+Candidate: the supplied `tigger7(20261227-180748).zip` plus the five
+Web source/test files fetched from merged PR #108 at main
+`3aa7772be771ef26a485208bd4eaf778d34b4c4d`. At inspection, PR #111
+(README only) was still open. The archive predates the PR #108 merge;
+the complete candidate tree was not independently verified byte-for-byte
+against a fresh checkout of main.
+
+Candidate source SHA-256: `377ed5be72f800a75aefaca862f2aad6eb6d40d04577e3efe3692a384f5a67e9`.
+Candidate test SHA-256: `bf07c01445abd8ffd397c73883022cf34e31e8369f1918c1c3f963c935229a67`.
+These are reproducibility identifiers for the local candidate, not Git tree IDs.
+They digest the sorted project-relative paths (UTF-8, NUL separator) and
+binary SHA-256 of each file in the respective directory.
+
+| Check | Evidence/status on this candidate |
+| --- | --- |
+| Full JavaScript Web regression suite | PASS: 181/181, zero failures and skipped tests (6.424 s) |
+| M1/M2 regression files and game recovery | Included in the current 181-test suite at merged PR #108 |
+| Packaged WebLauncher on loopback | PASS: started from a directory with spaces; GET / returned HTTP 200 (1,678 bytes) |
+| Physical LAN with two devices, measured propagation | BLOCKED: no second physical device or actual LAN measurement |
+| Full online game with human/bot, reconnect and restart | BLOCKED: manual end-to-end acceptance pending |
+
+## Remaining acceptance procedure
+
+1. On two physical devices on the same authorized local network, start
+   WebLauncher using the README, connect using the first machine's LAN
+   address and create at least two separate rooms. Verify room isolation,
+   human and bot play, seat/turn permissions, pause/resume, reconnect after
+   network interruption, reload/recovery after restart and event propagation.
+   Record timings according to the SRS, hardware, OS, versions and final SHA.
+
+The loopback and automated checks do not establish physical LAN or manual
+accessibility acceptance.
+
+---
+
+## Historical evidence (previous candidate; not final)
+
 Date: 27 December 2026. Local WebLauncher on loopback, Chromium browser.
 Two independent rooms, two separate browser contexts per room on one machine.
 This simulates separate clients but does not establish two-device physical LAN acceptance.
