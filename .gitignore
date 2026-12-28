@@ -1,3 +1,8 @@
 /bin/
 *.class
 .metadata/
+
+# Local environment credentials must not be committed.
+.env
+.env.*
+!.env.example
