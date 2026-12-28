@@ -122,10 +122,37 @@ dice faces without animation.
 
 **Practice** uses selected course topics; **Tutorial** uses an isolated demo with
 Back and Skip controls; neither is a real ranked game. Tutor explanations follow
-confirmed answers and cite the bundled course corpus. The default offline tutor
-does not require an API key. Learning reports and achievements belong to the
+confirmed answers. The default offline tutor cites the bundled course corpus
+when it finds reviewed evidence and does not require an API key. Learning reports and achievements belong to the
 selected profile. Admin suggestions are drafts: an authenticated administrator
 must review/edit and explicitly approve them before they enter the question bank.
+
+### Optional AI Tutor (desktop and web)
+
+TIGGER can use Groq's hosted `openai/gpt-oss-120b` model without training or
+downloading a model. Create a key at <https://console.groq.com/keys> and set
+`GROQ_API_KEY` in the environment of the Java process **before** launching
+TIGGER. In Eclipse use **Run Configurations > Environment**. For the online
+edition, set it only on the server (for example, via the hosting platform's
+secret settings) and restart `WebLauncher`. Do not put the key in source files,
+browser JavaScript, build artifacts, command-line arguments, or Git. Keep it out
+of screenshots and shared run configurations.
+
+When enabled, post-answer tutoring sends the confirmed quiz question, options,
+correct answer, any matching reviewed rationale, the learner's message, and up
+to six recent conversation turns to Groq over HTTPS. Profile IDs, room tokens,
+and credentials are not included in the prompt. Do not enter personal data in
+the tutor. AI answers are labelled as generated and not verified against course
+sources; they never change scores, moves, or question-bank answers.
+
+Without a key, the tutor stays entirely offline. With a key, a timeout,
+unavailable service, invalid response, or rate limit falls back automatically
+to the reviewed local corpus. The API request has an eight-second deadline,
+at most two concurrent remote calls per provider, and a brief cooldown after
+failure. Restart without the environment variable to disable AI. Groq account
+quotas and billing depend on the selected plan; see
+<https://console.groq.com/docs/rate-limits>. The bundled offline tutor works
+without an account.
 
 In browser results, Replay requires a confirmed save for the exact finished game
 version. Navigate First/Previous/Next/Last and Back to results. Replay controls

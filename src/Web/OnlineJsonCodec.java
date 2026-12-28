@@ -35,13 +35,18 @@ public final class OnlineJsonCodec {
 
     public <T> T decode(String json, Class<T> expectedType) {
         if (expectedType == null || !supportedTarget(expectedType)) throw invalid();
+        return expectedType.cast(convert(parseTree(json), expectedType, 0));
+    }
+
+    /** Parse bounded JSON for outbound integrations; HTTP DTO decoding remains allowlisted. */
+    Object parseTree(String json) {
         if (json == null || json.length() > MAX_TEXT) throw new IllegalArgumentException("Invalid JSON size.");
         Parser parser = new Parser(json);
         Object value = parser.value(0);
         if (value == null) throw invalid();
         parser.space();
         if (parser.position != json.length()) throw invalid();
-        return expectedType.cast(convert(value, expectedType, 0));
+        return value;
     }
 
     private static boolean supportedTarget(Class<?> type) {

@@ -160,3 +160,19 @@ test('question text scaling is applied once inside a profile-controlled screen',
     renderQuestion(standalone, question, () => {}, {textPercent:200});
     assert.equal(standalone.children[0].style.fontSize, '200%');
 });
+
+test('AI replies disclose unverified content without presenting a course citation', async () => {
+    const root = new Element('section');
+    const tutor = mountTutor(root, async request => ({
+        conversationId: request.conversationId, answer: 'AI-generated explanation (Groq):\nWhite-box testing examines code.',
+        grounded: false, sources: [], followUps: []
+    }));
+    tutor.open('confirmed');
+    assert.ok(root.querySelectorAll('p').some(p => p.textContent.includes('sent to Groq')));
+    root.querySelectorAll('input')[0].value = 'What is white-box testing?';
+    root.querySelectorAll('form')[0].listeners.submit({preventDefault() {}});
+    await Promise.resolve();
+    assert.deepEqual(root.querySelectorAll('article')[0].querySelectorAll('p').map(p => p.textContent),
+        ['AI-generated explanation (Groq):\nWhite-box testing examines code.',
+            'This reply is not verified against course sources.']);
+});

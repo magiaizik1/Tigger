@@ -71,7 +71,7 @@ public final class WebLauncher implements AutoCloseable {
             WebProfileSessionService profiles=new WebProfileSessionService(
                     new PlayerProfileRepository(root.resolve("profiles"),clock),auth,root.resolve("profile-sessions.tsv"));
             server=new OnlineServer(rooms,stream,new OnlineJsonCodec(),profiles,corpus.catalog(),
-                    new TutorService(new OfflineTutorProvider(corpus)),learning,achievements,tournaments,questions,
+                    new TutorService(GroqTutorProvider.fromEnvironment(corpus)),learning,achievements,tournaments,questions,
                     factory,new ReplayService(factory,journals));
         } catch (RuntimeException failure) {
             try { rooms.close(); } catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }

@@ -470,6 +470,9 @@ class OnlineServerTest {
             this(dir, bank, random, () -> {});
         }
         Fixture(Path dir, List<Question> bank, SecureRandom random, Runnable beforePublish){
+            this(dir, bank, random, beforePublish, null);
+        }
+        Fixture(Path dir, List<Question> bank, SecureRandom random, Runnable beforePublish, TutorProvider provider){
             Clock clock=Clock.systemUTC();
             QuestionRepository questions=new QuestionRepository(){
                 public List<Question> loadAll(){return bank;}
@@ -490,7 +493,7 @@ class OnlineServerTest {
             RoomEventStream stream=new RoomEventStream(rooms);rooms.setEventStream(stream);
             WebProfileSessionService profiles=new WebProfileSessionService(new PlayerProfileRepository(dir.resolve("profiles"),clock),auth,dir.resolve("sessions.tsv"));
             CourseCorpus corpus=CourseCorpus.loadBundled();
-            server=new OnlineServer(rooms,stream,codec,profiles,corpus.catalog(),new TutorService(new OfflineTutorProvider(corpus)),
+            server=new OnlineServer(rooms,stream,codec,profiles,corpus.catalog(),new TutorService(provider == null ? new OfflineTutorProvider(corpus) : provider),
                     learning,achievements,tournaments,questions,factory,new ReplayService(factory,saves));
         }
         WebProfileSessionService.ProfileReceipt register(URI uri,String name)throws Exception{

@@ -5,7 +5,7 @@ import java.util.*;
 import Model.LearningContracts.*;
 
 /** Retrieves reviewed explanations and examples locally, without a network or model key. */
-public final class OfflineTutorProvider {
+public final class OfflineTutorProvider implements TutorProvider {
     private final CourseCorpus corpus;
     private static final Set<String> PROMPT_WORDS = Set.of("what", "is", "are", "the", "why",
             "an", "example", "examples", "show", "give", "me", "please", "can", "you", "my",
@@ -15,6 +15,11 @@ public final class OfflineTutorProvider {
 
     public OfflineTutorProvider(CourseCorpus corpus) {
         this.corpus = Objects.requireNonNull(corpus);
+    }
+
+    @Override
+    public TutorReply answer(Question answeredQuestion, TutorRequest request, List<Turn> history) {
+        return reply(answeredQuestion, request, history.stream().map(Turn::reply).toList());
     }
 
     public TutorReply reply(Question answeredQuestion, TutorRequest request, List<TutorReply> conversation) {

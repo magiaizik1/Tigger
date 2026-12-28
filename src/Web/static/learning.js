@@ -151,6 +151,7 @@ export function renderAnswerFeedback(root, answerDto, onAskTutor) {
 export function renderTutorReply(root, reply) {
     const block = element(root, 'article');
     element(block, 'p', reply.answer);
+    if (reply.grounded === false) element(block, 'p', 'This reply is not verified against course sources.');
     for (const source of reply.sources) {
         element(block, 'p', source.fileName + ', p. ' + source.page + ' — ' + source.heading);
     }
@@ -161,6 +162,7 @@ export function renderTutorReply(root, reply) {
 // A game-bound callback adds the id itself, without exposing it in the DOM.
 export function mountTutor(root, ask, onClose) {
     const panel = section(root, 'Ask Tutor');
+    element(panel, 'p', 'If AI is enabled, your question and recent conversation are sent to Groq. Do not include personal information.');
     const log = element(panel, 'div');
     log.setAttribute('role', 'log');
     const status = element(panel, 'p');
@@ -192,7 +194,7 @@ export function mountTutor(root, ask, onClose) {
         const {conversationId, eventId} = session;
         const current = () => active() && session.conversationId === conversationId;
         session.busy = input.disabled = send.disabled = true;
-        status.textContent = 'Looking up course material…';
+        status.textContent = 'Waiting for tutor reply…';
         try {
             const request = {conversationId, message};
             if (eventId) request.eventId = eventId;
