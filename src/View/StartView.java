@@ -133,9 +133,9 @@ public class StartView extends JPanel {
         JPanel entry = new JPanel(new BorderLayout(12, 12)) {
             private boolean side;
             @Override public void doLayout() {
-                // Keep the entire artwork visible at any width. Move it into
-                // the scrollable menu when side-by-side would squeeze the controls.
-                boolean wide = getWidth() >= menu.minimumReadableWidth() + 205;
+                // Preserve the entire original illustration, but put play controls first
+                // when a side illustration would force the menu into one column.
+                boolean wide = getWidth() >= menu.twoColumnWidth() + 205;
                 if (wide != side || artwork.getParent() == null) {
                     side = wide;
                     if (side) {
@@ -143,7 +143,7 @@ public class StartView extends JPanel {
                         add(artwork, BorderLayout.WEST);
                     } else {
                         remove(artwork);
-                        menu.add(artwork, 0);
+                        menu.add(artwork);
                     }
                     menu.invalidate();
                 }
@@ -157,7 +157,7 @@ public class StartView extends JPanel {
         entry.setOpaque(false);
         entry.setMinimumSize(new Dimension(250, 220));
         entry.setPreferredSize(new Dimension(630, 650));
-        menu.add(artwork, 0);
+        menu.add(artwork);
         entry.add(scroll, BorderLayout.CENTER);
         return entry;
     }
