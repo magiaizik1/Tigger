@@ -9,7 +9,7 @@ The code is ready to configure; this repository does not provision a hosting acc
 
    ```sh
    export TIGGER_DOMAIN=play.your-domain.example
-   docker compose config
+   docker compose config --quiet
    docker compose up -d --build
    docker compose logs -f tigger proxy
    ```
@@ -17,6 +17,23 @@ The code is ready to configure; this repository does not provision a hosting acc
    Replace the example hostname. Caddy obtains and renews a TLS certificate when DNS and HTTP/HTTPS firewall configuration are correct. Java listens privately at loopback port 8080 in the proxy network namespace. No bearer tokens belong in URLs, logs or source control.
 3. Open https://YOUR-ACTUAL-DOMAIN/ in a browser and confirm the certificate is valid. Set `online.url=https://YOUR-ACTUAL-DOMAIN/` in `src/Web/online.properties` before building the release JAR. Alternatively set `TIGGER_ONLINE_URL` on each desktop, or pass `-Dtigger.online.url=https://YOUR-ACTUAL-DOMAIN/` before `-jar`.
 4. While testing the deployment, the original development CLI remains available on private LAN/localhost. Do not expose its plain HTTP listener on the public internet.
+
+## Optional Groq AI Tutor
+
+The server reads `GROQ_API_KEY` from its process environment. Compose forwards the optional variable to the TIGGER container; if it is unset or empty, the offline tutor remains available. No key is required to deploy or play.
+
+On the deployment host, ensure TIGGER_DOMAIN is set as above, and set the key in the environment before starting or recreating the Java container. For Bash, enter the key without echoing it or storing it in shell history:
+
+```sh
+read -rs -p "Groq API key: " GROQ_API_KEY; echo
+export GROQ_API_KEY
+docker compose up -d --force-recreate tigger
+unset GROQ_API_KEY
+```
+
+Alternatively supply it from a private, untracked local `.env` file or the hosting provider's secret/environment configuration. Never add real credentials to Compose YAML, source files, Git, screenshots, or logs. The repository ignores `.env` and `.env.*` (except a credential-free `.env.example`). Use `docker compose config --quiet` to validate interpolation without printing the resolved key. Limit access to the Docker host because container environment values are visible to users with Docker access.
+
+To disable Groq, remove the key from both your shell environment and any local environment file, then recreate the TIGGER container. A plain container restart does not apply changes to Compose environment variables. Verify the tutor in the deployed interface; offline fallback is expected without a usable key.
 
 ## Persistence and backups
 
