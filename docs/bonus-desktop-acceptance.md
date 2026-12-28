@@ -24,6 +24,29 @@ therefore used the Java 21 compiler with `-source 21 -target 21`.
 An attempt to start a virtual X11 server failed because local display socket
 creation was not permitted; no graphical or physical display was available.
 
+| Check | Observed result | Status |
+| --- | --- | --- |
+| Fresh Java production/test compile | Exit 0 | PASS |
+| Focused A1/A2 JUnit | 43 found, 43 started, 43 passed; 0 failed/aborted/skipped (13.799 s) | PASS scoped |
+| Full Java JUnit | Full headless JUnit scan was stopped before a completed summary; no full-suite PASS is claimed. The required graphical suite remains pending. | NOT FINAL |
+
+From the candidate project root, the actual compiler and test commands
+(the absolute local JUnit path is represented below as JUNIT):
+
+```sh
+find src Test -name '*.java' -print > sources.txt
+java -m jdk.compiler/com.sun.tools.javac.Main -source 21 -target 21   -encoding UTF-8 -cp "lib/*:$JUNIT" -d build @sources.txt
+# Copy all non-Java production resources from src into matching build paths.
+java -Djava.awt.headless=true -cp "build:lib/*:$JUNIT"   org.junit.platform.console.ConsoleLauncher execute   --scan-class-path=build --details=summary
+node --test Test/Web/*.test.mjs
+```
+
+The final desktop run must be performed in Eclipse using Java 21 and a
+graphical desktop: right-click the entire Test source folder, then Run As >
+JUnit Test. Record found/started/passed/failed/aborted/skipped, elapsed time,
+OS, hardware, date and final commit SHA. A passing headless run is not a
+substitute for the graphical run.
+
 ---
 
 ## Historical evidence (previous candidate; not final)
