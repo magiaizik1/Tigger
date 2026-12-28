@@ -34,6 +34,13 @@ public final class RoomRegistry {
     private final RoomAuthenticator internalAuth;
     private final Supplier<List<OnlineRoom>> savedRooms;
     private final RoomPersistence persistence;
+    private LobbyPersistence lobbies;
+
+    void enableDurableLobbies(java.nio.file.Path dir) { lobbies = new LobbyPersistence(dir); }
+    boolean durable() { return lobbies != null; }
+    boolean hasSavedLobby(String code) { return lobbies != null && lobbies.exists(code); }
+    void saveLobby(OnlineRoom room) { if (lobbies != null) lobbies.save(room); }
+    void deleteLobby(String code) { if (lobbies != null) lobbies.delete(code); }
 
     public RoomRegistry(SecureRandom random, RoomPersistence persistence) {
         this(random, Clock.systemUTC(), Objects.requireNonNull(persistence)::loadRooms, persistence);
@@ -72,7 +79,13 @@ public final class RoomRegistry {
     /** Finish private room initialization before exposing the code to any lookup. */
     synchronized OnlineRoom create(PlayerSpec owner, LobbySpec lobby, String ownerHash,
                                    Consumer<OnlineRoom> initialize) {
+        return create(owner, lobby, ownerHash, initialize, room -> {});
+    }
+
+    synchronized OnlineRoom create(PlayerSpec owner, LobbySpec lobby, String ownerHash,
+                                   Consumer<OnlineRoom> initialize, Consumer<OnlineRoom> afterSave) {
         Objects.requireNonNull(initialize);
+        Objects.requireNonNull(afterSave);
         if (rooms.size() >= MAX_ACTIVE_ROOMS) throw new IllegalStateException("Room capacity reached.");
         Objects.requireNonNull(owner);
         Objects.requireNonNull(lobby);
@@ -82,9 +95,15 @@ public final class RoomRegistry {
         Instant now = clock.instant();
         for (int attempt = 0; attempt < MAX_COLLISION_RETRIES; attempt++) {
             String code = nextCode();
-            if (rooms.containsKey(code) || persistence != null && persistence.hasSavedCode(code)) continue;
+            if (rooms.containsKey(code) || persistence != null && persistence.hasSavedCode(code) || lobbies != null && lobbies.exists(code)) continue;
             OnlineRoom candidate = new OnlineRoom(code, owner, lobby, ownerHash, now);
             initialize.accept(candidate);
+            saveLobby(candidate);
+            try { afterSave.accept(candidate); }
+            catch (RuntimeException failure) {
+                try { deleteLobby(code); } catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
+                throw failure;
+            }
             rooms.put(code, candidate);
             return candidate;
         }
@@ -100,6 +119,7 @@ public final class RoomRegistry {
     public void remove(String code) {
         find(code).ifPresent(room -> {
             synchronized (room) {
+                deleteLobby(room.code());
                 rooms.remove(room.code(), room);
             }
         });
@@ -122,10 +142,11 @@ public final class RoomRegistry {
                 : persistence.loadRooms(Math.max(0, MAX_ACTIVE_ROOMS - rooms.size()),
                     code -> !rooms.containsKey(code),
                     owner -> MAX_OWNED_ROOMS - listOwned(owner).size()));
+        if (lobbies != null) candidates.addAll(lobbies.loadAll());
         candidates.removeIf(Objects::isNull);
         candidates.sort(java.util.Comparator.comparing(OnlineRoom::lastActivity).reversed().thenComparing(OnlineRoom::code));
         for (OnlineRoom room : candidates) {
-            if (room == null || !room.started() || !room.code().equals(normalizedCode(room.code()))
+            if (room == null || (!room.started() && (lobbies == null || persistence.hasSavedCode(room.code()))) || !room.code().equals(normalizedCode(room.code()))
                     || !room.isMember(room.ownerProfile())) continue;
             if (rooms.size() >= MAX_ACTIVE_ROOMS) break;
             if (listOwned(room.ownerProfile()).size() >= MAX_OWNED_ROOMS) continue;
@@ -152,11 +173,18 @@ public final class RoomRegistry {
                 if (occupied) continue;
                 if (room.started()) {
                     var game = room.engine().snapshot();
-                    if (!game.abandoned() && game.phase() != Model.TurnPhase.GAME_FINISHED) {
-                        if (persistence == null || room.lastActivity().isAfter(clock.instant().minus(ARCHIVE_IDLE))) continue;
-                        try { persistence.save(room); }
+                    if (!game.abandoned()) {
+                        if (game.phase() != Model.TurnPhase.GAME_FINISHED
+                                && room.lastActivity().isAfter(clock.instant().minus(ARCHIVE_IDLE))) continue;
+                        if (persistence == null) {
+                            if (game.phase() != Model.TurnPhase.GAME_FINISHED) continue;
+                        } else try { persistence.save(room); }
                         catch (RuntimeException failure) { continue; } // Never discard an unsaved room.
                     }
+                } else if (lobbies != null) {
+                    // Waiting rooms expire normally; restart is not an explicit leave.
+                    try { deleteLobby(room.code()); }
+                    catch (RuntimeException failure) { continue; }
                 }
                 if (rooms.remove(room.code(), room)) removed++;
             }
@@ -169,15 +197,26 @@ public final class RoomRegistry {
         Optional<OnlineRoom> existing = find(code);
         if (existing.isPresent()) return existing.get();
         if (persistence == null || normalizedCode(code) == null) throw new java.util.NoSuchElementException("Room not found.");
-        OnlineRoom restored = persistence.loadForReconnect(normalizedCode(code), token, auth, owner -> {
+        String normalized = normalizedCode(code);
+        Consumer<UUID> capacity = owner -> {
             if (rooms.size() >= MAX_ACTIVE_ROOMS) throw new IllegalStateException("Room capacity reached.");
             if (listOwned(owner).size() >= MAX_OWNED_ROOMS)
                 throw new IllegalStateException("Profile room capacity reached.");
-        }).orElseThrow(() -> new java.util.NoSuchElementException("Room not found."));
+        };
+        OnlineRoom restored = persistence.loadForReconnect(normalized, token, auth, capacity).orElse(null);
+        if (restored == null && lobbies != null) {
+            restored = lobbies.load(normalized).orElse(null);
+            if (restored != null) {
+                auth.requireRoomMember(restored, token);
+                capacity.accept(restored.ownerProfile());
+            }
+        }
+        if (restored == null) throw new java.util.NoSuchElementException("Room not found.");
         UUID member = auth.requireRoomMember(restored, token);
         // Mark the authenticated requester present before publishing. Otherwise
         // an expiry sweep could immediately archive the still-idle restored room.
         restored.setConnected(member, true, clock.instant());
+        if (!restored.started()) saveLobby(restored);
         rooms.putIfAbsent(restored.code(), restored);
         return rooms.get(restored.code());
     }
