@@ -1,6 +1,6 @@
 # TIGGER shared online server — deployment and acceptance
 
-The code is ready to configure; this repository does not provision a hosting account, domain or live HTTPS endpoint. No real server URL is bundled until the team has deployed it.
+TIGGER supports a shared HTTPS server through Docker Compose or managed hosting. The Railway deployment and acceptance procedure is below.
 
 ## Deploy one shared server
 
@@ -50,3 +50,25 @@ Waiting rooms persist until their existing idle-timeout policy removes them; aft
 - Complete a full game and test reconnect after idle archival. Verify a different room/code does not see another room's private information.
 - Verify the Java listener is not reachable directly from the public internet, TLS certificate/redirect work, and no credentials are logged. Record the test date, endpoint (no tokens), participants, screenshots, and results in the release checklist.
 - If using managed hosting instead of the Compose VPS deployment, configure a single replica, a persistent mounted data directory (TIGGER_DATA_DIR), and an HTTPS reverse proxy. Do not enable loopback forwarded-IP trust unless the proxy is the sole direct caller and overwrites the header. If the hosting provider requires a container-wide listener, pass --host 0.0.0.0 explicitly and restrict it to the provider's private proxy network. The launcher defaults to loopback. Some services' timeouts may need adjustment for long polling.
+
+## Managed hosting on Railway
+
+The team's Railway project is TIGGER, with a single service named `tigger` in the production environment and the assigned HTTPS domain `https://tigger-production.up.railway.app/`. Use the free/trial allowance only; do not upgrade or add payment details for this deployment. Check the available credits and usage regularly. Service availability is not guaranteed after credits expire, and trial storage is subject to Railway's retention policy.
+
+1. Connect the GitHub repository to the service and select the intended release branch or commit. Build using the root Dockerfile; the Compose/Caddy configuration is not required because Railway provides HTTPS termination.
+2. Mount a persistent 500 MB volume at `/data`. Keep one replica; never share that data directory with another running instance. Back up the volume separately before relying on it for submissions or long-term storage.
+3. Configure these service variables in Railway (no credentials in source control):
+
+   | Variable | Value |
+   | --- | --- |
+   | TIGGER_BIND_HOST | 0.0.0.0 |
+   | TIGGER_DATA_DIR | /data |
+   | PORT | 8080 |
+   | RAILWAY_RUN_UID | 0 |
+   | TIGGER_TRUST_LOOPBACK_PROXY | false |
+   | JAVA_TOOL_OPTIONS | -XX:MaxRAMPercentage=50.0 |
+
+   The startup script initializes ownership of the mounted data root if launched as root, then drops privileges to UID/GID 10001 before starting Java. The Java listener is exposed through Railway's HTTPS proxy, not directly as a public HTTP port. Keep forwarded-IP trust disabled by default. The optional Groq key belongs only in Railway service variables.
+4. Configure the public domain to target port 8080, a health check at `/` with 180 seconds startup allowance, and on-failure restart with at most three retries. Enable application sleeping and use conservative limits (512 MB RAM and one vCPU). Monitor usage and startup latency; long polling and active games can keep the service awake.
+5. Verify the deployment reports success, open the HTTPS address, and run the end-to-end acceptance checklist above using independent browser sessions. For the restart check, restart the Railway deployment without deleting the volume. Repeat the check from two physical devices on different networks before submission. Record actual results separately; configuration alone is not proof of acceptance.
+6. After the release PR is merged, select the reviewed main branch or release commit as the source. Package the desktop JAR with the published HTTPS URL. No paid plan is required to configure the service, but free credits and capacity are limited.
