@@ -17,6 +17,40 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class WebLauncherTest {
     @TempDir Path directory;
+    @Test void resolvesPackagedSharedOnlineUrlWithoutOverrides() throws Exception {
+        // Use a fresh JVM so neither an environment override nor a system
+        // property supplied to the test runner can mask a missing default.
+        String executable = System.getProperty("os.name").startsWith("Windows") ? "java.exe" : "java";
+        var classpath = new StringJoiner(java.io.File.pathSeparator);
+        classpath.add(Path.of(WebLauncherTest.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString());
+        classpath.add(Path.of(WebLauncher.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString());
+        var resource = WebLauncher.class.getResource("/Web/online.properties");
+        assertNotNull(resource, "The default online configuration must be packaged");
+        if ("file".equals(resource.getProtocol())) {
+            classpath.add(Path.of(resource.toURI()).getParent().getParent().toString());
+        }
+        var builder = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", executable).toString(),
+                "-cp", classpath.toString(), DefaultOnlineUrlProbe.class.getName());
+        for (String name : List.of("TIGGER_ONLINE_URL", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS")) {
+            builder.environment().remove(name);
+        }
+        var child = builder.redirectErrorStream(true).start();
+        try {
+            assertTrue(child.waitFor(15, TimeUnit.SECONDS), "Default URL resolution timed out");
+            String output = new String(child.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).strip();
+            assertEquals(0, child.exitValue(), output);
+            assertEquals("https://tigger-production.up.railway.app/", output);
+        } finally {
+            child.destroyForcibly();
+        }
+    }
+
+    public static final class DefaultOnlineUrlProbe {
+        public static void main(String[] args) {
+            System.out.println(WebLauncher.sharedOnlineUri());
+        }
+    }
+
     @Test void launcherStartsAndStopsInjectedServerOnEphemeralPort() throws Exception {
         try(OnlineServerTest.Fixture fixture=new OnlineServerTest.Fixture(directory);
             WebLauncher launcher=new WebLauncher(fixture.server)){
